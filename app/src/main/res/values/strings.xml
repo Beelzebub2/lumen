@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumen</string>
+
+    <string name="notification_channel_name">Screen sharing</string>
+    <string name="notification_channel_description">Shown while your screen is shared with your PC</string>
+    <string name="notification_starting">Starting screen sharing…</string>
+    <string name="notification_starting_text">Preparing the stream</string>
+    <string name="notification_live">Sharing your screen</string>
+    <string name="notification_open">Open %1$s on your PC</string>
+    <string name="notification_no_network">Connect to Wi‑Fi to watch on your PC</string>
+    <string name="notification_pin">PIN %1$s</string>
+    <string name="action_stop_sharing">Stop sharing</string>
+
+    <plurals name="viewers">
+        <item quantity="one">%d viewer</item>
+        <item quantity="other">%d viewers</item>
+    </plurals>
+
+    <string name="error_foreground">Android did not allow screen sharing to start. Please try again.</string>
+    <string name="error_permission">The screen capture permission expired. Please start again.</string>
+    <string name="error_server">Could not start the local web server.</string>
+    <string name="error_unsupported_device">This device is not supported.</string>
+    <string name="error_generic">Could not start sharing: %1$s</string>
+</resources>

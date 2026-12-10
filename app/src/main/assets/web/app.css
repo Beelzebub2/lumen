@@ -1,0 +1,351 @@
+/* Geist (SIL OFL 1.1), served by the phone from the same file its own UI uses. */
+@font-face {
+  font-family: "Geist";
+  src: url("/geist.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #0e0d0b;
+  --well: #090807;
+  --surface: #171613;
+  --raised: #201e1a;
+  --high: #2a2823;
+  --hairline: #2e2b26;
+  --text: #f4f1ea;
+  --muted: #aba69c;
+  --faint: #88837a;
+  --amber: #edb86f;
+  --on-amber: #2b1c08;
+  --live: #eb6e63;
+  --danger: #f07c70;
+  --font: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Fast start, long soft landing; and its counterpart for leaving. */
+  --ease-in: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#app { position: fixed; inset: 0; }
+#app[data-view="live"].idle { cursor: none; }
+
+/* ---------- Video ---------- */
+#screen {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
+  transition: opacity 0.45s var(--ease-out), transform 0.7s var(--ease-in);
+}
+#app[data-view="live"] #screen { opacity: 1; transform: none; pointer-events: auto; }
+
+/* ---------- Gate and status ---------- */
+.center {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+#app[data-view="gate"] #gate,
+#app[data-view="status"] #status { display: flex; }
+/* Each line of the card arrives a beat after the one above it. */
+#app[data-view="gate"] .card > *,
+#app[data-view="status"] .card > :not(.spinner) { animation: rise 0.6s var(--ease-in) both; }
+.card > :nth-child(2) { animation-delay: 40ms; }
+.card > :nth-child(3) { animation-delay: 80ms; }
+.card > :nth-child(4) { animation-delay: 120ms; }
+.card > :nth-child(n + 5) { animation-delay: 160ms; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+.card {
+  position: relative;
+  width: min(420px, 100%);
+  padding: 30px 30px 26px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 28px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.brand img { border-radius: 6px; }
+h1, h2 { margin: 0 0 6px; font-size: 30px; line-height: 1.1; font-weight: 600; letter-spacing: -0.035em; }
+h3 { margin: 0 0 12px; font-size: 13px; font-weight: 500; color: var(--faint); }
+.muted { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.5; text-wrap: pretty; }
+.hint { margin: 20px 0 0; padding-top: 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--faint); line-height: 1.5; }
+
+/* ---------- PIN ---------- */
+#pin-form { margin-top: 24px; }
+.pin {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr) 10px repeat(3, 1fr);
+  gap: 8px;
+  cursor: text;
+}
+/* A gap after the third cell, the way the phone groups the PIN. */
+.pin-cell:nth-of-type(4) { grid-column: 5; }
+#pin-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  border: 0;
+  font-size: 16px;
+  caret-color: transparent;
+  color: transparent;
+  background: transparent;
+}
+.pin-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 60px;
+  border-radius: 12px;
+  background: var(--well);
+  border: 1px solid var(--hairline);
+  font: 600 26px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  transition: border-color 0.2s var(--ease-out), background-color 0.2s var(--ease-out);
+}
+.pin-cell.filled { animation: digit 0.32s var(--ease-in); }
+@keyframes digit {
+  from { transform: translateY(6px); opacity: 0.2; }
+  to { transform: none; opacity: 1; }
+}
+.pin-cell.active { border-color: var(--amber); }
+.pin-cell.active::after {
+  content: "";
+  width: 2px;
+  height: 24px;
+  background: var(--amber);
+  animation: blink 1s steps(1) infinite;
+}
+.pin-cell.filled.active::after { display: none; }
+@keyframes blink { 50% { opacity: 0; } }
+/* While a full PIN is being checked, the cells light up one after another. */
+.pin.sending .pin-cell { animation: sending 0.9s var(--ease-out) infinite; }
+.pin.sending .pin-cell:nth-of-type(2) { animation-delay: 60ms; }
+.pin.sending .pin-cell:nth-of-type(3) { animation-delay: 120ms; }
+.pin.sending .pin-cell:nth-of-type(4) { animation-delay: 180ms; }
+.pin.sending .pin-cell:nth-of-type(5) { animation-delay: 240ms; }
+.pin.sending .pin-cell:nth-of-type(6) { animation-delay: 300ms; }
+@keyframes sending {
+  0%, 100% { border-color: var(--hairline); }
+  30% { border-color: var(--amber); }
+}
+.pin.shake { animation: shake 0.4s var(--ease-out); }
+@keyframes shake {
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+
+.message { min-height: 20px; margin: 12px 0 8px; font-size: 13.5px; color: var(--muted); }
+.message.error { color: var(--danger); }
+
+/* ---------- Buttons ---------- */
+button { font: inherit; }
+.primary {
+  width: 100%;
+  height: 50px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--amber);
+  color: var(--on-amber);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.25s var(--ease-in), background-color 0.2s var(--ease-out), opacity 0.2s var(--ease-out);
+}
+.primary:hover:not(:disabled) { background: #f2c582; }
+.primary:active:not(:disabled) { transform: scale(0.98); transition-duration: 0.08s; }
+.primary:disabled { opacity: 0.35; cursor: not-allowed; }
+.ghost {
+  width: 100%;
+  height: 46px;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--text);
+  font-size: 14.5px;
+  cursor: pointer;
+  transition: background-color 0.2s var(--ease-out);
+}
+.ghost:hover { background: var(--raised); }
+button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+/* ---------- Status ---------- */
+.status-actions { display: grid; gap: 10px; margin-top: 22px; }
+.status-actions:empty { display: none; }
+/* A thin bar along the top edge of the card that runs while something is in progress. */
+.spinner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+}
+.spinner::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--amber), transparent);
+  animation: scan 1.2s var(--ease-out) infinite;
+}
+.spinner[hidden] { display: none; }
+@keyframes scan {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(260%); }
+}
+
+/* ---------- Toolbar ---------- */
+.toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 16px;
+  background: rgba(14, 13, 11, 0.86);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transform: translateX(-50%);
+  transition: opacity 0.3s var(--ease-out), transform 0.45s var(--ease-in);
+}
+#app[data-view="live"] .toolbar { display: flex; animation: toolbar-in 0.6s var(--ease-in) both; }
+#app.idle .toolbar { opacity: 0; transform: translate(-50%, 16px); pointer-events: none; }
+@keyframes toolbar-in {
+  from { opacity: 0; transform: translate(-50%, 24px); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+
+.live-badge { display: flex; align-items: center; gap: 8px; padding-right: 8px; font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+.live-badge .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--live);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+@keyframes breathe { 50% { opacity: 0.35; } }
+.divider { width: 1px; height: 22px; margin: 0 4px; background: var(--hairline); }
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.icon-btn:hover { background: var(--raised); color: var(--text); }
+.icon-btn:active { transform: scale(0.92); transition-duration: 0.08s; }
+.icon-btn[aria-pressed="true"] { background: var(--high); color: var(--amber); }
+.icon-btn.danger:hover { background: rgba(240, 124, 112, 0.14); color: var(--danger); }
+.icon-btn[hidden] { display: none; }
+.icon-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn svg .fill { fill: currentColor; stroke: none; }
+.when-fullscreen { display: none; }
+#app.fullscreen .when-fullscreen { display: block; }
+#app.fullscreen .when-windowed { display: none; }
+
+/* ---------- Stats ---------- */
+.stats {
+  position: absolute;
+  top: max(18px, env(safe-area-inset-top));
+  left: 18px;
+  width: 260px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: rgba(14, 13, 11, 0.86);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  font-size: 13px;
+  animation: rise 0.45s var(--ease-in) both;
+}
+.stats[hidden] { display: none; }
+#app:not([data-view="live"]) .stats { display: none; }
+.stats dl { display: grid; grid-template-columns: auto 1fr; gap: 7px 18px; margin: 0; }
+.stats dt { color: var(--faint); }
+.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--text); }
+.stats-note { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.stats-note[hidden] { display: none; }
+
+/* ---------- Toast ---------- */
+.toast {
+  position: absolute;
+  left: 50%;
+  top: 22px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--raised);
+  border: 1px solid var(--hairline);
+  font-size: 13.5px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -10px);
+  transition: opacity 0.2s var(--ease-out), transform 0.4s var(--ease-in);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 520px) {
+  .card { padding: 24px 20px 20px; }
+  .pin { gap: 6px; grid-template-columns: repeat(3, 1fr) 6px repeat(3, 1fr); }
+  .pin-cell { height: 52px; font-size: 22px; border-radius: 10px; }
+  .live-badge #device-name { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

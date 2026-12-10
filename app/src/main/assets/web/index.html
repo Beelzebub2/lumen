@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0d0b">
+  <title>Lumen · Phone screen</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="app" data-view="boot">
+  <video id="screen" autoplay playsinline muted disableremoteplayback></video>
+
+  <!-- PIN entry -->
+  <main class="center" id="gate">
+    <section class="card">
+      <p class="brand"><img src="/icon.svg" alt="" width="22" height="22">Lumen</p>
+      <h1>Enter the PIN</h1>
+      <p class="muted">Six digits, shown under PIN in the Lumen app on your phone.</p>
+      <form id="pin-form" autocomplete="off" novalidate>
+        <label for="pin-input" class="visually-hidden">PIN</label>
+        <div class="pin" id="pin-box">
+          <input id="pin-input" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code"
+                 aria-describedby="gate-message" spellcheck="false">
+          <span class="pin-cell"></span><span class="pin-cell"></span><span class="pin-cell"></span>
+          <span class="pin-cell"></span><span class="pin-cell"></span><span class="pin-cell"></span>
+        </div>
+        <p id="gate-message" class="message" role="status" aria-live="polite"></p>
+        <button type="submit" id="connect" class="primary" disabled>Connect</button>
+      </form>
+      <p class="hint">Your phone and this PC need to be on the same Wi&#8209;Fi.</p>
+    </section>
+  </main>
+
+  <!-- Connecting / waiting / disconnected -->
+  <main class="center" id="status">
+    <section class="card status-card">
+      <div class="spinner" id="status-spinner" aria-hidden="true"></div>
+      <p class="brand"><img src="/icon.svg" alt="" width="22" height="22">Lumen</p>
+      <h2 id="status-title">Connecting…</h2>
+      <p id="status-detail" class="muted"></p>
+      <div class="status-actions">
+        <button type="button" id="status-primary" class="primary" hidden>Reconnect</button>
+        <button type="button" id="status-secondary" class="ghost" hidden>Use a different PIN</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Live stats -->
+  <aside class="stats" id="stats" hidden aria-label="Stream statistics">
+    <h3>Stream</h3>
+    <dl>
+      <dt>Resolution</dt><dd id="st-resolution">–</dd>
+      <dt>Received</dt><dd id="st-fps">–</dd>
+      <dt>Shown</dt><dd id="st-shown">–</dd>
+      <dt>Display</dt><dd id="st-display">–</dd>
+      <dt>Bitrate</dt><dd id="st-bitrate">–</dd>
+      <dt>Codec</dt><dd id="st-codec">–</dd>
+      <dt>Decoder</dt><dd id="st-decoder">–</dd>
+      <dt>Round trip</dt><dd id="st-rtt">–</dd>
+      <dt>Jitter buffer</dt><dd id="st-buffer">–</dd>
+      <dt>Packet loss</dt><dd id="st-loss">–</dd>
+      <dt>Dropped frames</dt><dd id="st-dropped">–</dd>
+    </dl>
+    <p class="stats-note" id="st-note" hidden></p>
+  </aside>
+
+  <!-- Toolbar -->
+  <nav class="toolbar" id="toolbar" aria-label="Viewer controls">
+    <div class="live-badge"><span class="dot"></span><span id="device-name">Phone</span></div>
+    <span class="divider" aria-hidden="true"></span>
+    <button type="button" class="icon-btn" id="btn-stats" title="Statistics (S)" aria-label="Statistics" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M12 20V4M19 20v-12"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-shot" title="Save screenshot (C)" aria-label="Save screenshot">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3.2L9 6h6l1.8 2.5H20V19H4z"/><circle cx="12" cy="13.2" r="3.3"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-pip" title="Picture in picture (P)" aria-label="Picture in picture">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6.5" height="4.5" rx="1" class="fill"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-fullscreen" title="Full screen (F)" aria-label="Full screen">
+      <svg viewBox="0 0 24 24" aria-hidden="true" class="when-windowed"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true" class="when-fullscreen"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+    </button>
+    <span class="divider" aria-hidden="true"></span>
+    <button type="button" class="icon-btn danger" id="btn-disconnect" title="Disconnect" aria-label="Disconnect">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
