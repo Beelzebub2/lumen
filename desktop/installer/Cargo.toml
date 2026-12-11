@@ -1,6 +1,6 @@
 [package]
 name = "lumen-setup"
-version = "1.1.0"
+version = "1.2.0"
 description = "Installs the Lumen desktop app for the current user, and removes it again"
 license = "GPL-3.0-only"
 edition = "2021"

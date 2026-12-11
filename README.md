@@ -48,6 +48,27 @@ In the desktop app, the toolbar has a button with a monitor and a phone. Pick a 
 
 This needs a secure page, so a browser can only do it when the viewer is opened as `localhost` (for example through `adb forward`). The PC's sound is not sent.
 
+### Control the phone from your PC
+
+The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and Recents buttons. This uses an Android accessibility service, so it is off until you turn it on:
+
+1. In Lumen on the phone, tap **Set up** under **Control**. Android's Accessibility settings open.
+2. Choose **Lumen** (on some phones it is under **Installed apps** or **Downloaded apps**) and turn it on.
+3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again.
+
+Lumen's **Allow control from your PC** switch turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
+
+In the viewer (the desktop app or a browser), the pointer button in the toolbar turns control on and off for that window. While it is on:
+
+- Click to tap, and drag to swipe. Hold the button to long-press.
+- The mouse wheel scrolls what is under the pointer. Hold **Shift** to scroll sideways.
+- Right-click (or the mouse's back button) is **Back**, and middle-click is **Home**.
+- A panel on the right has volume up and down, Back, Home, Recents and a keyboard button.
+- Press **K** or the keyboard button to type into the text box selected on the phone. Accents, other keyboard layouts and pasting work too. **Backspace** deletes and **Esc** stops typing. **Enter** presses the phone keyboard's action key (search, send, next) on Android 11 and later, and starts a new line in boxes that take several lines; **Shift+Enter** always starts a new line. Passwords must be typed on the phone, because Android hides password boxes from accessibility services.
+- As with the phone's own buttons, the first volume press may only show Android's volume panel.
+
+Lumen's accessibility service reads only the text box you type into, and only while you type from the PC. It keeps nothing.
+
 ### Quality
 
 The **Maximum** preset streams at the phone's native resolution, at the highest frame rate the phone offers, and up to 50 Mbps. **High** (1080p, 60 fps, 16 Mbps) and **Balanced** (720p, 30 fps, 8 Mbps) suit busy networks. The bitrate adapts to the network automatically. Older phones can hit their encoder's limit before the network's: for example, a 2018 Galaxy A7 reaches about 20 to 28 fps during fast scrolling at full resolution.

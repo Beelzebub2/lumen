@@ -150,6 +150,7 @@
       app.classList.remove('idle');
       stopStats();
     }
+    syncControl();
   }
 
   function configureButton(button, config) {
@@ -535,6 +536,11 @@
       playVideo();
     });
 
+    pc.addEventListener('datachannel', (event) => {
+      if (generation !== state.generation || event.channel.label !== 'control') return;
+      attachControl(event.channel);
+    });
+
     pc.addEventListener('connectionstatechange', () => {
       if (generation !== state.generation) return;
       switch (pc.connectionState) {
@@ -643,6 +649,7 @@
     }
     state.presentTransceiver = null;
     syncPresenting();
+    resetControl();
     const pc = state.pc;
     state.pc = null;
     if (pc) {
@@ -747,7 +754,10 @@
 
   document.addEventListener('fullscreenchange', syncFullscreen);
   document.addEventListener('webkitfullscreenchange', syncFullscreen);
-  video.addEventListener('dblclick', toggleFullscreen);
+  // While controlling, a double click is a double tap on the phone.
+  video.addEventListener('dblclick', () => {
+    if (!controlling()) toggleFullscreen();
+  });
 
   async function togglePictureInPicture() {
     try {
@@ -858,6 +868,7 @@
     // A whole screen includes this window, so the phone's picture of it would repeat inside itself.
     const whole = Boolean(track) && surfaceOf(track) === 'monitor';
     app.classList.toggle('covering', whole);
+    syncControl();
     presentingDetail.textContent = whole
       ? 'The phone shows your whole screen. Its picture is hidden here so it does not repeat itself.'
       : 'The phone shows the window you picked.';
@@ -1110,6 +1121,343 @@
     setText('st-dropped', typeof inbound.framesDropped === 'number' ? String(inbound.framesDropped) : '–');
   }
 
+  // ---------------------------------------------------------------- control of the phone
+
+  // The phone opens a "control" data channel on every connection and says over it whether it may be controlled:
+  // "on", "off" (turned off in Lumen) or "setup" (Lumen's accessibility service is not on yet). Positions are
+  // sent as parts of the picture, 0 to 1 across and down, so they match whatever size the window has.
+  const CONTROL_KEY = 'lumen.control';
+  const CONTROL_HINT_KEY = 'lumen.control.hint';
+  const controlButton = $('btn-control');
+  const keysPanel = $('keys');
+  const typeButton = $('btn-type');
+  const typeSink = $('type-sink');
+
+  const control = {
+    channel: null,
+    phone: null,
+    wanted: storage.get(CONTROL_KEY) !== '0',
+    typing: false,
+    // The pointer pressing on the phone, and its latest place.
+    pointer: null,
+    last: null,
+    moveFrame: 0,
+    wheel: { dx: 0, dy: 0, x: 0.5, y: 0.5, timer: 0 },
+  };
+
+  function controlling() {
+    const channel = control.channel;
+    return control.wanted && control.phone === 'on' && Boolean(channel) && channel.readyState === 'open' &&
+      app.dataset.view === 'live' && !app.classList.contains('covering');
+  }
+
+  function syncControl() {
+    const active = controlling();
+    if (!active) {
+      releasePointer();
+      if (control.typing) setTyping(false);
+    }
+    app.classList.toggle('controlling', active);
+    controlButton.hidden = !control.phone;
+    controlButton.setAttribute('aria-pressed', String(active));
+    const label = active ? 'Stop controlling the phone' : 'Control the phone';
+    controlButton.title = label;
+    controlButton.setAttribute('aria-label', label);
+  }
+
+  function attachControl(channel) {
+    control.channel = channel;
+    channel.addEventListener('open', syncControl);
+    channel.addEventListener('message', (event) => {
+      if (channel !== control.channel || typeof event.data !== 'string') return;
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (message.type === 'control' && ['on', 'off', 'setup'].includes(message.state)) {
+        const before = control.phone;
+        control.phone = message.state;
+        syncControl();
+        if (before === 'on' && message.state !== 'on' && control.wanted) {
+          toast('Control was turned off on the phone');
+        } else if (controlling() && storage.get(CONTROL_HINT_KEY) !== '1') {
+          storage.set(CONTROL_HINT_KEY, '1');
+          toast('Clicks, scrolling and keys now go to the phone');
+        }
+      } else if (message.type === 'notice') {
+        if (message.code === 'password') toast('For your safety, type passwords on the phone itself');
+        else if (message.code === 'no_field') toast('Tap a text box on the phone first');
+      }
+    });
+    channel.addEventListener('close', () => {
+      if (channel !== control.channel) return;
+      control.channel = null;
+      control.phone = null;
+      syncControl();
+    });
+  }
+
+  function resetControl() {
+    releasePointer();
+    clearTimeout(control.wheel.timer);
+    control.wheel.timer = 0;
+    control.wheel.dx = 0;
+    control.wheel.dy = 0;
+    control.channel = null;
+    control.phone = null;
+    syncControl();
+  }
+
+  // Moves and scrolls may be dropped when the link is slow; presses, lifts and keys never are.
+  function sendControl(message, droppable) {
+    const channel = control.channel;
+    if (!channel || channel.readyState !== 'open') return false;
+    if (droppable && channel.bufferedAmount > 64 * 1024) return false;
+    try {
+      channel.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Where the picture sits inside the video element: object-fit: contain leaves bars beside or above it.
+  function pictureRect() {
+    const box = video.getBoundingClientRect();
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height || !box.width || !box.height) return null;
+    const scale = Math.min(box.width / width, box.height / height);
+    const shownWidth = width * scale;
+    const shownHeight = height * scale;
+    return {
+      left: box.left + (box.width - shownWidth) / 2,
+      top: box.top + (box.height - shownHeight) / 2,
+      width: shownWidth,
+      height: shownHeight,
+    };
+  }
+
+  // A pointer's place on the picture, or null off it unless it is kept on the nearest edge.
+  function placeOf(event, rect, keepOn) {
+    const x = (event.clientX - rect.left) / rect.width;
+    const y = (event.clientY - rect.top) / rect.height;
+    if (!keepOn && (x < 0 || x > 1 || y < 0 || y > 1)) return null;
+    return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+  }
+
+  const fine = (value) => Math.round(value * 100000) / 100000;
+
+  function pressKey(key) {
+    if (controlling()) sendControl({ type: 'key', key });
+  }
+
+  // The left button (or a finger or pen) touches the phone; right is Back, middle is Home, the mouse's own
+  // back button is Back too.
+  video.addEventListener('pointerdown', (event) => {
+    if (!controlling()) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      const key = event.button === 1 ? 'home' : event.button === 2 || event.button === 3 ? 'back' : null;
+      if (key) pressKey(key);
+      return;
+    }
+    if (control.pointer !== null) return;
+    const rect = pictureRect();
+    const place = rect && placeOf(event, rect, false);
+    if (!place) return;
+    control.pointer = event.pointerId;
+    control.last = place;
+    try {
+      video.setPointerCapture(event.pointerId);
+    } catch { /* the pointer already left */ }
+    sendControl({ type: 'touch', action: 'down', x: fine(place.x), y: fine(place.y) });
+  });
+
+  video.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== control.pointer) return;
+    const rect = pictureRect();
+    if (!rect) return;
+    control.last = placeOf(event, rect, true);
+    // One move per frame is all the phone can show.
+    if (!control.moveFrame) control.moveFrame = requestAnimationFrame(sendMove);
+  });
+
+  function sendMove() {
+    control.moveFrame = 0;
+    const place = control.last;
+    if (control.pointer === null || !place) return;
+    sendControl({ type: 'touch', action: 'move', x: fine(place.x), y: fine(place.y) }, true);
+  }
+
+  function endPointer(event, action) {
+    if (event.pointerId !== control.pointer) return;
+    const rect = pictureRect();
+    finishPointer(action, (rect && placeOf(event, rect, true)) || control.last);
+  }
+
+  function finishPointer(action, place) {
+    cancelAnimationFrame(control.moveFrame);
+    control.moveFrame = 0;
+    control.pointer = null;
+    control.last = null;
+    const message = { type: 'touch', action };
+    if (place) {
+      message.x = fine(place.x);
+      message.y = fine(place.y);
+    }
+    sendControl(message);
+  }
+
+  function releasePointer() {
+    const id = control.pointer;
+    if (id === null) return;
+    finishPointer('cancel', control.last);
+    try {
+      video.releasePointerCapture(id);
+    } catch { /* already released */ }
+  }
+
+  video.addEventListener('pointerup', (event) => endPointer(event, 'up'));
+  video.addEventListener('pointercancel', (event) => endPointer(event, 'cancel'));
+  video.addEventListener('lostpointercapture', (event) => {
+    if (event.pointerId === control.pointer) finishPointer('up', control.last);
+  });
+  // No text selection, focus change, middle-button scrolling, menu or page history while controlling.
+  video.addEventListener('mousedown', (event) => {
+    if (controlling()) event.preventDefault();
+  });
+  video.addEventListener('mouseup', (event) => {
+    if (controlling() && event.button > 2) event.preventDefault();
+  });
+  video.addEventListener('contextmenu', (event) => {
+    if (controlling()) event.preventDefault();
+  });
+
+  // The wheel scrolls what is under the pointer, by as much as it would scroll this picture.
+  video.addEventListener('wheel', (event) => {
+    if (!controlling() || event.ctrlKey) return;
+    const rect = pictureRect();
+    const place = rect && placeOf(event, rect, false);
+    if (!place) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    let dx = event.deltaX * unit;
+    let dy = event.deltaY * unit;
+    if (event.shiftKey && !dx) {
+      dx = dy;
+      dy = 0;
+    }
+    const wheel = control.wheel;
+    wheel.dx += dx / rect.width;
+    wheel.dy += dy / rect.height;
+    wheel.x = place.x;
+    wheel.y = place.y;
+    if (!wheel.timer) wheel.timer = setTimeout(sendWheel, 50);
+  }, { passive: false });
+
+  function sendWheel() {
+    const wheel = control.wheel;
+    wheel.timer = 0;
+    if (!wheel.dx && !wheel.dy) return;
+    const limit = (value) => fine(Math.max(-4, Math.min(4, value)));
+    sendControl({ type: 'scroll', x: fine(wheel.x), y: fine(wheel.y), dx: limit(wheel.dx), dy: limit(wheel.dy) }, true);
+    wheel.dx = 0;
+    wheel.dy = 0;
+  }
+
+  controlButton.addEventListener('click', () => {
+    if (control.phone === 'setup') {
+      toast('To control the phone, open Lumen on it and tap Set up under Control');
+      return;
+    }
+    if (control.phone === 'off') {
+      toast('Control is off on the phone. Turn it on under Control in Lumen.');
+      return;
+    }
+    if (app.classList.contains('covering')) {
+      toast('Stop showing this PC to control the phone');
+      return;
+    }
+    control.wanted = !controlling();
+    storage.set(CONTROL_KEY, control.wanted ? '1' : '0');
+    syncControl();
+    toast(control.wanted ? 'Clicks, scrolling and keys now go to the phone' : 'Stopped controlling the phone');
+  });
+
+  // The rail's buttons keep the keyboard where it was, so typing carries on after pressing Back.
+  keysPanel.addEventListener('mousedown', (event) => event.preventDefault());
+  keysPanel.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-key]');
+    if (button) pressKey(button.dataset.key);
+  });
+  keysPanel.addEventListener('mouseenter', () => {
+    toolbarHovered = true;
+    app.classList.remove('idle');
+  });
+  keysPanel.addEventListener('mouseleave', () => {
+    toolbarHovered = false;
+    poke();
+  });
+  typeButton.addEventListener('click', () => setTyping(!control.typing));
+
+  // Typing: keys land in a hidden text box first, so dead keys (´ then e), input methods and pasting work,
+  // and whatever they produce goes to the phone's focused text box.
+  function setTyping(on) {
+    if (on && !controlling()) return;
+    control.typing = on;
+    typeButton.setAttribute('aria-pressed', String(on));
+    typeButton.title = on ? 'Stop typing on the phone (Esc)' : 'Type on the phone (K)';
+    typeSink.value = '';
+    if (on) {
+      typeSink.focus({ preventScroll: true });
+      toast('Typing goes to the phone. Press Esc to stop.');
+    } else if (document.activeElement === typeSink) {
+      typeSink.blur();
+    }
+  }
+
+  function sendTyped() {
+    const text = typeSink.value;
+    typeSink.value = '';
+    if (text && control.typing) sendControl({ type: 'text', text: text.slice(0, 2000) });
+  }
+
+  typeSink.addEventListener('keydown', (event) => {
+    if (!control.typing || event.isComposing || event.keyCode === 229) return;
+    switch (event.key) {
+      case 'Escape':
+        event.preventDefault();
+        setTyping(false);
+        break;
+      case 'Backspace':
+        event.preventDefault();
+        pressKey('backspace');
+        break;
+      case 'Enter':
+        event.preventDefault();
+        if (event.shiftKey) sendControl({ type: 'text', text: '\n' });
+        else pressKey('enter');
+        break;
+      case 'Tab':
+        event.preventDefault();
+        break;
+      default:
+        break;
+    }
+  });
+  typeSink.addEventListener('input', (event) => {
+    if (!event.isComposing) sendTyped();
+  });
+  typeSink.addEventListener('compositionend', sendTyped);
+  typeSink.addEventListener('blur', () => {
+    // Switching to another window keeps typing on; clicking elsewhere in this one ends it.
+    setTimeout(() => {
+      if (control.typing && document.hasFocus() && document.activeElement !== typeSink) setTyping(false);
+    }, 0);
+  });
+
   // ---------------------------------------------------------------- wiring
 
   statsButton.addEventListener('click', () => setStatsVisible(statsPanel.hidden));
@@ -1120,9 +1468,12 @@
   if (!document.pictureInPictureEnabled) pipButton.hidden = true;
 
   document.addEventListener('keydown', (event) => {
+    // Keys typed for the phone are not shortcuts.
+    if (event.target === typeSink) return;
     if (app.dataset.view !== 'live' || event.ctrlKey || event.metaKey || event.altKey) return;
     poke();
     switch (event.key.toLowerCase()) {
+      case 'k': if (controlling()) { event.preventDefault(); setTyping(true); } break;
       case 'f': event.preventDefault(); toggleFullscreen(); break;
       case 's': event.preventDefault(); setStatsVisible(statsPanel.hidden); break;
       case 'p': if (!pipButton.hidden) { event.preventDefault(); togglePictureInPicture(); } break;

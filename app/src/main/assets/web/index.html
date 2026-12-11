@@ -101,6 +101,9 @@
       </button>
       <input type="range" id="volume" min="0" max="100" step="1" value="100" aria-label="Phone sound volume">
     </div>
+    <button type="button" class="icon-btn" id="btn-control" title="Control the phone" aria-label="Control the phone" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.8l12.2 7.1-5.6 1.5 3.3 5.8-2.3 1.3-3.3-5.8L6.2 17.6z"/></svg>
+    </button>
     <button type="button" class="icon-btn" id="btn-present" title="Show this PC on the phone" aria-label="Show this PC on the phone" aria-pressed="false" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="12" height="8.5" rx="1.5"/><path d="M6 16h5"/><rect x="16" y="8" width="5.5" height="12" rx="1.5"/><path d="M17.8 17.5h1.9"/></svg>
     </button>
@@ -122,6 +125,32 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </nav>
+
+  <!-- The phone's own buttons, while this PC controls it -->
+  <div class="keys" id="keys" role="toolbar" aria-orientation="vertical" aria-label="Phone buttons">
+    <button type="button" class="icon-btn" data-key="volume_up" title="Volume up" aria-label="Volume up">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9.5H7l4.5-4v13L7 14.5H3.5z"/><path d="M15.5 12h5M18 9.5v5"/></svg>
+    </button>
+    <button type="button" class="icon-btn" data-key="volume_down" title="Volume down" aria-label="Volume down">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9.5H7l4.5-4v13L7 14.5H3.5z"/><path d="M15.5 12h5"/></svg>
+    </button>
+    <span class="rule" aria-hidden="true"></span>
+    <button type="button" class="icon-btn" data-key="back" title="Back (right click)" aria-label="Back">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5.5v13L6.5 12z"/></svg>
+    </button>
+    <button type="button" class="icon-btn" data-key="home" title="Home (middle click)" aria-label="Home">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/></svg>
+    </button>
+    <button type="button" class="icon-btn" data-key="recents" title="Recent apps" aria-label="Recent apps">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+    </button>
+    <span class="rule" aria-hidden="true"></span>
+    <button type="button" class="icon-btn" id="btn-type" title="Type on the phone (K)" aria-label="Type on the phone" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01M8 14h8"/></svg>
+    </button>
+  </div>
+  <!-- Keys typed for the phone land here first, so dead keys, input methods and pasting all work. -->
+  <textarea id="type-sink" class="visually-hidden" tabindex="-1" aria-label="Text to type on the phone" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </div>

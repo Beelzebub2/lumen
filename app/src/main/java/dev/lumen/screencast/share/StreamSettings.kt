@@ -60,7 +60,7 @@ enum class QualityPreset(val label: String) {
     }
 }
 
-/** Persists quality choices, the sound switch, the viewer PIN, the saved PCs and this phone's discovery ID. */
+/** Persists quality choices, the sound and control switches, the viewer PIN, the saved PCs and this phone's discovery ID. */
 class SettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("lumen", Context.MODE_PRIVATE)
 
@@ -111,6 +111,13 @@ class SettingsStore(context: Context) {
         return pin
     }
 
+    /** Whether PCs may control the phone once Lumen's accessibility service is on. On unless turned off. */
+    fun controlAllowed(): Boolean = prefs.getBoolean(KEY_CONTROL, true)
+
+    fun saveControlAllowed(allowed: Boolean) {
+        prefs.edit { putBoolean(KEY_CONTROL, allowed) }
+    }
+
     /** The PCs that connect without the PIN, as text kept by [dev.lumen.screencast.server.SavedPcs]. */
     fun savedPcs(): String? = prefs.getString(KEY_SAVED_PCS, null)
 
@@ -129,6 +136,7 @@ class SettingsStore(context: Context) {
         const val KEY_SOUND = "sound"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_SAVED_PCS = "saved_pcs"
+        const val KEY_CONTROL = "control"
     }
 }
 
