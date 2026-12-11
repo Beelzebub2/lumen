@@ -1,6 +1,8 @@
 package dev.lumen.screencast.rtc
 
 import android.util.Log
+import dev.lumen.screencast.control.ControlLink
+import dev.lumen.screencast.control.RemoteControl
 import dev.lumen.screencast.share.SendSample
 import dev.lumen.screencast.share.StreamPlanner
 import org.json.JSONObject
@@ -19,10 +21,12 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
+import java.nio.ByteBuffer
 
 /**
  * One browser viewer. The PeerConnection sends the screen (and the phone's sound, when on) and has one receive-only
- * video slot for the PC's screen, which the viewer fills only while it presents (see [RtcEngine.onPresent]).
+ * video slot for the PC's screen, which the viewer fills only while it presents (see [RtcEngine.onPresent]). A
+ * data channel carries control of the phone from the viewer (see [RemoteControl]).
  */
 class ViewerPeer internal constructor(
     private val engine: RtcEngine,
@@ -44,6 +48,19 @@ class ViewerPeer internal constructor(
 
     /** The PC screen this viewer sends while it presents. Owned by the PeerConnection. */
     internal val presentTrack: VideoTrack?
+
+    /** Taps, keys and typing from the viewer, and whether it may send them. Null if WebRTC refused it. */
+    private val controlChannel: DataChannel?
+    private val controlLink = object : ControlLink {
+        override fun send(message: JSONObject) {
+            val bytes = message.toString().toByteArray(Charsets.UTF_8)
+            engine.post {
+                val channel = controlChannel ?: return@post
+                if (disposed || channel.state() != DataChannel.State.OPEN) return@post
+                channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+            }
+        }
+    }
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
     // Touched only on the engine's WebRTC executor.
@@ -135,6 +152,36 @@ class ViewerPeer internal constructor(
         val receiveResult = presentTransceiver.setCodecPreferences(receiveCodecs)
         if (receiveResult.isError) Log.w(tag, "Receive codec preferences rejected: ${receiveResult.error()?.message}")
         presentTrack = presentTransceiver.receiver.track() as? VideoTrack
+
+        // Ordered and reliable: a lost "up" would leave a finger down on the phone.
+        controlChannel = pc.createDataChannel(CONTROL_CHANNEL, DataChannel.Init().also { it.ordered = true })
+        if (controlChannel != null) controlChannel.registerObserver(ControlObserver())
+        else Log.w(tag, "Control channel unavailable")
+    }
+
+    // Runs on WebRTC's signaling thread.
+    private inner class ControlObserver : DataChannel.Observer {
+        override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+        override fun onStateChange() {
+            when (controlChannel?.state()) {
+                DataChannel.State.OPEN -> {
+                    RemoteControl.watch(controlLink)
+                    // The viewer may have left while the channel opened.
+                    if (finished) RemoteControl.forget(controlLink)
+                }
+                DataChannel.State.CLOSING, DataChannel.State.CLOSED -> RemoteControl.forget(controlLink)
+                else -> Unit
+            }
+        }
+
+        override fun onMessage(buffer: DataChannel.Buffer) {
+            val data = buffer.data
+            if (buffer.binary || finished || data.remaining() > MAX_CONTROL_BYTES) return
+            val bytes = ByteArray(data.remaining())
+            data.get(bytes)
+            RemoteControl.handle(controlLink, String(bytes, Charsets.UTF_8))
+        }
     }
 
     /** Creates the offer and sends it to the browser. */
@@ -233,6 +280,11 @@ class ViewerPeer internal constructor(
         disposed = true
         finished = true
         pendingRemoteCandidates.clear()
+        RemoteControl.forget(controlLink)
+        controlChannel?.let {
+            it.unregisterObserver()
+            it.dispose()
+        }
         pc.dispose()
     }
 
@@ -283,6 +335,11 @@ class ViewerPeer internal constructor(
     override fun onRenegotiationNeeded() = Unit
 
     // endregion
+
+    private companion object {
+        const val CONTROL_CHANNEL = "control"
+        const val MAX_CONTROL_BYTES = 32 * 1024
+    }
 
     private abstract inner class SdpCallbacks(private val operation: String) : SdpObserver {
         override fun onCreateSuccess(description: SessionDescription) = Unit

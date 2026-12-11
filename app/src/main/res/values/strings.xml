@@ -16,6 +16,9 @@
     <string name="present_title">%1$s is showing its screen</string>
     <string name="present_text">Tap to view it on this phone.</string>
 
+    <string name="control_service_label">Lumen</string>
+    <string name="control_service_description">Lets the PC that shows this phone in Lumen tap, swipe, type and press the volume and navigation buttons. It works only while you share your screen and allow control in the Lumen app. To type, it reads the text box you type into. It reads nothing else and keeps nothing.</string>
+
     <plurals name="viewers">
         <item quantity="one">%d viewer</item>
         <item quantity="other">%d viewers</item>

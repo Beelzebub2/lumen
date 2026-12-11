@@ -137,6 +137,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lumen.screencast.control.ControlState
 import dev.lumen.screencast.rtc.Presentation
 import dev.lumen.screencast.server.SavedPcs
 import dev.lumen.screencast.share.BitrateOption
@@ -200,6 +201,12 @@ fun HomeScreen(
     /** A newer Lumen on GitHub, if any. */
     update: UpdateState,
     onUpdate: (Release) -> Unit,
+    /** Whether PCs may control the phone, and the ways to set that up. */
+    control: ControlState,
+    controlAllowed: Boolean,
+    onControlAllowedChange: (Boolean) -> Unit,
+    onSetUpControl: () -> Unit,
+    onOpenAppInfo: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     // The banner keeps its last message while it collapses.
@@ -277,6 +284,7 @@ fun HomeScreen(
                     SavedPcsSection(if (savedPcs.isEmpty()) lastSavedPcs[0] else savedPcs, onForgetPc)
                 }
                 SoundSection(sound, enabled = status == ShareStatus.Idle, onSoundChange)
+                ControlSection(control, controlAllowed, onControlAllowedChange, onSetUpControl, onOpenAppInfo)
                 QualitySection(settings, limits, enabled = status == ShareStatus.Idle, onSettingsChange)
                 Footer()
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -1215,26 +1223,25 @@ private fun SoundSection(sound: Boolean, enabled: Boolean, onChange: (Boolean) -
                 )
             }
             Spacer(Modifier.width(16.dp))
-            Switch(
-                checked = sound,
-                onCheckedChange = null,
-                enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = LumenColors.OnAccent,
-                    checkedTrackColor = LumenColors.Accent,
-                    checkedBorderColor = LumenColors.Accent,
-                    uncheckedThumbColor = LumenColors.TextSecondary,
-                    uncheckedTrackColor = LumenColors.SurfaceRaised,
-                    uncheckedBorderColor = LumenColors.Hairline,
-                    disabledCheckedTrackColor = LumenColors.Accent,
-                    disabledCheckedThumbColor = LumenColors.OnAccent,
-                    disabledUncheckedTrackColor = LumenColors.SurfaceRaised,
-                    disabledUncheckedThumbColor = LumenColors.TextSecondary,
-                ),
-            )
+            Switch(checked = sound, onCheckedChange = null, enabled = enabled, colors = lumenSwitchColors())
         }
     }
 }
+
+/** Lumen's switch: accent when on, quiet when off, unchanged when locked (the row dims instead). */
+@Composable
+internal fun lumenSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = LumenColors.OnAccent,
+    checkedTrackColor = LumenColors.Accent,
+    checkedBorderColor = LumenColors.Accent,
+    uncheckedThumbColor = LumenColors.TextSecondary,
+    uncheckedTrackColor = LumenColors.SurfaceRaised,
+    uncheckedBorderColor = LumenColors.Hairline,
+    disabledCheckedTrackColor = LumenColors.Accent,
+    disabledCheckedThumbColor = LumenColors.OnAccent,
+    disabledUncheckedTrackColor = LumenColors.SurfaceRaised,
+    disabledUncheckedThumbColor = LumenColors.TextSecondary,
+)
 
 @Composable
 private fun Footer() {

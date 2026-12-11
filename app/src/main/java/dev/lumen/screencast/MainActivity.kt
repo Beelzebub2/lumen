@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -11,7 +12,9 @@ import android.graphics.Color
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -30,6 +33,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dev.lumen.screencast.control.ControlService
+import dev.lumen.screencast.control.RemoteControl
 import dev.lumen.screencast.net.NetworkAddresses
 import dev.lumen.screencast.share.ShareService
 import dev.lumen.screencast.share.ShareState
@@ -85,6 +90,8 @@ class MainActivity : ComponentActivity() {
                 val presentation by ShareState.presentation.collectAsStateWithLifecycle()
                 val savedPcs by ShareState.savedPcs.collectAsStateWithLifecycle()
                 val update by Updates.state.collectAsStateWithLifecycle()
+                val control by RemoteControl.state.collectAsStateWithLifecycle()
+                val controlAllowed by RemoteControl.allowed.collectAsStateWithLifecycle()
                 val addresses by rememberLanAddresses()
                 HomeScreen(
                     status = status,
@@ -109,6 +116,11 @@ class MainActivity : ComponentActivity() {
                     onForgetPc = ShareState::forgetPc,
                     update = update,
                     onUpdate = Updates::install,
+                    control = control,
+                    controlAllowed = controlAllowed,
+                    onControlAllowedChange = RemoteControl::setAllowed,
+                    onSetUpControl = ::openAccessibilitySettings,
+                    onOpenAppInfo = ::openAppInfo,
                 )
             }
         }
@@ -183,6 +195,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Android's Accessibility settings, with Lumen's row picked out where the Settings app supports that. */
+    private fun openAccessibilitySettings() {
+        val component = ComponentName(this, ControlService::class.java).flattenToString()
+        val page = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .putExtra(EXTRA_SETTINGS_HIGHLIGHT, component)
+            .putExtra(EXTRA_SETTINGS_ARGS, Bundle().apply { putString(EXTRA_SETTINGS_HIGHLIGHT, component) })
+        try {
+            startActivity(page)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Open Settings, then Accessibility, and turn on Lumen.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openAppInfo() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Open Settings, then Apps, then Lumen.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun copyLink(url: String) {
         getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Lumen link", url))
         // Android 13+ shows its own clipboard confirmation.
@@ -214,5 +247,9 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+
+        // Extras the Settings app reads to scroll to and flash one row; other Settings apps ignore them.
+        const val EXTRA_SETTINGS_HIGHLIGHT = ":settings:fragment_args_key"
+        const val EXTRA_SETTINGS_ARGS = ":settings:show_fragment_args"
     }
 }

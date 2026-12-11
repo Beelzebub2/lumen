@@ -60,6 +60,21 @@
             android:name=".update.UpdateReceiver"
             android:exported="false" />
 
+        <!-- Control from the PC: taps, swipes, keys and typing. Off until the person turns it on in Android's
+             Accessibility settings; only the system can bind it. -->
+        <service
+            android:name=".control.ControlService"
+            android:exported="false"
+            android:label="@string/control_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/control_service" />
+        </service>
+
         <service
             android:name=".share.ShareService"
             android:exported="false"

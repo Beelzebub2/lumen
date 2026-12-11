@@ -4,6 +4,12 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-11
+
+### Added
+
+- Control the phone from the PC. Click to tap, drag to swipe, scroll with the wheel, type and paste into the phone's selected text box, and press the volume, Back, Home and Recents buttons from a panel in the viewer. Right-click is Back and middle-click is Home. The phone carries the commands out through an accessibility service the person turns on once, with **Set up** under **Control** in the app, and a switch there turns control off at any time. Commands use an encrypted WebRTC data channel that only PCs past the PIN, or saved PCs, have. Password boxes are left to the phone's own keyboard.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added
@@ -38,6 +44,7 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Beelzebub2/lumen/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Beelzebub2/lumen/releases/tag/v1.0.0

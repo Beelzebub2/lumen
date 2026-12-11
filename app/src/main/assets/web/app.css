@@ -67,6 +67,8 @@ html, body {
 #app[data-view="live"] #screen { opacity: 1; transform: none; pointer-events: auto; }
 /* While the phone shows this whole screen, its picture would contain itself again and again. */
 #app[data-view="live"].covering #screen { opacity: 0; transform: scale(0.985); }
+/* Clicks and drags go to the phone, so the browser must not pan or zoom on touch screens. */
+#app.controlling #screen { touch-action: none; }
 
 /* ---------- Gate and status ---------- */
 .center {
@@ -348,6 +350,32 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 #app.fullscreen .when-fullscreen { display: block; }
 #app.fullscreen .when-windowed { display: none; }
 
+/* ---------- The phone's buttons ---------- */
+.keys {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  top: 50%;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(14, 13, 11, 0.86);
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transform: translateY(-50%);
+  transition: opacity 0.3s var(--ease-out), transform 0.45s var(--ease-in);
+}
+#app[data-view="live"].controlling:not(.covering) .keys { display: flex; animation: keys-in 0.5s var(--ease-in) both; }
+#app.idle .keys { opacity: 0; transform: translate(12px, -50%); pointer-events: none; }
+.keys .rule { width: 22px; height: 1px; margin: 4px 0; background: var(--hairline); }
+@keyframes keys-in {
+  from { opacity: 0; transform: translate(16px, -50%); }
+  to { opacity: 1; transform: translateY(-50%); }
+}
+
 /* ---------- Phone sound ---------- */
 .sound-control { display: flex; align-items: center; padding-right: 8px; }
 .sound-control[hidden] { display: none; }
@@ -505,6 +533,13 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   .pin-cell { height: 52px; font-size: 22px; border-radius: 10px; }
   .live-badge #device-name { display: none; }
   #volume { display: none; }
+}
+
+@media (max-height: 420px) {
+  .keys { flex-direction: row; top: auto; bottom: 84px; transform: none; }
+  .keys .rule { width: 1px; height: 22px; margin: 0 4px; }
+  #app[data-view="live"].controlling:not(.covering) .keys { animation: none; }
+  #app.idle .keys { transform: translateY(12px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
