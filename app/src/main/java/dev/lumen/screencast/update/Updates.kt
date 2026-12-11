@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -49,6 +50,13 @@ object Updates {
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.None)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
+
+    /**
+     * Android's install confirmation, waiting to be shown. Lumen's screen shows it: Android doesn't let an app open
+     * a screen from the background, so it waits there until Lumen is in front.
+     */
+    private val _confirmation = MutableStateFlow<Intent?>(null)
+    val confirmation: StateFlow<Intent?> = _confirmation.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: Context
@@ -98,6 +106,13 @@ object Updates {
             }
         }
     }
+
+    internal fun needsConfirmation(intent: Intent) {
+        _confirmation.value = intent
+    }
+
+    /** Takes the waiting confirmation, so it is shown once. */
+    fun takeConfirmation(): Intent? = _confirmation.getAndUpdate { null }
 
     /** Android didn't install it: the user said no, or the installer failed. */
     internal fun installFailed(status: Int, message: String?) {

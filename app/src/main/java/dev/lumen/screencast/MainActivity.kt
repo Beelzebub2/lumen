@@ -5,12 +5,14 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -118,11 +120,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                Updates.confirmation.collect { if (it != null) showUpdateConfirmation() }
+            }
+        }
     }
 
     override fun onStart() {
         super.onStart()
         Updates.checkSoon()
+    }
+
+    /** Opens Android's confirmation for an update Lumen downloaded, once Lumen is in front. */
+    private fun showUpdateConfirmation() {
+        val confirm = Updates.takeConfirmation() ?: return
+        try {
+            startActivity(confirm)
+        } catch (e: RuntimeException) {
+            // No installer screen, or one Lumen may not open.
+            Log.w("LumenUpdates", "Could not show the install confirmation", e)
+            Updates.installFailed(PackageInstaller.STATUS_FAILURE, e.message)
+        }
     }
 
     private fun openPresentation() {
