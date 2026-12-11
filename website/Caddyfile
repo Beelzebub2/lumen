@@ -16,11 +16,13 @@
 		X-Content-Type-Options nosniff
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
 		Strict-Transport-Security "max-age=31536000"
-		Cache-Control "public, max-age=300"
 		-Server
 	}
+	# Pictures and the font change rarely; the page, its CSS and its script may change with any release.
 	@assets path /assets/*
 	header @assets Cache-Control "public, max-age=604800"
+	@pages not path /assets/*
+	header @pages Cache-Control "public, max-age=300"
 
 	handle_errors {
 		rewrite * /404.html
