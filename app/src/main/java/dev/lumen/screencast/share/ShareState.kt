@@ -1,6 +1,8 @@
 package dev.lumen.screencast.share
 
 import android.content.Context
+import dev.lumen.screencast.rtc.Presentation
+import dev.lumen.screencast.server.SavedPcs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +20,8 @@ sealed interface ShareStatus {
         val codecLabel: String,
         /** SystemClock.elapsedRealtime() when sharing started. */
         val startedAt: Long,
+        /** True when the phone's own sound goes out with the picture. */
+        val sound: Boolean,
     ) : ShareStatus
 }
 
@@ -38,6 +42,25 @@ object ShareState {
     private val _meter = MutableStateFlow(StreamMeter())
     val meter: StateFlow<StreamMeter> = _meter.asStateFlow()
 
+    private val _sound = MutableStateFlow(true)
+    val sound: StateFlow<Boolean> = _sound.asStateFlow()
+
+    /** PCs that connect without the PIN, most recently seen first. */
+    private val _savedPcs = MutableStateFlow<List<SavedPcs.Pc>>(emptyList())
+    val savedPcs: StateFlow<List<SavedPcs.Pc>> = _savedPcs.asStateFlow()
+
+    /** The store behind [savedPcs]; the sharing service checks keys against it. */
+    lateinit var savedPcStore: SavedPcs
+        private set
+
+    /** The PC screen a viewer is sending to this phone, or null. */
+    private val _presentation = MutableStateFlow<Presentation?>(null)
+    val presentation: StateFlow<Presentation?> = _presentation.asStateFlow()
+
+    /** Stable ID the desktop app uses to recognise this phone; known once [init] ran. */
+    var deviceId: String = ""
+        private set
+
     /** What this phone can stream at; known once [init] ran. */
     var limits: DeviceLimits = DeviceLimits.Standard
         private set
@@ -49,6 +72,20 @@ object ShareState {
         limits = DeviceLimits.detect(context, EncoderCatalog.select())
         _settings.value = store.loadSettings(defaults = QualityPreset.MAXIMUM.settings(limits)).fitTo(limits)
         _pin.value = store.pin()
+        _sound.value = store.sound()
+        deviceId = store.deviceId()
+        savedPcStore = SavedPcs(read = store::savedPcs, write = store::saveSavedPcs)
+        savedPcStore.observe { _savedPcs.value = it }
+    }
+
+    /** Makes a saved PC ask for the PIN again. */
+    fun forgetPc(id: String) {
+        savedPcStore.forget(id)
+    }
+
+    fun setSound(enabled: Boolean) {
+        store.saveSound(enabled)
+        _sound.value = enabled
     }
 
     fun updateSettings(settings: StreamSettings) {
@@ -62,8 +99,15 @@ object ShareState {
     }
 
     internal fun setStatus(status: ShareStatus) {
-        if (status !is ShareStatus.Live) _meter.value = StreamMeter()
+        if (status !is ShareStatus.Live) {
+            _meter.value = StreamMeter()
+            _presentation.value = null
+        }
         _status.value = status
+    }
+
+    internal fun setPresentation(presentation: Presentation?) {
+        _presentation.value = presentation
     }
 
     internal fun recordSample(sample: SendSample?) {

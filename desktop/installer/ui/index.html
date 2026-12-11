@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Lumen Setup</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<div class="window" id="window" data-mode="install" data-stage="loading">
+  <div class="glow" aria-hidden="true"></div>
+
+  <header class="titlebar" data-tauri-drag-region>
+    <p class="brand" data-tauri-drag-region><img src="icon.svg" alt="" width="18" height="18" data-tauri-drag-region><span id="brand" data-tauri-drag-region>Lumen Setup</span></p>
+    <div class="titlebar-buttons">
+      <button type="button" class="tb-btn" id="tb-min" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+      </button>
+      <button type="button" class="tb-btn close" id="tb-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="stage" data-tauri-drag-region>
+    <div class="hero" data-tauri-drag-region>
+      <div class="mark" aria-hidden="true">
+        <img src="icon.svg" alt="" width="64" height="64">
+        <svg class="badge" viewBox="0 0 26 26"><circle cx="13" cy="13" r="11.5"/><path d="M8.2 13.4l3.1 3.1 6.5-7"/></svg>
+      </div>
+      <div class="hero-text" data-tauri-drag-region>
+        <h1 id="title" data-tauri-drag-region></h1>
+        <p class="lede" id="lede" data-tauri-drag-region></p>
+      </div>
+    </div>
+
+    <div class="panels">
+      <label class="option" id="option" hidden>
+        <span class="option-icon" id="option-icon"></span>
+        <span class="option-text">
+          <span class="option-title" id="option-title"></span>
+          <span class="option-sub" id="option-sub"></span>
+        </span>
+        <input type="checkbox" id="option-input" role="switch">
+        <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+      </label>
+
+      <section class="progress" id="progress" hidden aria-label="Progress">
+        <div class="progress-head">
+          <span id="step" role="status" aria-live="polite"></span>
+          <span class="percent" id="percent">0%</span>
+        </div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="bar"><span class="bar-fill"></span></div>
+      </section>
+
+      <ul class="summary" id="summary" hidden></ul>
+
+      <p class="notice" id="notice" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p class="where" id="where"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="secondary" hidden></button>
+      <button type="button" class="primary" id="primary"></button>
+    </div>
+  </footer>
+</div>
+<script src="setup.js"></script>
+</body>
+</html>

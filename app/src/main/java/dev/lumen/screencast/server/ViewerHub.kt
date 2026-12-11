@@ -21,15 +21,26 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * WebRTC signaling over a WebSocket. Protocol (JSON text frames):
  *
- * browser -> phone: `hello {pin}`, `answer {sdp}`, `ice {candidate, sdpMid, sdpMLineIndex}`, `bye`
- * phone -> browser: `welcome {device, codec}`, `offer {sdp}`, `ice {...}`, `error {code, retryAfter?}`, `bye {reason}`
+ * browser -> phone: `hello {pin, remember?, name?, pc?}` or `hello {key}`, `answer {sdp}`,
+ *                   `ice {candidate, sdpMid, sdpMLineIndex}`, `present {on, source?}`, `bye`
+ * phone -> browser: `welcome {device, id, codec, sound, saved, key?}`, `offer {sdp, presentMid?}`, `ice {...}`,
+ *                   `present {on: false}`, `error {code, retryAfter?}`, `bye {reason}`
+ *
+ * `remember` asks the phone to save the PC once the PIN is right: the welcome then carries a `key` that the PC
+ * sends instead of the PIN from then on. `name` is how the phone lists the PC, and `pc` the PC's own lasting ID,
+ * so saving the same PC again replaces its entry. `saved` says the PC is saved. A key the phone no longer knows gets
+ * `error {code: "unknown_key"}` (see [Gatekeeper]).
+ *
+ * `present` is the PC screen going to the phone: the browser fills the offer's receive-only video slot
+ * (`presentMid`) and says so; the phone answers `present {on: false}` when the user closes it there.
  */
 class ViewerHub(
     private val engine: RtcEngine,
-    private val pin: String,
-    private val guard: PinGuard,
+    private val gate: Gatekeeper,
     private val deviceName: String,
+    private val deviceId: String,
     private val codecLabel: String,
+    private val sound: Boolean,
     private val maxViewers: Int = MAX_VIEWERS,
 ) {
     private val viewerSlots = AtomicInteger(0)
@@ -50,24 +61,28 @@ class ViewerHub(
             session.reject("unavailable")
             return
         }
-        val waitMs = guard.lockoutRemaining(client)
-        if (waitMs > 0) {
-            session.reject("locked", retryAfterMs = waitMs)
+        val outcome = gate.admit(
+            client = client,
+            pin = hello.optString("pin"),
+            key = hello.optString("key"),
+            remember = hello.optBoolean("remember", false),
+        )
+        if (outcome is Gatekeeper.Outcome.Refused) {
+            Log.w(TAG, "Refused $client: ${outcome.code}")
+            session.reject(outcome.code, retryAfterMs = outcome.retryAfterMs)
             return
         }
-        if (!guard.verify(client, hello.optString("pin"), pin)) {
-            val lockedFor = guard.lockoutRemaining(client)
-            Log.w(TAG, "Wrong PIN from $client")
-            if (lockedFor > 0) session.reject("locked", retryAfterMs = lockedFor) else session.reject("bad_pin")
-            return
-        }
+        outcome as Gatekeeper.Outcome.Admitted
         if (viewerSlots.incrementAndGet() > maxViewers) {
             viewerSlots.decrementAndGet()
             session.reject("busy")
             return
         }
         try {
-            runViewer(session, client)
+            // Saved only once a slot is free, so a PC turned away never gets a key it can't use.
+            val saved = if (outcome.save) gate.save(hello.optString("name"), hello.optString("pc")) else null
+            val pc = outcome.savedPc ?: saved?.first
+            runViewer(session, client, pc, newKey = saved?.second)
         } finally {
             viewerSlots.decrementAndGet()
         }
@@ -83,7 +98,12 @@ class ViewerHub(
         }
     }
 
-    private suspend fun runViewer(session: DefaultWebSocketServerSession, client: String) {
+    private suspend fun runViewer(
+        session: DefaultWebSocketServerSession,
+        client: String,
+        pc: SavedPcs.Pc?,
+        newKey: String?,
+    ) {
         // Closing the outbox means: flush what is queued, then close the WebSocket.
         val outbox = Channel<String>(Channel.UNLIMITED)
         outboxes += outbox
@@ -114,15 +134,17 @@ class ViewerHub(
             outboxes -= outbox
             return
         }
-        Log.i(TAG, "Viewer connected from $client")
+        Log.i(TAG, if (pc != null) "Saved PC connected from $client" else "Viewer connected from $client")
         try {
-            outbox.trySend(
-                JSONObject()
-                    .put("type", "welcome")
-                    .put("device", deviceName)
-                    .put("codec", codecLabel)
-                    .toString()
-            )
+            val welcome = JSONObject()
+                .put("type", "welcome")
+                .put("device", deviceName)
+                .put("id", deviceId)
+                .put("codec", codecLabel)
+                .put("sound", sound)
+                .put("saved", pc != null)
+            if (newKey != null) welcome.put("key", newKey)
+            outbox.trySend(welcome.toString())
             if (shuttingDown) return
             peer.start()
             for (frame in session.incoming) {
@@ -134,6 +156,11 @@ class ViewerHub(
                         sdpMid = message.optString("sdpMid").takeIf { it.isNotEmpty() },
                         sdpMLineIndex = message.optInt("sdpMLineIndex", 0),
                         candidate = message.optString("candidate"),
+                    )
+                    "present" -> engine.onPresent(
+                        peer = peer,
+                        on = message.optBoolean("on", false),
+                        source = message.optString("source").take(MAX_SOURCE_LENGTH).ifBlank { "your PC" },
                     )
                     "bye" -> break
                 }
@@ -171,5 +198,6 @@ class ViewerHub(
         const val TAG = "LumenHub"
         const val HELLO_TIMEOUT_MS = 15_000L
         const val MAX_VIEWERS = 4
+        const val MAX_SOURCE_LENGTH = 40
     }
 }

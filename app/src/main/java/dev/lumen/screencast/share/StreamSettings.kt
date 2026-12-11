@@ -3,6 +3,7 @@ package dev.lumen.screencast.share
 import android.content.Context
 import androidx.core.content.edit
 import java.security.SecureRandom
+import java.util.UUID
 
 /** Upper bound for the shorter side of the captured picture. `null` keeps the phone's native resolution. */
 enum class ResolutionOption(val label: String, val shortSideCap: Int?) {
@@ -59,7 +60,7 @@ enum class QualityPreset(val label: String) {
     }
 }
 
-/** Persists quality choices and the viewer PIN. */
+/** Persists quality choices, the sound switch, the viewer PIN, the saved PCs and this phone's discovery ID. */
 class SettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("lumen", Context.MODE_PRIVATE)
 
@@ -79,6 +80,24 @@ class SettingsStore(context: Context) {
         }
     }
 
+    /** Whether the phone's own sound is sent along with the picture. On unless turned off. */
+    fun sound(): Boolean = prefs.getBoolean(KEY_SOUND, true)
+
+    fun saveSound(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SOUND, enabled) }
+    }
+
+    /**
+     * A random ID that lets the desktop app recognise this phone when its address changes. It identifies the
+     * install, not the person: it is created on first use and never leaves the local network.
+     */
+    fun deviceId(): String {
+        prefs.getString(KEY_DEVICE_ID, null)?.let { return it }
+        val id = UUID.randomUUID().toString()
+        prefs.edit { putString(KEY_DEVICE_ID, id) }
+        return id
+    }
+
     /** Returns the persisted PIN, creating one on first use. */
     fun pin(): String {
         val existing = prefs.getString(KEY_PIN, null)
@@ -92,6 +111,13 @@ class SettingsStore(context: Context) {
         return pin
     }
 
+    /** The PCs that connect without the PIN, as text kept by [dev.lumen.screencast.server.SavedPcs]. */
+    fun savedPcs(): String? = prefs.getString(KEY_SAVED_PCS, null)
+
+    fun saveSavedPcs(text: String) {
+        prefs.edit { putString(KEY_SAVED_PCS, text) }
+    }
+
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: default
 
@@ -100,6 +126,9 @@ class SettingsStore(context: Context) {
         const val KEY_FPS = "fps"
         const val KEY_BITRATE = "bitrate"
         const val KEY_PIN = "pin"
+        const val KEY_SOUND = "sound"
+        const val KEY_DEVICE_ID = "device_id"
+        const val KEY_SAVED_PCS = "saved_pcs"
     }
 }
 

@@ -4,6 +4,7 @@ import android.util.Log
 import dev.lumen.screencast.share.SendSample
 import dev.lumen.screencast.share.StreamPlanner
 import org.json.JSONObject
+import org.webrtc.AudioTrack
 import org.webrtc.CandidatePairChangeEvent
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -19,11 +20,15 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 
-/** One browser viewer: a send-only PeerConnection carrying the screen track. */
+/**
+ * One browser viewer. The PeerConnection sends the screen (and the phone's sound, when on) and has one receive-only
+ * video slot for the PC's screen, which the viewer fills only while it presents (see [RtcEngine.onPresent]).
+ */
 class ViewerPeer internal constructor(
     private val engine: RtcEngine,
     private val factory: PeerConnectionFactory,
     track: VideoTrack,
+    audioTrack: AudioTrack?,
     private val planner: StreamPlanner,
     private val signals: Signals,
 ) : PeerConnection.Observer {
@@ -35,6 +40,10 @@ class ViewerPeer internal constructor(
 
     private val tag = "LumenPeer"
     private val pc: PeerConnection
+    private val presentTransceiver: RtpTransceiver
+
+    /** The PC screen this viewer sends while it presents. Owned by the PeerConnection. */
+    internal val presentTrack: VideoTrack?
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
     // Touched only on the engine's WebRTC executor.
@@ -99,6 +108,33 @@ class ViewerPeer internal constructor(
         }
         if (!sender.setParameters(parameters)) Log.w(tag, "Sender parameters rejected")
         pc.setBitrate(planner.minBitrateBps, planner.startBitrateBps, planner.maxBitrateBps)
+
+        if (audioTrack != null) {
+            // A stream of its own: in the picture's stream, the browser would hold the picture back to match the
+            // sound (300 ms measured on a Galaxy A7), and a mirror needs the picture as early as possible.
+            pc.addTransceiver(
+                audioTrack,
+                RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.SEND_ONLY,
+                    listOf(RtcEngine.SOUND_STREAM_ID),
+                ),
+            )
+        }
+
+        presentTransceiver = pc.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
+        )
+        // The phone decodes H.264 in hardware; offer it first so the PC does not pick a software codec.
+        val receiveCodecs = CodecOrder.prefer(
+            codecs = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs,
+            preferredName = "H264",
+            nameOf = { it.name },
+            paramsOf = { it.parameters ?: emptyMap() },
+        )
+        val receiveResult = presentTransceiver.setCodecPreferences(receiveCodecs)
+        if (receiveResult.isError) Log.w(tag, "Receive codec preferences rejected: ${receiveResult.error()?.message}")
+        presentTrack = presentTransceiver.receiver.track() as? VideoTrack
     }
 
     /** Creates the offer and sends it to the browser. */
@@ -115,9 +151,20 @@ class ViewerPeer internal constructor(
         if (disposed) return
         pc.setLocalDescription(object : SdpCallbacks("setLocalDescription") {
             override fun onSetSuccess() {
-                signals.send(JSONObject().put("type", "offer").put("sdp", description.description))
+                engine.post {
+                    if (disposed) return@post
+                    val offer = JSONObject().put("type", "offer").put("sdp", description.description)
+                    // Tells the viewer which video slot carries its screen when it presents.
+                    presentTransceiver.mid?.let { offer.put("presentMid", it) }
+                    signals.send(offer)
+                }
             }
         }, description)
+    }
+
+    /** Tells the viewer that this phone stopped showing its screen. */
+    internal fun sendPresentStopped() {
+        if (!finished) signals.send(JSONObject().put("type", "present").put("on", false))
     }
 
     fun onAnswer(sdp: String) = engine.post {

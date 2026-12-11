@@ -1,0 +1,418 @@
+//! Installing and removing Lumen for the current user. Nothing here needs administrator rights.
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use windows_registry::CURRENT_USER;
+
+use crate::payload;
+use crate::system::{self, Folder};
+
+/// The version of the Lumen app inside this setup.
+pub const VERSION: &str = env!("LUMEN_APP_VERSION");
+const PUBLISHER: &str = env!("LUMEN_APP_PUBLISHER");
+/// The app's identifier, which names the folder WebView2 keeps its saved phones in.
+const APP_IDENTIFIER: &str = env!("LUMEN_APP_IDENTIFIER");
+
+const APP_EXE: &str = "Lumen.exe";
+/// A copy of this setup, kept with the app so Windows can remove it later.
+pub const UNINSTALLER_EXE: &str = "Uninstall Lumen.exe";
+const SHORTCUT: &str = "Lumen.lnk";
+const SHORTCUT_DESCRIPTION: &str = "See and hear your phone on this PC";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Install,
+    Uninstall,
+}
+
+/// What this run of the setup was started to do.
+pub struct Plan {
+    pub mode: Mode,
+    /// A folder given with --install-dir, used instead of the usual one.
+    dir: Option<PathBuf>,
+    /// Started by Lumen with --update: install at once, keeping the shortcuts as they are, then open Lumen again.
+    update: bool,
+}
+
+impl Plan {
+    /// Reads the command line: `--uninstall`, `--update` and `--install-dir <folder>`. Started as the uninstaller
+    /// copy, it uninstalls.
+    pub fn from_args() -> Plan {
+        Plan::parse(env::args_os().skip(1), env::current_exe().ok())
+    }
+
+    fn parse(args: impl IntoIterator<Item = OsString>, exe: Option<PathBuf>) -> Plan {
+        let started_as_uninstaller = exe
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
+        let mut mode = if started_as_uninstaller { Mode::Uninstall } else { Mode::Install };
+        let mut dir = None;
+        let mut update = false;
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let text = arg.to_string_lossy();
+            if text == "--uninstall" {
+                mode = Mode::Uninstall;
+            } else if text == "--update" {
+                update = true;
+            } else if text == "--install-dir" {
+                dir = args.next().map(PathBuf::from);
+            } else if let Some(value) = text.strip_prefix("--install-dir=") {
+                dir = Some(PathBuf::from(value));
+            }
+        }
+        let dir = dir.filter(|dir| !dir.as_os_str().is_empty()).map(|dir| {
+            if dir.is_absolute() {
+                dir
+            } else {
+                env::current_dir().map(|here| here.join(&dir)).unwrap_or(dir)
+            }
+        });
+        Plan { mode, dir, update: update && mode == Mode::Install }
+    }
+}
+
+/// What the setup window shows before anything is changed.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    mode: &'static str,
+    /// The version this setup installs.
+    version: &'static str,
+    /// The version already installed in `dir`: `None` if there is none, empty if it can't be told.
+    installed: Option<String>,
+    /// Where Lumen goes, or where it is when uninstalling.
+    dir: Option<String>,
+    /// Whether a desktop shortcut to this Lumen exists now.
+    desktop_shortcut: bool,
+    /// Whether Lumen is open, which stops it from being replaced or removed.
+    running: bool,
+    /// Lumen started this setup to update itself.
+    update: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Progress {
+    step: &'static str,
+    done: f32,
+}
+
+impl Progress {
+    fn new(step: &'static str, done: f32) -> Progress {
+        Progress { step, done }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Failure {
+    /// `running` when Lumen is open, `missing` when there is nothing to remove, otherwise `failed`.
+    kind: &'static str,
+    message: String,
+}
+
+impl Failure {
+    fn running() -> Failure {
+        Failure { kind: "running", message: "Lumen is open.".into() }
+    }
+
+    fn missing() -> Failure {
+        Failure { kind: "missing", message: "Lumen isn't installed.".into() }
+    }
+
+    pub fn failed(message: impl Into<String>) -> Failure {
+        Failure { kind: "failed", message: message.into() }
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Failure {
+        Failure::failed(error.to_string())
+    }
+}
+
+impl From<windows::core::Error> for Failure {
+    fn from(error: windows::core::Error) -> Failure {
+        Failure::failed(error.message())
+    }
+}
+
+struct Registration {
+    version: String,
+    dir: PathBuf,
+}
+
+fn registration() -> Option<Registration> {
+    let key = CURRENT_USER.open(UNINSTALL_KEY).ok()?;
+    Some(Registration {
+        version: key.get_string("DisplayVersion").unwrap_or_default(),
+        dir: PathBuf::from(key.get_string("InstallLocation").ok()?),
+    })
+}
+
+/// Where to install: the folder given on the command line, else the folder Lumen is in now, else the usual one.
+fn install_dir(plan: &Plan) -> io::Result<PathBuf> {
+    if let Some(dir) = &plan.dir {
+        return Ok(dir.clone());
+    }
+    if let Some(found) = registration().filter(|found| found.dir.join(APP_EXE).is_file()) {
+        return Ok(found.dir);
+    }
+    Ok(system::folder(Folder::LocalAppData)?.join("Programs").join("Lumen"))
+}
+
+/// The folder to uninstall from: the uninstaller's own folder, else the given or registered one.
+fn installed_dir(plan: &Plan) -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    let is_uninstaller = exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
+    if is_uninstaller {
+        return exe.parent().map(Path::to_path_buf);
+    }
+    plan.dir.clone().or_else(|| registration().map(|found| found.dir))
+}
+
+pub fn overview(plan: &Plan) -> Overview {
+    let (dir, installed) = match plan.mode {
+        Mode::Install => {
+            let dir = install_dir(plan).ok();
+            let installed = dir.as_deref().filter(|dir| dir.join(APP_EXE).is_file()).map(|dir| {
+                registration()
+                    .filter(|found| same_path(&found.dir, dir))
+                    .map(|found| found.version)
+                    .unwrap_or_default()
+            });
+            (dir, installed)
+        }
+        Mode::Uninstall => {
+            let dir = installed_dir(plan);
+            let present = dir.as_deref().is_some_and(|dir| dir.join(APP_EXE).is_file() || dir.join(UNINSTALLER_EXE).is_file());
+            let installed = present.then(|| {
+                registration()
+                    .filter(|found| dir.as_deref().is_some_and(|dir| same_path(&found.dir, dir)))
+                    .map(|found| found.version)
+                    .unwrap_or_default()
+            });
+            (dir, installed)
+        }
+    };
+    let app = dir.as_deref().map(|dir| dir.join(APP_EXE));
+    let desktop_shortcut = match (&app, &installed) {
+        (Some(app), Some(_)) => points_to(Folder::Desktop, app),
+        // A first install adds one unless it's switched off.
+        _ => plan.mode == Mode::Install,
+    };
+    Overview {
+        mode: if plan.mode == Mode::Install { "install" } else { "uninstall" },
+        version: VERSION,
+        installed,
+        dir: dir.map(|dir| dir.display().to_string()),
+        desktop_shortcut,
+        running: app.as_deref().is_some_and(in_use),
+        update: plan.update,
+    }
+}
+
+pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -> Result<(), Failure> {
+    let dir = install_dir(plan)?;
+    fs::create_dir_all(&dir)?;
+    let app = dir.join(APP_EXE);
+    if plan.update {
+        // Lumen closes itself right after starting this setup; give it a moment to go.
+        wait_until_closed(&app, Duration::from_secs(20));
+    }
+    if in_use(&app) {
+        return Err(Failure::running());
+    }
+
+    // Unpack next to the old copy first, so a failed install leaves the old one working.
+    report(Progress::new("unpack", 0.0));
+    let partial = dir.join(format!("{APP_EXE}.partial"));
+    if let Err(error) = payload::unpack(&partial, |share| report(Progress::new("unpack", share * 0.8))) {
+        let _ = fs::remove_file(&partial);
+        return Err(error.into());
+    }
+    fs::rename(&partial, &app)?;
+
+    let uninstaller = dir.join(UNINSTALLER_EXE);
+    let me = env::current_exe()?;
+    if !same_path(&me, &uninstaller) {
+        let partial = dir.join(format!("{UNINSTALLER_EXE}.partial"));
+        fs::copy(&me, &partial)?;
+        fs::rename(&partial, &uninstaller)?;
+    }
+
+    report(Progress::new("shortcuts", 0.86));
+    system::create_shortcut(&system::folder(Folder::Programs)?.join(SHORTCUT), &app, SHORTCUT_DESCRIPTION)?;
+    let desktop = system::folder(Folder::Desktop)?.join(SHORTCUT);
+    if desktop_shortcut {
+        system::create_shortcut(&desktop, &app, SHORTCUT_DESCRIPTION)?;
+    } else if points_to(Folder::Desktop, &app) {
+        fs::remove_file(&desktop)?;
+    }
+
+    report(Progress::new("register", 0.94));
+    register(&dir, &app, &uninstaller)?;
+    report(Progress::new("done", 1.0));
+    Ok(())
+}
+
+/// Lists Lumen in Settings > Apps, with its version and the uninstaller.
+fn register(dir: &Path, app: &Path, uninstaller: &Path) -> Result<(), Failure> {
+    let bytes: u64 = [app, uninstaller].iter().filter_map(|file| fs::metadata(file).ok()).map(|meta| meta.len()).sum();
+    let key = CURRENT_USER.create(UNINSTALL_KEY)?;
+    key.set_string("DisplayName", "Lumen")?;
+    key.set_string("DisplayVersion", VERSION)?;
+    key.set_string("Publisher", PUBLISHER)?;
+    key.set_string("DisplayIcon", format!("{},0", app.display()))?;
+    key.set_string("InstallLocation", dir.display().to_string())?;
+    key.set_string("UninstallString", format!("\"{}\" --uninstall", uninstaller.display()))?;
+    key.set_u32("EstimatedSize", u32::try_from(bytes.div_ceil(1024)).unwrap_or(u32::MAX))?;
+    key.set_u32("NoModify", 1)?;
+    key.set_u32("NoRepair", 1)?;
+    Ok(())
+}
+
+pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> Result<(), Failure> {
+    let dir = installed_dir(plan).ok_or_else(Failure::missing)?;
+    let app = dir.join(APP_EXE);
+    if in_use(&app) {
+        return Err(Failure::running());
+    }
+
+    report(Progress::new("shortcuts", 0.15));
+    for place in [Folder::Programs, Folder::Desktop] {
+        let link = system::folder(place)?.join(SHORTCUT);
+        if system::shortcut_target(&link).is_some_and(|target| same_path(&target, &app)) {
+            fs::remove_file(&link)?;
+        }
+    }
+
+    report(Progress::new("register", 0.35));
+    if registration().is_some_and(|found| same_path(&found.dir, &dir)) {
+        CURRENT_USER.remove_tree(UNINSTALL_KEY)?;
+    }
+
+    // Only the files Lumen put there are removed, never the rest of the folder.
+    report(Progress::new("files", 0.55));
+    for name in [APP_EXE.to_owned(), format!("{APP_EXE}.partial"), format!("{UNINSTALLER_EXE}.partial")] {
+        remove_file_if_present(&dir.join(name))?;
+    }
+
+    if remove_data {
+        report(Progress::new("data", 0.75));
+        let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
+        if data.is_dir() {
+            fs::remove_dir_all(&data)?;
+        }
+    }
+
+    let uninstaller = dir.join(UNINSTALLER_EXE);
+    if env::current_exe().is_ok_and(|me| same_path(&me, &uninstaller)) {
+        // A running program can't delete itself; this removes it as soon as the window closes.
+        self_replace::self_delete_outside_path(&dir)?;
+    } else {
+        remove_file_if_present(&uninstaller)?;
+    }
+    // Goes only if nothing else was left in it.
+    let _ = fs::remove_dir(&dir);
+    report(Progress::new("done", 1.0));
+    Ok(())
+}
+
+pub fn launch(plan: &Plan) -> Result<(), Failure> {
+    let dir = install_dir(plan)?;
+    Command::new(dir.join(APP_EXE)).current_dir(&dir).spawn()?;
+    Ok(())
+}
+
+fn points_to(place: Folder, app: &Path) -> bool {
+    system::folder(place)
+        .ok()
+        .and_then(|folder| system::shortcut_target(&folder.join(SHORTCUT)))
+        .is_some_and(|target| same_path(&target, app))
+}
+
+fn wait_until_closed(file: &Path, limit: Duration) {
+    let started = Instant::now();
+    while in_use(file) && started.elapsed() < limit {
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Whether a program file is running: Windows refuses to open a running program for writing.
+fn in_use(file: &Path) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match fs::OpenOptions::new().write(true).open(file) {
+        Ok(_) => false,
+        Err(error) => error.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+    }
+}
+
+fn remove_file_if_present(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => plain(a) == plain(b),
+    }
+}
+
+/// A path as text for comparing: lower case, backslashes, no slash at the end.
+fn plain(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(args: &[&str], exe: &str) -> Plan {
+        Plan::parse(args.iter().map(OsString::from), Some(PathBuf::from(exe)))
+    }
+
+    #[test]
+    fn reads_the_command_line() {
+        let fresh = plan(&[], r"C:\Downloads\Lumen-Setup-1.1.0.exe");
+        assert!(fresh.mode == Mode::Install && fresh.dir.is_none());
+
+        let removing = plan(&["--uninstall"], r"C:\Downloads\Lumen-Setup-1.1.0.exe");
+        assert!(removing.mode == Mode::Uninstall);
+
+        let elsewhere = plan(&["--install-dir", r"D:\Apps\Lumen"], r"C:\Downloads\setup.exe");
+        assert_eq!(elsewhere.dir.as_deref(), Some(Path::new(r"D:\Apps\Lumen")));
+
+        let joined = plan(&[r"--install-dir=D:\Apps\Lumen"], r"C:\Downloads\setup.exe");
+        assert_eq!(joined.dir.as_deref(), Some(Path::new(r"D:\Apps\Lumen")));
+
+        let updating = plan(&["--update", "--install-dir", r"D:\Apps\Lumen"], r"C:\Temp\Lumen-Setup-1.2.0.exe");
+        assert!(updating.update && updating.mode == Mode::Install);
+        assert!(!fresh.update);
+        // Only an install can be an update.
+        assert!(!plan(&["--update", "--uninstall"], r"C:\Temp\setup.exe").update);
+    }
+
+    #[test]
+    fn the_uninstaller_copy_uninstalls_without_arguments() {
+        let copy = plan(&[], r"C:\Users\me\AppData\Local\Programs\Lumen\uninstall lumen.EXE");
+        assert!(copy.mode == Mode::Uninstall);
+    }
+
+    #[test]
+    fn compares_paths_like_windows() {
+        assert!(same_path(Path::new(r"C:\Apps\Lumen\"), Path::new("c:/apps/lumen")));
+        assert!(!same_path(Path::new(r"C:\Apps\Lumen"), Path::new(r"C:\Apps\Lumen2")));
+    }
+}

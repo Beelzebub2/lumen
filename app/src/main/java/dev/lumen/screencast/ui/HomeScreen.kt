@@ -83,6 +83,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
@@ -135,6 +137,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.lumen.screencast.rtc.Presentation
+import dev.lumen.screencast.server.SavedPcs
 import dev.lumen.screencast.share.BitrateOption
 import dev.lumen.screencast.share.DeviceLimits
 import dev.lumen.screencast.share.QualityPreset
@@ -145,6 +149,8 @@ import dev.lumen.screencast.share.StreamMeter
 import dev.lumen.screencast.share.StreamSettings
 import dev.lumen.screencast.ui.theme.FigureStyle
 import dev.lumen.screencast.ui.theme.LumenColors
+import dev.lumen.screencast.update.Release
+import dev.lumen.screencast.update.UpdateState
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.max
@@ -156,7 +162,7 @@ private val Emphasized = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 /** For things leaving. */
 private val Standard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
-private val BalancedLines = LineBreak(
+internal val BalancedLines = LineBreak(
     strategy = LineBreak.Strategy.Balanced,
     strictness = LineBreak.Strictness.Normal,
     wordBreak = LineBreak.WordBreak.Default,
@@ -182,11 +188,28 @@ fun HomeScreen(
     onCopy: (String) -> Unit,
     onShare: (url: String, pin: String) -> Unit,
     onDismissError: () -> Unit,
+    /** Whether the phone's own sound goes out with the picture. */
+    sound: Boolean,
+    onSoundChange: (Boolean) -> Unit,
+    /** The PC screen a viewer is sending to this phone, or null. */
+    presentation: Presentation?,
+    onViewPresentation: () -> Unit,
+    /** PCs that connect without the PIN. */
+    savedPcs: List<SavedPcs.Pc>,
+    onForgetPc: (String) -> Unit,
+    /** A newer Lumen on GitHub, if any. */
+    update: UpdateState,
+    onUpdate: (Release) -> Unit,
 ) {
     val scroll = rememberScrollState()
     // The banner keeps its last message while it collapses.
     val lastError = remember { arrayOf("") }
     if (error != null) lastError[0] = error
+    // Likewise the saved PCs keep their last rows while the section closes.
+    val lastSavedPcs = remember { arrayOf(savedPcs) }
+    if (savedPcs.isNotEmpty()) lastSavedPcs[0] = savedPcs
+    val lastUpdate = remember { arrayOf<UpdateState>(UpdateState.None) }
+    if (update != UpdateState.None) lastUpdate[0] = update
 
     Box(
         Modifier
@@ -222,6 +245,13 @@ fun HomeScreen(
                 ) {
                     ErrorBanner(lastError[0], onDismissError, Modifier.padding(top = 20.dp))
                 }
+                AnimatedVisibility(
+                    visible = update != UpdateState.None,
+                    enter = fadeIn(tween(260)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 420f)),
+                    exit = fadeOut(tween(160)) + shrinkVertically(tween(260, easing = Standard)),
+                ) {
+                    UpdateCard(lastUpdate[0], live = status != ShareStatus.Idle, onUpdate, Modifier.padding(top = 20.dp))
+                }
                 Spacer(Modifier.height(36.dp))
                 AnimatedContent(
                     targetState = status,
@@ -234,11 +264,19 @@ fun HomeScreen(
                     label = "sections",
                 ) { shown ->
                     if (shown is ShareStatus.Live) {
-                        LiveSections(shown, addresses, meter, onCopy, onShare)
+                        LiveSections(shown, addresses, meter, presentation, onViewPresentation, onCopy, onShare)
                     } else {
                         SetupSections(pin, addresses, canRegenerate = shown == ShareStatus.Idle, onRegeneratePin)
                     }
                 }
+                AnimatedVisibility(
+                    visible = savedPcs.isNotEmpty(),
+                    enter = fadeIn(tween(260)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 420f)),
+                    exit = fadeOut(tween(160)) + shrinkVertically(tween(260, easing = Standard)),
+                ) {
+                    SavedPcsSection(if (savedPcs.isEmpty()) lastSavedPcs[0] else savedPcs, onForgetPc)
+                }
+                SoundSection(sound, enabled = status == ShareStatus.Idle, onSoundChange)
                 QualitySection(settings, limits, enabled = status == ShareStatus.Idle, onSettingsChange)
                 Footer()
                 Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -328,12 +366,12 @@ private fun Headline(status: ShareStatus) {
 @Composable
 private fun Subline(status: ShareStatus) {
     val text = when (status) {
-        ShareStatus.Idle -> "Send this screen to a browser on your PC over Wi-⁠Fi. Nothing to install there."
+        ShareStatus.Idle -> "Send this screen to your PC over Wi-⁠Fi. Watch it in any browser or in the Lumen desktop app."
         ShareStatus.Starting -> "Setting up the encoder and the local server."
         is ShareStatus.Live -> when (status.viewers) {
-            0 -> "Waiting for your PC. Open the link below in its browser."
-            1 -> "A browser on your PC is watching."
-            else -> "${status.viewers} browsers are watching."
+            0 -> "Waiting for your PC. Open the link below in its browser, or use the Lumen desktop app."
+            1 -> "Your PC is watching."
+            else -> "${status.viewers} viewers are watching."
         }
     }
     AnimatedContent(
@@ -384,7 +422,7 @@ private fun ErrorBanner(message: String, onDismiss: () -> Unit, modifier: Modifi
 
 /** A ruled section: hairline, quiet title, content. */
 @Composable
-private fun Section(
+internal fun Section(
     title: String,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
@@ -465,7 +503,7 @@ private fun AnimatedVisibilityScope.SetupSections(
                 PinDigits(pin)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "A browser asks for it once. A new PIN makes every browser ask again.",
+                    "A browser asks for it once. A new PIN makes browsers ask again, except saved PCs.",
                     style = MaterialTheme.typography.bodySmall.copy(lineBreak = BalancedLines),
                     color = LumenColors.TextMuted,
                 )
@@ -530,10 +568,22 @@ private fun AnimatedVisibilityScope.LiveSections(
     status: ShareStatus.Live,
     addresses: List<String>?,
     meter: StreamMeter,
+    presentation: Presentation?,
+    onViewPresentation: () -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String, String) -> Unit,
 ) {
+    // The card keeps the last name while it collapses.
+    val lastSource = remember { arrayOf("Your PC") }
+    presentation?.let { lastSource[0] = it.source }
     Column {
+        AnimatedVisibility(
+            visible = presentation != null,
+            enter = fadeIn(tween(260)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 420f)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(240, easing = Standard)),
+        ) {
+            PresentationCard(lastSource[0], onViewPresentation)
+        }
         Staggered(0) {
             Section("Open on your PC") { LinkBlock(status, addresses, onCopy, onShare) }
         }
@@ -704,7 +754,7 @@ private fun Meter(status: ShareStatus.Live, meter: StreamMeter) {
     Spacer(Modifier.height(12.dp))
     val size = sample?.takeIf { it.width > 0 }?.let { "${it.width} × ${it.height}" } ?: status.size.toString()
     Text(
-        "$size · ${status.codecLabel}",
+        if (status.sound) "$size · ${status.codecLabel} · sound" else "$size · ${status.codecLabel}",
         style = FigureStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal),
         color = LumenColors.TextMuted,
     )
@@ -1083,6 +1133,105 @@ private fun <T> Segmented(
                     )
                 }
             }
+        }
+    }
+}
+
+/** A PC is sending its screen to this phone. */
+@Composable
+private fun PresentationCard(source: String, onView: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .padding(bottom = 30.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(LumenColors.Surface)
+            .border(1.dp, LumenColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "$source is showing its screen",
+                style = MaterialTheme.typography.titleSmall,
+                color = LumenColors.TextPrimary,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "Watch it full screen on this phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LumenColors.TextSecondary,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Button(
+            onClick = onView,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = LumenColors.Accent, contentColor = LumenColors.OnAccent),
+            modifier = Modifier.height(44.dp),
+        ) {
+            Text("View", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+        }
+    }
+}
+
+/** The phone's own sound: on or off. Fixed while live, like the quality. */
+@Composable
+private fun SoundSection(sound: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val alpha by animateFloatAsState(if (enabled) 1f else 0.45f, tween(300), label = "soundAlpha")
+    Section(
+        "Sound",
+        trailing = {
+            AnimatedVisibility(visible = !enabled, enter = fadeIn(), exit = fadeOut()) {
+                Text("Locked while live", style = MaterialTheme.typography.bodySmall, color = LumenColors.TextMuted)
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(alpha)
+                .clip(RoundedCornerShape(12.dp))
+                .selectable(
+                    selected = sound,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onClick = {
+                        haptics.performHapticFeedback(if (sound) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                        onChange(!sound)
+                    },
+                )
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Send phone sound", style = MaterialTheme.typography.bodyLarge, color = LumenColors.TextPrimary)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Music, videos and games play on your PC. Calls and the microphone are never sent.",
+                    style = MaterialTheme.typography.bodySmall.copy(lineBreak = BalancedLines),
+                    color = LumenColors.TextSecondary,
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Switch(
+                checked = sound,
+                onCheckedChange = null,
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = LumenColors.OnAccent,
+                    checkedTrackColor = LumenColors.Accent,
+                    checkedBorderColor = LumenColors.Accent,
+                    uncheckedThumbColor = LumenColors.TextSecondary,
+                    uncheckedTrackColor = LumenColors.SurfaceRaised,
+                    uncheckedBorderColor = LumenColors.Hairline,
+                    disabledCheckedTrackColor = LumenColors.Accent,
+                    disabledCheckedThumbColor = LumenColors.OnAccent,
+                    disabledUncheckedTrackColor = LumenColors.SurfaceRaised,
+                    disabledUncheckedThumbColor = LumenColors.TextSecondary,
+                ),
+            )
         }
     }
 }

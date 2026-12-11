@@ -1,0 +1,389 @@
+/* Geist (SIL OFL 1.1), the font of the phone app and the viewer. */
+@font-face {
+  font-family: "Geist";
+  src: url("viewer/geist.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #0e0d0b;
+  --well: #090807;
+  --surface: #171613;
+  --raised: #201e1a;
+  --high: #2a2823;
+  --hairline: #2e2b26;
+  --text: #f4f1ea;
+  --muted: #aba69c;
+  --faint: #88837a;
+  --amber: #edb86f;
+  --on-amber: #2b1c08;
+  --live: #eb6e63;
+  --danger: #f07c70;
+  --font: "Geist", ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+  --ease-in: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.window {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  height: 100%;
+  border: 1px solid var(--hairline);
+}
+
+/* ---------- Title bar ---------- */
+.titlebar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 5px 0 16px;
+}
+.brand {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: 9px;
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.brand img { border-radius: 5px; }
+.titlebar-buttons { display: flex; gap: 2px; }
+.tb-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.tb-btn:hover { background: var(--raised); color: var(--text); }
+.tb-btn:active { transform: scale(0.92); transition-duration: 0.08s; }
+.tb-btn.close:hover { background: #c4392b; color: #fff; }
+.tb-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* A thin bar under the title bar that runs while the network is searched. */
+.scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.3s var(--ease-out);
+}
+.scan.running { opacity: 1; }
+.scan::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  background: linear-gradient(90deg, transparent, var(--amber), transparent);
+  animation: scan 1.3s var(--ease-out) infinite;
+}
+@keyframes scan {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+/* ---------- Content ---------- */
+.content {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 16px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--high) transparent;
+}
+
+/* ---------- Update ---------- */
+.update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 16px;
+  padding: 12px 12px 12px 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid rgba(237, 184, 111, 0.35);
+  animation: arrive 0.55s var(--ease-in) both;
+}
+.update[hidden] { display: none; }
+.update-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--raised);
+  color: var(--amber);
+}
+.update-mark svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.update-text { flex: 1; min-width: 0; }
+.update-title { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+.update-detail { margin: 2px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); text-wrap: pretty; }
+
+.heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px 18px;
+  animation: rise 0.6s var(--ease-in) both;
+}
+h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
+.subtitle { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  margin-top: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.icon-btn:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+.icon-btn:active:not(:disabled) { transform: scale(0.92); transition-duration: 0.08s; }
+.icon-btn:disabled { cursor: default; }
+.icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn.spinning svg { animation: turn 0.9s linear infinite; color: var(--amber); }
+@keyframes turn { to { transform: rotate(360deg); } }
+
+/* ---------- Phones ---------- */
+.phones { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.phone {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 12px 12px 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  animation: arrive 0.55s var(--ease-in) both;
+  transition: border-color 0.25s var(--ease-out), background-color 0.25s var(--ease-out);
+}
+.phone.is-open { border-color: rgba(237, 184, 111, 0.35); }
+/* A saved phone that isn't sharing: it waits here and opens by itself when it goes live. */
+.phone.is-away { background: transparent; }
+.phone.is-away .phone-name { color: var(--muted); }
+.phone.leaving { animation: depart 0.32s var(--ease-out) both; pointer-events: none; }
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes depart {
+  to { opacity: 0; transform: translateX(-12px); }
+}
+
+.phone-glyph {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--amber);
+}
+.phone-glyph svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.phone-glyph .live {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 0 2px var(--raised);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+@keyframes breathe { 50% { opacity: 0.35; } }
+.phone-glyph { transition: color 0.25s var(--ease-out), background-color 0.25s var(--ease-out); }
+.phone.is-away .phone-glyph { background: var(--surface); color: var(--faint); }
+.phone.is-away .phone-glyph .live { display: none; }
+
+.phone-text { flex: 1; min-width: 0; }
+.phone-name { margin: 0; overflow: hidden; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
+.phone-meta { margin: 3px 0 0; overflow: hidden; font-size: 12.5px; color: var(--faint); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Buttons ---------- */
+button { font: inherit; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.primary, .ghost {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.25s var(--ease-in), background-color 0.2s var(--ease-out), opacity 0.2s var(--ease-out);
+}
+.primary { border: 0; background: var(--amber); color: var(--on-amber); }
+.primary:hover:not(:disabled) { background: #f2c582; }
+.ghost { border: 1px solid var(--hairline); background: transparent; color: var(--text); font-weight: 500; }
+.ghost:hover { background: var(--raised); }
+.primary:active:not(:disabled), .ghost:active { transform: scale(0.97); transition-duration: 0.08s; }
+.primary:disabled { opacity: 0.4; cursor: default; }
+.small { flex: none; min-width: 72px; }
+
+/* ---------- Empty ---------- */
+.empty {
+  display: grid;
+  justify-items: center;
+  padding: 34px 24px 20px;
+  text-align: center;
+}
+.empty[hidden] { display: none; }
+.empty > * { animation: rise 0.6s var(--ease-in) both; }
+.empty > :nth-child(2) { animation-delay: 60ms; }
+.empty > :nth-child(3) { animation-delay: 120ms; }
+.empty-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  margin-bottom: 22px;
+  color: var(--amber);
+}
+.empty-art svg { position: relative; width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+/* Two rings pulse outwards, like a phone calling out on the network. */
+.empty-art .ring {
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(237, 184, 111, 0.5);
+  border-radius: 50%;
+  animation: ripple 2.8s var(--ease-out) infinite;
+}
+.empty-art .ring + .ring { animation-delay: 1.4s; }
+@keyframes ripple {
+  from { opacity: 0.9; transform: scale(0.45); }
+  to { opacity: 0; transform: scale(1.15); }
+}
+.empty-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.empty-text { max-width: 30ch; margin: 8px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.empty-text strong { color: var(--text); font-weight: 600; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- Footer ---------- */
+.footer {
+  display: grid;
+  gap: 12px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--hairline);
+  background: var(--well);
+}
+
+.toggle { display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+.toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.toggle-track {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--high);
+  transition: background-color 0.25s var(--ease-out);
+}
+.toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.4s var(--ease-in), background-color 0.25s var(--ease-out);
+}
+.toggle input:checked + .toggle-track { background: var(--amber); }
+.toggle input:checked + .toggle-track .toggle-thumb { transform: translateX(16px); background: var(--on-amber); }
+.toggle input:focus-visible + .toggle-track { outline: 2px solid var(--amber); outline-offset: 2px; }
+.toggle:hover .toggle-text { color: var(--text); }
+.toggle-text { transition: color 0.15s var(--ease-out); }
+
+.add { display: grid; gap: 8px; }
+.link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font-size: 13px;
+  text-decoration: underline;
+  text-decoration-color: var(--hairline);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: color 0.15s var(--ease-out);
+}
+.link:hover { color: var(--text); }
+.add-fields { display: flex; gap: 8px; animation: rise 0.4s var(--ease-in) both; }
+.add-fields[hidden] { display: none; }
+.add-fields input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--text);
+  font: 500 13.5px var(--font);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.2s var(--ease-out);
+}
+.add-fields input::placeholder { color: var(--faint); }
+.add-fields input:focus { border-color: var(--amber); outline: none; }
+.add-message { min-height: 0; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.add-message:empty { display: none; }
+.add-message.error { color: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

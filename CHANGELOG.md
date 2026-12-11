@@ -4,6 +4,24 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-11
+
+### Added
+
+- Lumen desktop app for Windows. It finds live phones over mDNS, or by checking the local network's addresses when mDNS is blocked, and opens each phone in its own frameless window that can be moved, resized, kept on top and made full screen. The window takes the phone's shape and turns with it. Phones can also be added by address.
+- Lumen Setup, the desktop app's own installer, in the app's style. It installs for the current Windows account without administrator rights, can add a desktop shortcut, updates in place while keeping saved phones, and lists Lumen in Settings > Apps. Its uninstaller can also delete the saved phones.
+- Phone sound. Lumen captures what the phone plays (not the microphone, not calls) and sends it as stereo Opus at 128 kbps. The viewer has mute and volume controls. Turn it off with **Send phone sound** in the app. The sound is not held back to match the picture, so the picture keeps its low delay.
+- Show the PC on the phone. From the desktop app, a screen or window of the PC is sent to the phone, which shows it full screen. It uses a video slot the phone offers from the start, so it begins without reconnecting.
+- The phone announces itself over mDNS while live and serves `/info`, a short description the desktop app reads.
+- Saved PCs. With **Remember this PC** on, the phone saves a PC once its PIN is right, and that PC connects without the PIN from then on, as soon as sharing starts. The phone lists saved PCs with when each was last seen and can forget them. The desktop app keeps saved phones in its list while they are away and opens them by themselves when they go live.
+- Updates from GitHub. The phone app checks for a newer release when it opens, at most every six hours, and shows a card that downloads it and hands it to Android's installer. The desktop app downloads a newer Lumen Setup in the background and offers a restart, which installs it and opens Lumen again. Both check each download against the SHA-256 that GitHub records for the release file, and the phone also checks that the update is signed with the same key.
+- The website, lumen.rrmtools.uk, with the latest downloads.
+
+### Changed
+
+- The phone app asks for the audio recording permission when you go live with sound on. Android requires it for capturing playback; the microphone stays closed.
+- The viewer page loads its files by relative paths, so the desktop app can bundle the same page.
+
 ## [1.0.0] - 2026-12-10
 
 First public release.
@@ -20,5 +38,6 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Beelzebub2/lumen/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Beelzebub2/lumen/releases/tag/v1.0.0

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Lumen</title>
+  <link rel="icon" href="viewer/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="main.css">
+</head>
+<body>
+<div class="window">
+  <header class="titlebar" data-tauri-drag-region>
+    <p class="brand" data-tauri-drag-region><img src="viewer/icon.svg" alt="" width="18" height="18" data-tauri-drag-region>Lumen</p>
+    <div class="titlebar-buttons">
+      <button type="button" class="tb-btn" id="tb-min" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+      </button>
+      <button type="button" class="tb-btn close" id="tb-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="scan" id="scan" aria-hidden="true"></div>
+  </header>
+
+  <main class="content">
+    <section class="update" id="update" hidden aria-live="polite">
+      <span class="update-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg>
+      </span>
+      <div class="update-text">
+        <p class="update-title" id="update-title">A new Lumen is ready</p>
+        <p class="update-detail">Restart to install it. Saved phones open again by themselves.</p>
+      </div>
+      <button type="button" class="primary small" id="update-button">Restart</button>
+    </section>
+
+    <div class="heading">
+      <div>
+        <h1>Phones</h1>
+        <p class="subtitle" id="subtitle" role="status" aria-live="polite">Looking on your Wi-&#8288;Fi…</p>
+      </div>
+      <button type="button" class="icon-btn" id="search" title="Search the network again" aria-label="Search the network again">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></svg>
+      </button>
+    </div>
+
+    <ul class="phones" id="phones" aria-label="Phones"></ul>
+
+    <section class="empty" id="empty" hidden>
+      <div class="empty-art" aria-hidden="true">
+        <span class="ring"></span><span class="ring"></span>
+        <svg viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.4"/><path d="M10.8 18h2.4"/></svg>
+      </div>
+      <p class="empty-title">No phone is sharing yet</p>
+      <p class="empty-text">Open Lumen on your phone and tap <strong>Go live</strong>. It shows up here by itself.</p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <label class="toggle">
+      <input type="checkbox" id="auto-open" role="switch" checked>
+      <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+      <span class="toggle-text">Open saved phones when they go live</span>
+    </label>
+
+    <form class="add" id="add-form" autocomplete="off" novalidate>
+      <button type="button" class="link" id="add-toggle" aria-expanded="false" aria-controls="add-fields">Add by address</button>
+      <div class="add-fields" id="add-fields" hidden>
+        <label for="add-input" class="visually-hidden">Phone address</label>
+        <input id="add-input" placeholder="192.168.1.20:8080" spellcheck="false" inputmode="url">
+        <button type="submit" class="primary small" id="add-submit">Add</button>
+      </div>
+      <p class="add-message" id="add-message" role="status" aria-live="polite"></p>
+    </form>
+  </footer>
+</div>
+<script src="main.js"></script>
+</body>
+</html>
