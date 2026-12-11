@@ -1,15 +1,52 @@
 # Lumen
 
-Lumen mirrors an Android phone's screen to a browser on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. The PC needs no app, only a current browser (tested with Chrome on Windows).
+Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows, which finds the phone by itself and can also show the PC's screen on the phone.
 
 ## Use it
 
 1. Download `lumen-<version>.apk` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it on the phone (Android 10 or later). Android asks you to allow installs from the browser or file manager you open it with.
 2. Connect the phone and the PC to the same network.
 3. Open Lumen and tap **Go live**. Allow screen capture.
-4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN.
+4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
+
+A saved PC connects without the PIN from then on, as soon as you go live. The phone lists saved PCs under **Saved PCs**; tap **Forget** to make one ask for the PIN again. A new PIN doesn't affect saved PCs.
 
 The page reconnects by itself if Wi-Fi drops or sharing restarts. Tap **Stop sharing**, or use **Stop** in the notification, to end sharing.
+
+Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
+
+### Updates
+
+Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
+
+- The phone app checks when it opens, at most every six hours. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Updating isn't possible while sharing.
+- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts and then every six hours. It downloads the new setup in the background, checks its SHA-256, and shows **Restart** in the phone list. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+
+Both ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
+
+### Desktop app (Windows)
+
+Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
+
+The desktop app lists the phones that are live on your network. Click **Open** to watch a phone in its own window. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Phones that haven't saved the PC never open by themselves, since any phone on the same Wi-Fi can show up in the list.
+
+Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. If a phone does not show up, check that it is live, click the search button, or use **Add by address** with the address the phone app shows.
+
+Windows may ask whether Lumen can use the network the first time it starts. Lumen listens for the phones' mDNS announcements; if you block it, Lumen falls back to checking the addresses of your local network, which takes a few seconds longer.
+
+### Phone sound
+
+Lumen sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. Lumen never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Send phone sound** before going live.
+
+The sound is not held back to line up with the picture, because that would delay the picture by a few hundred milliseconds. On a typical Wi-Fi network it plays within about a tenth of a second of the picture.
+
+On the PC, the speaker button in the toolbar mutes the phone (**M**) and the slider sets its volume. Browsers start a new page silent until you click it; the page shows a button for that.
+
+### Show your PC on the phone
+
+In the desktop app, the toolbar has a button with a monitor and a phone. Pick a screen or window and it appears full screen on the phone; Lumen pops up on the phone, or shows a notification to tap. Stop it from the PC, or with **Stop** on the phone. While a whole screen is shown, the phone's picture is hidden in its window, because it would show itself again and again.
+
+This needs a secure page, so a browser can only do it when the viewer is opened as `localhost` (for example through `adb forward`). The PC's sound is not sent.
 
 ### Quality
 
@@ -30,7 +67,8 @@ The phone app shows the frame rate and bitrate it is really sending, measured by
 - Media goes directly from the phone to the PC over UDP (IPv4 or IPv6). If the PC blocks inbound UDP, the browser uses a TCP connection to the phone instead.
 - A VPN or "local VPN" ad blocker on the phone (for example AdGuard) can capture Lumen's traffic. If the page never shows video, exclude Lumen in that app, or pause it while sharing.
 - The viewer page needs the PIN. After 5 wrong PINs from one address (or 20 in total), PIN entry is locked for a minute.
-- Audio is not shared.
+- A saved PC gets a random 256-bit key from the phone and sends it instead of the PIN. The phone stores only a SHA-256 hash of each key, keeps up to 20 saved PCs (dropping the one unseen the longest), and lets saved PCs in even while PIN entry is locked.
+- While live, the phone announces itself on the network over mDNS as `_lumen._tcp`, with its name and a random ID that the desktop app uses to recognise it. The ID is created on the phone and only shared on the local network.
 
 ## Build
 
@@ -42,23 +80,44 @@ Requirements: JDK 17 and the Android SDK with platform 37.
 
 The APK is written to `app/build/outputs/apk/release/app-release.apk`. To sign with your own key, create an untracked `keystore.properties` next to `settings.gradle.kts` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without that file, the release build is signed with the local debug key.
 
+### Desktop app
+
+Requirements: Rust (stable), Node.js 20 or later, and the WebView2 runtime (part of Windows 11).
+
+```powershell
+cd desktop
+npm install
+npm run installer
+```
+
+This builds the app and then Lumen Setup, a small Tauri program in `desktop/installer` that carries the app, packed with Brotli. The setup is written to `desktop/src-tauri/target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `npm run build` builds only the app (`lumen-desktop.exe`), and `npm run dev` starts it without installing it. Both builds copy the viewer page from `app/src/main/assets/web` into `desktop/ui/viewer`, so the phone and the desktop app always show the same page.
+
+The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
+
 ## Releases
 
-Pushing a tag such as `v1.0.1` runs the release workflow. It checks that the tag matches `versionName` in `app/build.gradle.kts` and that `CHANGELOG.md` has a section for that version. Then it runs the unit tests, builds the signed APK, and publishes a GitHub release with the APK, its SHA-256 checksum, and the changelog section as release notes.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `app/build.gradle.kts`) and of the desktop app (`desktop/package.json`, `desktop/src-tauri/tauri.conf.json` and both `Cargo.toml` files), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
 
 To cut a release:
 
 1. Raise `versionCode` and set `versionName` in `app/build.gradle.kts`.
-2. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
-3. Commit, then tag and push: `git tag v1.0.1 && git push origin main v1.0.1`.
+2. Set the same version in `desktop/package.json`, `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and `desktop/installer/Cargo.toml`, then refresh the lock files: run `npm install` in `desktop` and build the desktop app once, so both `Cargo.lock` files pick up the version.
+3. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
+4. Commit, then tag and push: `git tag v1.1.1 && git push origin main v1.1.1`.
 
 The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Every release must use the same key, or Android refuses to install it over an older version.
+
+## Website
+
+`website/` holds lumen.rrmtools.uk: a static page that reads the download links from the GitHub releases API, served by Caddy with `website/Caddyfile`.
 
 ## Libraries
 
 - [WebRTC for Android](https://github.com/webrtc-sdk/android) (`io.github.webrtc-sdk:android`): capture, encoding, transport.
 - [Ktor](https://ktor.io) (CIO engine, WebSockets): the viewer page and signaling.
 - Jetpack Compose and Material 3: the phone UI.
+- [Tauri](https://tauri.app): the desktop app.
+- [mdns-sd](https://crates.io/crates/mdns-sd), [reqwest](https://crates.io/crates/reqwest) and [if-addrs](https://crates.io/crates/if-addrs): finding phones on the network. reqwest and [sha2](https://crates.io/crates/sha2) also fetch and check updates.
 
 ## Font
 
