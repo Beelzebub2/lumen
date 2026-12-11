@@ -11,6 +11,10 @@
     <string name="notification_no_network">Connect to Wi‑Fi to watch on your PC</string>
     <string name="notification_pin">PIN %1$s</string>
     <string name="action_stop_sharing">Stop sharing</string>
+    <string name="present_channel_name">PC screen</string>
+    <string name="present_channel_description">Shown when a PC sends its screen to this phone</string>
+    <string name="present_title">%1$s is showing its screen</string>
+    <string name="present_text">Tap to view it on this phone.</string>
 
     <plurals name="viewers">
         <item quantity="one">%d viewer</item>

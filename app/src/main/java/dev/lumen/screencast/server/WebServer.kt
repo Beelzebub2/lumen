@@ -24,8 +24,11 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 
-/** Serves the browser viewer and the signaling WebSocket on the local network. */
-class WebServer(context: Context, private val hub: ViewerHub) {
+/**
+ * Serves the browser viewer and the signaling WebSocket on the local network, plus `/info`, a short JSON
+ * description the desktop app reads to find phones (it holds only what mDNS announces anyway).
+ */
+class WebServer(context: Context, private val hub: ViewerHub, info: String) {
 
     private class Asset(val bytes: ByteArray, val type: ContentType)
 
@@ -35,6 +38,7 @@ class WebServer(context: Context, private val hub: ViewerHub) {
         "/app.css" to load(context, "app.css", ContentType.Text.CSS.withCharset(Charsets.UTF_8)),
         "/icon.svg" to load(context, "icon.svg", ContentType.Image.SVG),
         "/geist.ttf" to loadFont(context),
+        "/info" to Asset(info.toByteArray(Charsets.UTF_8), ContentType.Application.Json),
     )
 
     private var server: EmbeddedServer<*, *>? = null

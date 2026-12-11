@@ -1,0 +1,414 @@
+/* Geist (SIL OFL 1.1), the font of the phone app and the desktop app. */
+@font-face {
+  font-family: "Geist";
+  src: url("geist.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+/* Lets the progress bar's fill be eased by the browser. */
+@property --done {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+:root {
+  --bg: #0e0d0b;
+  --well: #090807;
+  --surface: #171613;
+  --surface-hover: #1b1a16;
+  --raised: #201e1a;
+  --high: #2a2823;
+  --hairline: #2e2b26;
+  --text: #f4f1ea;
+  --muted: #aba69c;
+  --faint: #88837a;
+  --amber: #edb86f;
+  --amber-hover: #f2c582;
+  --on-amber: #2b1c08;
+  --danger: #f07c70;
+  --danger-hover: #f49388;
+  --on-danger: #2c0c08;
+  --font: "Geist", ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+  --ease-in: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.window {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  isolation: isolate;
+}
+.window[data-stage="loading"] > :not(.glow) { visibility: hidden; }
+
+/* A soft amber light behind the app mark; it quickens while files are being changed. */
+.glow {
+  position: absolute;
+  z-index: -1;
+  top: -170px;
+  left: -150px;
+  width: 460px;
+  height: 460px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(237, 184, 111, 0.15), rgba(237, 184, 111, 0.05) 55%, rgba(237, 184, 111, 0));
+  pointer-events: none;
+  animation: glow 7s ease-in-out infinite;
+}
+.window[data-stage="working"] .glow { animation-duration: 2s; }
+.window[data-mode="uninstall"] .glow { opacity: 0.6; }
+@keyframes glow {
+  50% { opacity: 0.55; transform: scale(0.9); }
+}
+
+/* ---------- Title bar ---------- */
+.titlebar {
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 5px 0 16px;
+}
+.brand {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: 9px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.brand img { border-radius: 5px; }
+.titlebar-buttons { display: flex; gap: 2px; }
+.tb-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), opacity 0.2s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.tb-btn:hover { background: var(--raised); color: var(--text); }
+.tb-btn:active { transform: scale(0.92); transition-duration: 0.08s; }
+.tb-btn.close:hover { background: #c4392b; color: #fff; }
+.tb-btn:disabled { opacity: 0.35; pointer-events: none; }
+.tb-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- Stage ---------- */
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 18px 32px 22px;
+}
+
+.hero { display: flex; align-items: center; gap: 22px; }
+
+.mark {
+  position: relative;
+  flex: none;
+  width: 68px;
+  height: 68px;
+  animation: arrive 0.8s var(--ease-in) both;
+}
+.mark img {
+  display: block;
+  width: 68px;
+  height: 68px;
+  filter: drop-shadow(0 12px 22px rgba(201, 138, 66, 0.28));
+}
+.window[data-mode="uninstall"] .mark img { filter: saturate(0.55) drop-shadow(0 12px 22px rgba(0, 0, 0, 0.4)); }
+/* Rings that run out from the mark while working, like the phone list's empty state. */
+.mark::before,
+.mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(237, 184, 111, 0.55);
+  border-radius: 17px;
+  opacity: 0;
+  pointer-events: none;
+}
+.window[data-stage="working"] .mark::before,
+.window[data-stage="working"] .mark::after { animation: ripple 2s var(--ease-out) infinite; }
+.window[data-stage="working"] .mark::after { animation-delay: 1s; }
+@keyframes ripple {
+  from { opacity: 0.85; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.55); }
+}
+
+.badge {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+  transform: scale(0.3) rotate(-30deg);
+  transition: opacity 0.2s var(--ease-out), transform 0.6s var(--spring);
+}
+.badge circle { fill: var(--amber); stroke: var(--bg); stroke-width: 3; }
+.badge path {
+  fill: none;
+  stroke: var(--on-amber);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 15;
+  stroke-dashoffset: 15;
+  transition: stroke-dashoffset 0.45s 0.25s var(--ease-in);
+}
+.window[data-mode="uninstall"] .badge circle { fill: var(--muted); }
+.window[data-stage="done"] .badge { opacity: 1; transform: none; }
+.window[data-stage="done"] .badge path { stroke-dashoffset: 0; }
+
+.hero-text { min-width: 0; }
+h1 {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+.lede {
+  max-width: 40ch;
+  margin: 7px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.swap { animation: rise 0.5s var(--ease-in) both; }
+.lede.swap { animation-delay: 40ms; }
+
+/* ---------- Panels ---------- */
+.panels {
+  display: grid;
+  gap: 10px;
+  margin-top: auto;
+}
+[hidden] { display: none !important; }
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px 12px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--surface);
+  cursor: pointer;
+  animation: rise 0.6s 90ms var(--ease-in) both;
+  transition: background-color 0.2s var(--ease-out), border-color 0.25s var(--ease-out);
+}
+.option:hover { background: var(--surface-hover); }
+.option:has(input:checked) { border-color: rgba(237, 184, 111, 0.32); }
+.window[data-mode="uninstall"] .option:has(input:checked) { border-color: rgba(240, 124, 112, 0.35); }
+.option-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--amber);
+}
+.window[data-mode="uninstall"] .option-icon { color: var(--muted); }
+.option-icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.option-text { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.option-title { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
+.option-sub { font-size: 12.5px; color: var(--faint); }
+.option input { position: absolute; opacity: 0; pointer-events: none; }
+
+.toggle-track {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--high);
+  transition: background-color 0.25s var(--ease-out);
+}
+.toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.4s var(--ease-in), background-color 0.25s var(--ease-out);
+}
+.option input:checked + .toggle-track { background: var(--amber); }
+.window[data-mode="uninstall"] .option input:checked + .toggle-track { background: var(--danger); }
+.option input:checked + .toggle-track .toggle-thumb { transform: translateX(16px); background: var(--on-amber); }
+.option input:focus-visible + .toggle-track { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+.progress {
+  padding: 15px 16px 17px;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--surface);
+  animation: rise 0.5s var(--ease-in) both;
+}
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.percent { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.bar {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--high);
+}
+.bar-fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #c98a42, var(--amber) 70%, #ffdcaa);
+  clip-path: inset(0 calc((1 - var(--done)) * 100%) 0 0 round 3px);
+}
+.window[data-mode="uninstall"] .bar-fill { background: linear-gradient(90deg, #6f6a61, var(--muted)); }
+/* A sheen that runs along the filled part. */
+.bar-fill::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, rgba(255, 244, 226, 0.55), transparent);
+  animation: sheen 1.4s var(--ease-out) infinite;
+}
+@keyframes sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+.summary {
+  display: grid;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--surface);
+  animation: rise 0.5s var(--ease-in) both;
+}
+.summary li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  color: var(--muted);
+  animation: rise 0.5s var(--ease-in) both;
+}
+.summary li:nth-child(2) { animation-delay: 70ms; }
+.summary li:nth-child(3) { animation-delay: 140ms; }
+.summary strong { color: var(--text); font-weight: 500; }
+.summary svg { flex: none; width: 17px; height: 17px; fill: none; stroke: var(--amber); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.window[data-mode="uninstall"] .summary svg { stroke: var(--muted); }
+
+.notice {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(240, 124, 112, 0.3);
+  border-radius: 12px;
+  background: rgba(240, 124, 112, 0.09);
+  color: #f6b9b1;
+  font-size: 13px;
+  line-height: 1.45;
+  animation: rise 0.45s var(--ease-in) both;
+}
+
+/* ---------- Footer ---------- */
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 66px;
+  padding: 0 16px 0 32px;
+  border-top: 1px solid var(--hairline);
+  background: var(--well);
+}
+.where {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.where strong { color: var(--muted); font-weight: 500; }
+.actions { display: flex; flex: none; gap: 8px; margin-left: auto; }
+
+button { font: inherit; }
+button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.primary, .ghost {
+  height: 38px;
+  min-width: 96px;
+  padding: 0 20px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.25s var(--ease-in), background-color 0.2s var(--ease-out), opacity 0.2s var(--ease-out);
+}
+.primary { border: 0; background: var(--amber); color: var(--on-amber); }
+.primary:hover:not(:disabled) { background: var(--amber-hover); }
+.primary.danger { background: var(--danger); color: var(--on-danger); }
+.primary.danger:hover:not(:disabled) { background: var(--danger-hover); }
+.ghost { border: 1px solid var(--hairline); background: transparent; color: var(--text); font-weight: 500; }
+.ghost:hover { background: var(--raised); }
+.primary:active:not(:disabled), .ghost:active { transform: scale(0.97); transition-duration: 0.08s; }
+.primary:disabled { opacity: 0.45; cursor: default; }
+
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(8px) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

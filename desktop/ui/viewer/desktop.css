@@ -1,0 +1,65 @@
+/* Phone windows of the desktop app. They have no frame, so the page draws its own title bar. */
+
+.titlebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 5px 0 12px;
+  background: linear-gradient(rgba(9, 8, 7, 0.82), rgba(9, 8, 7, 0));
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.3s var(--ease-out), transform 0.45s var(--ease-in);
+}
+#app:not([data-view="live"]) .titlebar { background: transparent; }
+#app.idle .titlebar { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+#app.fullscreen .titlebar { display: none; }
+
+.titlebar-drag {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  gap: 9px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.titlebar-drag img { flex: none; border-radius: 4px; }
+.titlebar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.titlebar-buttons { display: flex; flex: none; gap: 2px; }
+.tb-btn {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.tb-btn:hover { background: rgba(244, 241, 234, 0.09); color: var(--text); }
+.tb-btn:active { transform: scale(0.92); transition-duration: 0.08s; }
+.tb-btn.close:hover { background: #c4392b; color: #fff; }
+.tb-btn[aria-pressed="true"] { color: var(--amber); }
+.tb-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tb-btn .when-maximized,
+#app.maximized .tb-btn .when-normal { display: none; }
+#app.maximized .tb-btn .when-maximized { display: block; }
+
+/* Overlays start below the title bar. */
+#app.desktop:not(.fullscreen) .stats,
+#app.desktop:not(.fullscreen) .toast,
+#app.desktop:not(.fullscreen) .sound-prompt,
+#app.desktop:not(.fullscreen):not(.covering) .presenting { top: 50px; }
+
+/* Picture in picture adds little to a window that can already stay on top. */
+#app.desktop #btn-pip { display: none; }

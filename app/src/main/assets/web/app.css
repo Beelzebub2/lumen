@@ -1,7 +1,7 @@
 /* Geist (SIL OFL 1.1), served by the phone from the same file its own UI uses. */
 @font-face {
   font-family: "Geist";
-  src: url("/geist.ttf") format("truetype");
+  src: url("geist.ttf") format("truetype");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
@@ -65,6 +65,8 @@ html, body {
   transition: opacity 0.45s var(--ease-out), transform 0.7s var(--ease-in);
 }
 #app[data-view="live"] #screen { opacity: 1; transform: none; pointer-events: auto; }
+/* While the phone shows this whole screen, its picture would contain itself again and again. */
+#app[data-view="live"].covering #screen { opacity: 0; transform: scale(0.985); }
 
 /* ---------- Gate and status ---------- */
 .center {
@@ -186,6 +188,53 @@ h3 { margin: 0 0 12px; font-size: 13px; font-weight: 500; color: var(--faint); }
 .message { min-height: 20px; margin: 12px 0 8px; font-size: 13.5px; color: var(--muted); }
 .message.error { color: var(--danger); }
 
+/* ---------- Remember this PC ---------- */
+.remember {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--raised);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 0.2s var(--ease-out);
+}
+.remember:hover { background: var(--high); }
+.remember input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.remember-box {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 6px;
+  border: 1.5px solid var(--faint);
+  transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), transform 0.25s var(--ease-in);
+}
+.remember:active .remember-box { transform: scale(0.9); transition-duration: 0.08s; }
+.remember-box svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--on-amber);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 16;
+  stroke-dashoffset: 16;
+  transition: stroke-dashoffset 0.3s var(--ease-in);
+}
+.remember input:checked + .remember-box { background: var(--amber); border-color: var(--amber); }
+.remember input:checked + .remember-box svg { stroke-dashoffset: 0; transition-delay: 0.05s; }
+.remember input:focus-visible + .remember-box { outline: 2px solid var(--amber); outline-offset: 2px; }
+.remember-text { display: flex; flex-direction: column; gap: 2px; font-size: 14.5px; font-weight: 500; line-height: 1.35; }
+.remember-note { font-size: 13px; font-weight: 400; color: var(--muted); text-wrap: pretty; }
+
 /* ---------- Buttons ---------- */
 button { font: inherit; }
 .primary {
@@ -299,6 +348,117 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 #app.fullscreen .when-fullscreen { display: block; }
 #app.fullscreen .when-windowed { display: none; }
 
+/* ---------- Phone sound ---------- */
+.sound-control { display: flex; align-items: center; padding-right: 8px; }
+.sound-control[hidden] { display: none; }
+.sound-control .when-muted,
+.sound-control.muted .when-sound { display: none; }
+.sound-control.muted .when-muted { display: block; }
+#btn-sound[aria-pressed="true"] { background: transparent; color: var(--faint); }
+#btn-sound[aria-pressed="true"]:hover { background: var(--raised); color: var(--text); }
+#volume {
+  --level: 100%;
+  width: 84px;
+  height: 22px;
+  margin: 0 0 0 2px;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+#volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--amber) var(--level), var(--high) var(--level));
+}
+#volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.25s var(--ease-in);
+}
+#volume:hover::-webkit-slider-thumb { transform: scale(1.18); }
+#volume:active::-webkit-slider-thumb { transform: scale(0.94); transition-duration: 0.08s; }
+#volume::-moz-range-track { height: 4px; border-radius: 2px; background: var(--high); }
+#volume::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--amber); }
+#volume::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--text); }
+#volume:focus-visible { outline: 2px solid var(--amber); outline-offset: 4px; border-radius: 4px; }
+
+.sound-prompt {
+  position: absolute;
+  left: 50%;
+  top: max(18px, env(safe-area-inset-top));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--hairline);
+  background: rgba(14, 13, 11, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transform: translateX(-50%);
+  animation: drop-in 0.5s var(--ease-in) both;
+  transition: background-color 0.2s var(--ease-out);
+}
+.sound-prompt:hover { background: var(--raised); }
+.sound-prompt svg { width: 18px; height: 18px; fill: none; stroke: var(--amber); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sound-prompt[hidden],
+#app:not([data-view="live"]) .sound-prompt { display: none; }
+@keyframes drop-in {
+  from { opacity: 0; transform: translate(-50%, -12px); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+
+/* ---------- This PC on the phone ---------- */
+.presenting {
+  position: absolute;
+  left: 50%;
+  top: max(18px, env(safe-area-inset-top));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 36px);
+}
+.presenting[hidden],
+#app:not([data-view="live"]) .presenting { display: none; }
+.presenting-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 10px 10px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--hairline);
+  background: rgba(14, 13, 11, 0.9);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  animation: rise 0.5s var(--ease-in) both;
+}
+.presenting-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 4px rgba(237, 184, 111, 0.16);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+.presenting-title { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.005em; }
+.presenting-detail { margin: 2px 0 0; max-width: 44ch; font-size: 12.5px; line-height: 1.45; color: var(--muted); text-wrap: pretty; }
+.presenting-stop { width: auto; height: 38px; padding: 0 18px; border-radius: 11px; font-size: 14px; }
+#app.covering .presenting { top: 50%; transform: translate(-50%, -50%); }
+#app.covering .presenting-card { flex-direction: column; gap: 12px; width: min(360px, 100%); padding: 28px 26px 22px; text-align: center; }
+#app.covering .presenting-dot { width: 12px; height: 12px; margin-bottom: 4px; }
+#app.covering .presenting-title { font-size: 17px; }
+#app.covering .presenting-detail { margin-top: 6px; font-size: 13.5px; }
+#app.covering .presenting-stop { width: 100%; height: 46px; margin-top: 8px; }
+
 /* ---------- Stats ---------- */
 .stats {
   position: absolute;
@@ -344,6 +504,7 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   .pin { gap: 6px; grid-template-columns: repeat(3, 1fr) 6px repeat(3, 1fr); }
   .pin-cell { height: 52px; font-size: 22px; border-radius: 10px; }
   .live-badge #device-name { display: none; }
+  #volume { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

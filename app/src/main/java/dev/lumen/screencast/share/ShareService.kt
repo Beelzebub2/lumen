@@ -23,16 +23,21 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import dev.lumen.screencast.R
+import dev.lumen.screencast.net.LanAdvertiser
 import dev.lumen.screencast.net.NetworkAddresses
+import dev.lumen.screencast.rtc.Presentation
 import dev.lumen.screencast.rtc.RtcEngine
+import dev.lumen.screencast.server.Gatekeeper
 import dev.lumen.screencast.server.PinGuard
 import dev.lumen.screencast.server.ViewerHub
 import dev.lumen.screencast.server.WebServer
+import org.json.JSONObject
 import java.io.IOException
 
 /**
- * Foreground service that owns a sharing session: screen capture (WebRTC), the local web server and the
- * Wi-Fi low-latency lock. All session work runs on [control], a dedicated thread.
+ * Foreground service that owns a sharing session: screen capture (WebRTC), the phone's sound, the local web
+ * server, its mDNS announcement and the Wi-Fi low-latency lock. All session work runs on [control], a dedicated
+ * thread.
  */
 class ShareService : Service() {
 
@@ -44,6 +49,7 @@ class ShareService : Service() {
         val pin: String,
         val wifiLock: WifiManager.WifiLock?,
         val displayListener: DisplayManager.DisplayListener,
+        val advertiser: LanAdvertiser,
     )
 
     private lateinit var controlThread: HandlerThread
@@ -77,13 +83,20 @@ class ShareService : Service() {
     private fun handleStart(intent: Intent) {
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
         val data = IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
+        // Playback capture records audio, so the service also declares microphone use (Android 11+).
+        val sound = ShareState.sound.value &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        var serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (sound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            serviceTypes = serviceTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
         // Android requires the media-projection foreground service to be running before capture starts.
         try {
             ServiceCompat.startForeground(
                 this,
                 ShareNotifications.NOTIFICATION_ID,
                 ShareNotifications.build(this, getString(R.string.notification_starting), getString(R.string.notification_starting_text)),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                serviceTypes,
             )
         } catch (e: Exception) {
             Log.e(TAG, "Could not enter the foreground", e)
@@ -96,10 +109,10 @@ class ShareService : Service() {
             return
         }
         if (ShareState.status.value == ShareStatus.Idle) ShareState.setStatus(ShareStatus.Starting)
-        control.post { startSession(data) }
+        control.post { startSession(data, sound) }
     }
 
-    private fun startSession(projectionData: Intent) {
+    private fun startSession(projectionData: Intent, sound: Boolean) {
         session?.let { running ->
             // Already sharing: restore the live notification replaced by handleStart().
             updateNotification(running, (ShareState.status.value as? ShareStatus.Live)?.viewers ?: 0)
@@ -113,16 +126,26 @@ class ShareService : Service() {
             check(Pin.isValid(pin)) { "PIN missing" }
             val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: error("No default display")
             val planner = StreamPlanner(ShareState.settings.value, EncoderCatalog.select(), ShareState.limits)
-            engine = RtcEngine(this, projectionData, planner, realSize(display), engineListener(gen))
+            engine = RtcEngine(this, projectionData, planner, realSize(display), sound, engineListener(gen))
             engine.startCapture()
 
-            val hub = ViewerHub(engine, pin, PinGuard(), deviceName(), planner.encoder.label)
-            server = WebServer(this, hub)
+            val name = deviceName()
+            val id = ShareState.deviceId
+            val gate = Gatekeeper(pin, PinGuard(), ShareState.savedPcStore)
+            val hub = ViewerHub(engine, gate, name, id, planner.encoder.label, sound)
+            val info = JSONObject()
+                .put("app", "lumen")
+                .put("version", 1)
+                .put("name", name)
+                .put("id", id)
+                .toString()
+            server = WebServer(this, hub, info)
             val port = server.start()
+            val advertiser = LanAdvertiser(this).apply { start(name, port, id) }
 
             val listener = displayListener(engine, display)
             displayManager.registerDisplayListener(listener, control)
-            val newSession = Session(gen, engine, server, port, pin, acquireWifiLock(), listener)
+            val newSession = Session(gen, engine, server, port, pin, acquireWifiLock(), listener, advertiser)
             session = newSession
 
             ShareState.clearError()
@@ -136,6 +159,7 @@ class ShareService : Service() {
                     maxBitrateMbps = planner.maxBitrateBps / 1_000_000,
                     codecLabel = planner.encoder.label,
                     startedAt = SystemClock.elapsedRealtime(),
+                    sound = sound,
                 )
             )
             updateNotification(newSession, viewers = 0)
@@ -170,6 +194,15 @@ class ShareService : Service() {
         override fun onSendSample(sample: SendSample?) {
             control.post { if (session?.generation == gen) ShareState.recordSample(sample) }
         }
+
+        override fun onPresentationChanged(presentation: Presentation?) {
+            control.post {
+                if (session?.generation != gen) return@post
+                ShareState.setPresentation(presentation)
+                if (presentation != null) ShareNotifications.showPresentation(this@ShareService, presentation.source)
+                else ShareNotifications.hidePresentation(this@ShareService)
+            }
+        }
     }
 
     private fun displayListener(engine: RtcEngine, display: Display) = object : DisplayManager.DisplayListener {
@@ -195,6 +228,8 @@ class ShareService : Service() {
     private fun releaseSession() {
         val current = session ?: return
         session = null
+        current.advertiser.stop()
+        ShareNotifications.hidePresentation(this)
         runCatching { displayManager.unregisterDisplayListener(current.displayListener) }
         try {
             current.server.stop()

@@ -14,13 +14,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- WebRTC's audio stack is never used for capture: no microphone access is requested. -->
-    <uses-permission
-        android:name="android.permission.RECORD_AUDIO"
-        tools:node="remove" />
+    <!-- The phone's own sound: Android's playback capture needs the audio recording permission. The microphone
+         itself is never opened (WebRTC's recorder is turned off, see RtcEngine). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission
         android:name="android.permission.MODIFY_AUDIO_SETTINGS"
         tools:node="remove" />
+
+    <!-- Updates: Lumen downloads new releases from GitHub and hands them to Android's installer, which asks first. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- allowBackup="false" already turns backup off on Android 10 and 11, so no fullBackupContent is needed. -->
     <application
@@ -45,9 +48,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Shows a PC's screen on this phone. Keeps its renderer across rotation. -->
+        <activity
+            android:name=".PresentActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/Theme.Lumen" />
+
+        <!-- The package installer reports back here on updates Lumen started. -->
+        <receiver
+            android:name=".update.UpdateReceiver"
+            android:exported="false" />
+
         <service
             android:name=".share.ShareService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|microphone" />
     </application>
 </manifest>

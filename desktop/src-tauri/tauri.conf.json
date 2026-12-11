@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lumen",
+  "version": "1.1.0",
+  "identifier": "dev.lumen.desktop",
+  "build": {
+    "frontendDist": "../ui",
+    "beforeDevCommand": "node scripts/sync-viewer.mjs",
+    "beforeBuildCommand": "node scripts/sync-viewer.mjs"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Lumen",
+        "width": 440,
+        "height": 600,
+        "minWidth": 360,
+        "minHeight": 460,
+        "center": true,
+        "decorations": false,
+        "shadow": true,
+        "resizable": true,
+        "backgroundColor": "#0e0d0b",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self'",
+        "media-src": "'self' blob: mediastream:",
+        "connect-src": "'self' ipc: http://ipc.localhost ws:",
+        "object-src": "'none'",
+        "base-uri": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "Lumen",
+    "copyright": "GPL-3.0",
+    "category": "Utility",
+    "shortDescription": "Watch and hear your phone on your PC",
+    "longDescription": "Finds Lumen phones on your Wi-Fi and shows each phone's screen in its own window, with its sound. Can also show this PC's screen on the phone.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+  }
+}

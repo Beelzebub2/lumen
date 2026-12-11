@@ -7,6 +7,7 @@
   const video = $('screen');
   const pinBox = $('pin-box');
   const pinInput = $('pin-input');
+  const rememberBox = $('remember');
   const pinCells = Array.from(pinBox.querySelectorAll('.pin-cell'));
   const pinForm = $('pin-form');
   const connectButton = $('connect');
@@ -25,10 +26,39 @@
   const disconnectButton = $('btn-disconnect');
   const deviceName = $('device-name');
   const toastEl = $('toast');
+  const sound = $('sound');
+  const soundControl = $('sound-control');
+  const soundButton = $('btn-sound');
+  const volumeSlider = $('volume');
+  const soundPrompt = $('sound-prompt');
+  const presentButton = $('btn-present');
+  const presentStopButton = $('btn-present-stop');
+  const presentingPanel = $('presenting');
+  const presentingDetail = $('presenting-detail');
+
+  // The phone serves this page itself, or the desktop app opens it from its own files and names the phone in
+  // the query string: ?host=address:port&id=phone-id&name=Phone+name&desktop=1
+  const params = new URLSearchParams(location.search);
+  const hostParam = params.get('host');
+  const remoteHost = hostParam && /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$/.test(hostParam) ? hostParam : null;
+  const target = remoteHost || location.host;
 
   const PIN_LENGTH = 6;
-  const PIN_KEY = `lumen.pin.${location.host}`;
+  const phoneKey = params.get('id') || target;
+  // Kept only by pages from before saved PCs; traded for a key on the next connection.
+  const PIN_KEY = `lumen.pin.${phoneKey}`;
+  // The key the phone gives a saved PC, sent instead of the PIN. The desktop app reads these to tell which
+  // phones are saved, with the phone's name beside each.
+  const SAVED_KEY = `lumen.key.${phoneKey}`;
+  const SAVED_NAME_KEY = `lumen.name.${phoneKey}`;
+  const REMEMBER_KEY = 'lumen.remember';
+  // This PC's own lasting ID, so a phone that saves it again replaces its old entry.
+  const PC_ID_KEY = 'lumen.pc';
   const STATS_KEY = 'lumen.stats';
+  const VOLUME_KEY = 'lumen.volume';
+  const MUTED_KEY = 'lumen.muted';
+  // How the phone names this computer when it shows its screen.
+  const PC_NAME = 'Your PC';
 
   const storage = {
     get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -38,6 +68,9 @@
 
   const state = {
     pin: null,
+    // Set while this PC is saved on the phone.
+    key: null,
+    remember: true,
     ws: null,
     pc: null,
     generation: 0,
@@ -52,15 +85,61 @@
     lockTimer: 0,
     statsTimer: 0,
     lastStats: null,
+    muted: false,
+    // The video slot the phone receives on, once this page may send its screen there.
+    presentTransceiver: null,
+    presentTrack: null,
+    presentStarting: false,
   };
 
   const changePinButton = {
-    label: 'Use a different PIN',
+    get label() {
+      return state.key ? 'Forget this phone' : 'Use a different PIN';
+    },
     action: () => {
-      storage.remove(PIN_KEY);
-      showGate();
+      const wasSaved = Boolean(state.key);
+      forgetCredentials();
+      showGate(wasSaved ? 'This PC forgot your phone. Type the PIN to connect again.' : '');
     },
   };
+
+  function forgetCredentials() {
+    state.key = null;
+    state.pin = null;
+    storage.remove(SAVED_KEY);
+    storage.remove(SAVED_NAME_KEY);
+    storage.remove(PIN_KEY);
+  }
+
+  // How the phone lists this PC: the computer's name when the desktop app gives one, else browser and system.
+  function pcName() {
+    const given = (params.get('pc') || '').trim();
+    if (given) return given.slice(0, 48);
+    const ua = navigator.userAgent;
+    const browser = /Edg\//.test(ua) ? 'Edge'
+      : /OPR\//.test(ua) ? 'Opera'
+      : /Firefox\//.test(ua) ? 'Firefox'
+      : /Chrome\//.test(ua) ? 'Chrome'
+      : /Safari\//.test(ua) ? 'Safari'
+      : 'Browser';
+    const system = /iPhone|iPad/.test(ua) ? 'iOS'
+      : /Android/.test(ua) ? 'Android'
+      : /Windows/.test(ua) ? 'Windows'
+      : /Macintosh|Mac OS X/.test(ua) ? 'Mac'
+      : /CrOS/.test(ua) ? 'ChromeOS'
+      : /Linux/.test(ua) ? 'Linux'
+      : '';
+    return system ? `${browser} on ${system}` : browser;
+  }
+
+  function pcId() {
+    let id = storage.get(PC_ID_KEY);
+    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      storage.set(PC_ID_KEY, id);
+    }
+    return id;
+  }
 
   // ---------------------------------------------------------------- views
 
@@ -185,6 +264,8 @@
     const pin = pinInput.value;
     if (!/^\d{6}$/.test(pin) || state.lockTimer) return;
     pinInput.blur();
+    state.key = null;
+    state.remember = rememberBox.checked;
     start(pin, true);
   }
 
@@ -213,7 +294,8 @@
 
     let ws;
     try {
-      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/signal`);
+      const scheme = !remoteHost && location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${scheme}://${target}/signal`);
     } catch (error) {
       console.warn('Lumen: could not open the signaling socket', error);
       onConnectionLost();
@@ -227,7 +309,10 @@
 
     let chain = Promise.resolve();
     ws.addEventListener('open', () => {
-      if (generation === state.generation) send({ type: 'hello', pin: state.pin });
+      if (generation !== state.generation) return;
+      if (state.key) send({ type: 'hello', key: state.key });
+      else if (state.remember) send({ type: 'hello', pin: state.pin, remember: true, name: pcName(), pc: pcId() });
+      else send({ type: 'hello', pin: state.pin });
     });
     ws.addEventListener('message', (event) => {
       if (generation !== state.generation || typeof event.data !== 'string') return;
@@ -267,8 +352,8 @@
         state.hadWelcome = true;
         state.retryDelay = 1000;
         clearTimeout(state.connectTimer);
-        storage.set(PIN_KEY, state.pin);
         const name = typeof message.device === 'string' && message.device ? message.device : 'Phone';
+        rememberCredentials(message, name);
         deviceName.textContent = name;
         document.title = `${name} · Lumen`;
         if (app.dataset.view !== 'live') {
@@ -281,7 +366,14 @@
         break;
       }
       case 'offer':
-        await acceptOffer(message.sdp, generation);
+        await acceptOffer(message.sdp, message.presentMid, generation);
+        break;
+      case 'present':
+        // The phone closed this PC's screen.
+        if (message.on === false && state.presentTrack) {
+          stopPresenting(false);
+          toast('Your phone stopped showing this PC');
+        }
         break;
       case 'ice':
         if (state.pc && message.candidate) {
@@ -304,14 +396,40 @@
     }
   }
 
+  function rememberCredentials(welcome, name) {
+    if (typeof welcome.key === 'string' && /^[0-9a-f]{64}$/.test(welcome.key)) {
+      const isNew = welcome.key !== state.key;
+      state.key = welcome.key;
+      storage.set(SAVED_KEY, welcome.key);
+      storage.remove(PIN_KEY);
+      if (isNew) toast('This PC is saved. It connects by itself from now on');
+    } else if (state.key) {
+      // Already saved: nothing to keep but the phone's current name.
+    } else if (state.remember && welcome.saved === undefined) {
+      // A phone with an older Lumen can't save PCs; keep the PIN instead, as those versions did.
+      storage.set(PIN_KEY, state.pin);
+    } else {
+      storage.remove(PIN_KEY);
+    }
+    if (state.key) storage.set(SAVED_NAME_KEY, name.slice(0, 60));
+  }
+
   function handleServerError(message) {
     switch (message.code) {
-      case 'bad_pin':
-        storage.remove(PIN_KEY);
-        showGate('That PIN is not right. Check the PIN in the Lumen app on your phone.', true);
+      case 'unknown_key':
+        forgetCredentials();
+        showGate('Your phone no longer knows this PC. Type the PIN to connect again.');
         break;
+      case 'bad_pin': {
+        // A phone with an older Lumen reads a saved key as a wrong PIN.
+        const usedKey = Boolean(state.key);
+        forgetCredentials();
+        if (usedKey) showGate('Type the PIN to connect again.');
+        else showGate('That PIN is not right. Check the PIN in the Lumen app on your phone.', true);
+        break;
+      }
       case 'locked':
-        storage.remove(PIN_KEY);
+        forgetCredentials();
         showGate('', true);
         lockGate(Number(message.retryAfter) || 60);
         break;
@@ -332,14 +450,62 @@
     }
   }
 
-  async function acceptOffer(sdp, generation) {
+  async function acceptOffer(sdp, presentMid, generation) {
     const pc = createPeer(generation);
     await pc.setRemoteDescription({ type: 'offer', sdp });
     if (generation !== state.generation) return;
+    const presentSlot = findPresentSlot(pc, presentMid);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     if (generation !== state.generation) return;
-    send({ type: 'answer', sdp: pc.localDescription.sdp });
+    state.presentTransceiver = presentSlot;
+    syncPresenting();
+    send({ type: 'answer', sdp: withStereoSound(pc.localDescription.sdp) });
+  }
+
+  // The phone offers one video slot that it only receives on. Answering it as "send" right away lets this page
+  // start sending its screen later without another offer and answer.
+  function findPresentSlot(pc, mid) {
+    if (typeof mid !== 'string' || !canPresent()) return null;
+    const transceiver = pc.getTransceivers().find((candidate) => candidate.mid === mid);
+    if (!transceiver) return null;
+    try {
+      transceiver.direction = 'sendonly';
+    } catch (error) {
+      console.debug('Lumen: cannot send to the phone', error);
+      return null;
+    }
+    preferH264(transceiver);
+    return transceiver;
+  }
+
+  // Phones decode H.264 in hardware; other codecs stay as fallbacks.
+  function preferH264(transceiver) {
+    if (typeof transceiver.setCodecPreferences !== 'function' || !window.RTCRtpReceiver || !RTCRtpReceiver.getCapabilities) return;
+    const capabilities = RTCRtpReceiver.getCapabilities('video');
+    if (!capabilities) return;
+    const rank = (codec) => {
+      if (!/\/h264$/i.test(codec.mimeType)) return 2;
+      return /packetization-mode=1/.test(codec.sdpFmtpLine || '') ? 0 : 1;
+    };
+    try {
+      transceiver.setCodecPreferences(capabilities.codecs.slice().sort((a, b) => rank(a) - rank(b)));
+    } catch (error) {
+      console.debug('Lumen: codec order unchanged', error);
+    }
+  }
+
+  // Asks the phone for stereo Opus at a bitrate fit for music. Only the copy sent to the phone changes: these
+  // parameters tell the sender what this page can play.
+  function withStereoSound(sdp) {
+    const match = /a=rtpmap:(\d+) opus\/48000\/2/i.exec(sdp);
+    if (!match) return sdp;
+    const payload = match[1];
+    return sdp.replace(new RegExp(`a=fmtp:${payload} ([^\\r\\n]*)`), (_line, fmtp) => {
+      const kept = fmtp.split(';').map((part) => part.trim())
+        .filter((part) => part && !/^(stereo|sprop-stereo|maxaveragebitrate)=/i.test(part));
+      return `a=fmtp:${payload} ${kept.concat('stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=128000').join(';')}`;
+    });
   }
 
   function createPeer(generation) {
@@ -360,6 +526,10 @@
     pc.addEventListener('track', (event) => {
       if (generation !== state.generation) return;
       tuneReceiver(event.receiver);
+      if (event.track.kind === 'audio') {
+        attachSound(event.track);
+        return;
+      }
       const stream = (event.streams && event.streams[0]) || new MediaStream([event.track]);
       if (video.srcObject !== stream) video.srcObject = stream;
       playVideo();
@@ -467,12 +637,21 @@
 
   function closePeer() {
     stopStats();
+    if (state.presentTrack) {
+      stopPresenting(false);
+      toast('Stopped showing this PC: the connection to the phone dropped');
+    }
+    state.presentTransceiver = null;
+    syncPresenting();
     const pc = state.pc;
     state.pc = null;
     if (pc) {
       try { pc.close(); } catch { /* already closed */ }
     }
     if (video.srcObject) video.srcObject = null;
+    if (sound.srcObject) sound.srcObject = null;
+    soundControl.hidden = true;
+    soundPrompt.hidden = true;
   }
 
   // Drops the current connection without triggering reconnect logic for it.
@@ -604,6 +783,169 @@
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   }
+
+  // ---------------------------------------------------------------- phone sound
+
+  // The phone's sound plays from its own element, so the video can stay muted and start without a click.
+  function attachSound(track) {
+    sound.srcObject = new MediaStream([track]);
+    soundControl.hidden = false;
+    applyVolume();
+    playSound();
+  }
+
+  function playSound() {
+    if (!sound.srcObject) return;
+    const promise = sound.play();
+    if (!promise || typeof promise.then !== 'function') return;
+    promise.then(
+      () => { soundPrompt.hidden = true; },
+      (error) => {
+        // Browsers keep new pages quiet until the first click.
+        if (error && error.name === 'NotAllowedError') soundPrompt.hidden = false;
+      },
+    );
+  }
+
+  function applyVolume() {
+    const level = Number(volumeSlider.value) / 100;
+    sound.volume = level;
+    sound.muted = state.muted;
+    const silent = state.muted || level === 0;
+    soundControl.classList.toggle('muted', silent);
+    soundButton.setAttribute('aria-pressed', String(silent));
+    soundButton.title = silent ? 'Unmute (M)' : 'Mute (M)';
+    soundButton.setAttribute('aria-label', silent ? 'Unmute phone sound' : 'Mute phone sound');
+    volumeSlider.style.setProperty('--level', `${silent ? 0 : level * 100}%`);
+  }
+
+  function toggleMute() {
+    state.muted = !state.muted;
+    if (!state.muted && Number(volumeSlider.value) === 0) volumeSlider.value = '60';
+    storage.set(MUTED_KEY, state.muted ? '1' : '0');
+    storage.set(VOLUME_KEY, volumeSlider.value);
+    applyVolume();
+    if (sound.paused) playSound();
+  }
+
+  volumeSlider.addEventListener('input', () => {
+    if (state.muted && Number(volumeSlider.value) > 0) {
+      state.muted = false;
+      storage.set(MUTED_KEY, '0');
+    }
+    storage.set(VOLUME_KEY, volumeSlider.value);
+    applyVolume();
+  });
+  soundButton.addEventListener('click', toggleMute);
+  soundPrompt.addEventListener('click', playSound);
+  document.addEventListener('pointerdown', () => {
+    if (sound.srcObject && sound.paused) playSound();
+  });
+
+  // ---------------------------------------------------------------- this PC on the phone
+
+  // Screen capture needs a secure page: the desktop app, or a browser at localhost.
+  function canPresent() {
+    return window.isSecureContext && Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  }
+
+  function syncPresenting() {
+    presentButton.hidden = !state.presentTransceiver;
+    const track = state.presentTrack;
+    presentButton.setAttribute('aria-pressed', String(Boolean(track)));
+    presentButton.title = track ? 'Stop showing this PC on the phone' : 'Show this PC on the phone';
+    presentingPanel.hidden = !track;
+    // A whole screen includes this window, so the phone's picture of it would repeat inside itself.
+    const whole = Boolean(track) && surfaceOf(track) === 'monitor';
+    app.classList.toggle('covering', whole);
+    presentingDetail.textContent = whole
+      ? 'The phone shows your whole screen. Its picture is hidden here so it does not repeat itself.'
+      : 'The phone shows the window you picked.';
+  }
+
+  function surfaceOf(track) {
+    try {
+      return track.getSettings().displaySurface || 'monitor';
+    } catch {
+      return 'monitor';
+    }
+  }
+
+  async function togglePresenting() {
+    if (state.presentTrack) {
+      stopPresenting(true);
+      return;
+    }
+    const transceiver = state.presentTransceiver;
+    if (!transceiver || state.presentStarting) return;
+    state.presentStarting = true;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 60, max: 60 }, width: { max: 2560 }, height: { max: 1440 } },
+        audio: false,
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'include',
+      });
+    } catch (error) {
+      if (error && error.name !== 'NotAllowedError' && error.name !== 'AbortError') toast('Could not capture this PC');
+      return;
+    } finally {
+      state.presentStarting = false;
+    }
+    const track = stream.getVideoTracks()[0];
+    // The connection can be replaced while the picker is open.
+    if (!track || transceiver !== state.presentTransceiver) {
+      stream.getTracks().forEach((each) => each.stop());
+      return;
+    }
+    if ('contentHint' in track) track.contentHint = 'detail';
+    try {
+      await transceiver.sender.replaceTrack(track);
+      await tuneSender(transceiver.sender);
+    } catch (error) {
+      console.warn('Lumen: could not send this PC', error);
+      track.stop();
+      toast('Could not send this PC to the phone');
+      return;
+    }
+    if (transceiver !== state.presentTransceiver) {
+      track.stop();
+      return;
+    }
+    state.presentTrack = track;
+    // The browser's own "Stop sharing" button ends the track.
+    track.addEventListener('ended', () => {
+      if (state.presentTrack === track) stopPresenting(true);
+    });
+    send({ type: 'present', on: true, source: PC_NAME });
+    syncPresenting();
+  }
+
+  async function tuneSender(sender) {
+    const parameters = sender.getParameters();
+    if (!parameters.encodings || parameters.encodings.length === 0) return;
+    parameters.encodings[0].maxBitrate = 12_000_000;
+    parameters.encodings[0].maxFramerate = 60;
+    try {
+      await sender.setParameters(parameters);
+    } catch (error) {
+      console.debug('Lumen: sender limits unchanged', error);
+    }
+  }
+
+  function stopPresenting(tellPhone) {
+    const track = state.presentTrack;
+    state.presentTrack = null;
+    if (track) track.stop();
+    const transceiver = state.presentTransceiver;
+    if (transceiver && state.pc) transceiver.sender.replaceTrack(null).catch(() => { /* connection closing */ });
+    if (tellPhone && track) send({ type: 'present', on: false });
+    syncPresenting();
+  }
+
+  presentButton.addEventListener('click', togglePresenting);
+  presentStopButton.addEventListener('click', () => stopPresenting(true));
 
   // ---------------------------------------------------------------- frame pacing
 
@@ -785,6 +1127,7 @@
       case 's': event.preventDefault(); setStatsVisible(statsPanel.hidden); break;
       case 'p': if (!pipButton.hidden) { event.preventDefault(); togglePictureInPicture(); } break;
       case 'c': event.preventDefault(); saveScreenshot(); break;
+      case 'm': if (!soundControl.hidden) { event.preventDefault(); toggleMute(); } break;
       default: break;
     }
   });
@@ -798,7 +1141,7 @@
   });
   window.addEventListener('pageshow', (event) => {
     // Restored from the back/forward cache: the old connection is gone.
-    if (event.persisted && state.pin) start(state.pin);
+    if (event.persisted && (state.key || state.pin)) start(state.pin);
   });
 
   // ---------------------------------------------------------------- start
@@ -806,6 +1149,24 @@
   const statsWanted = storage.get(STATS_KEY) === '1';
   statsPanel.hidden = !statsWanted;
   statsButton.setAttribute('aria-pressed', String(statsWanted));
+
+  const savedVolume = Number(storage.get(VOLUME_KEY));
+  if (storage.get(VOLUME_KEY) !== null && savedVolume >= 0 && savedVolume <= 100) volumeSlider.value = String(savedVolume);
+  state.muted = storage.get(MUTED_KEY) === '1';
+  applyVolume();
+
+  const givenName = params.get('name');
+  if (givenName) {
+    deviceName.textContent = givenName.slice(0, 60);
+    document.title = `${deviceName.textContent} · Lumen`;
+  }
+
+  // The desktop app adds its own window controls on top of this page.
+  if (params.get('desktop') === '1') {
+    const script = document.createElement('script');
+    script.src = 'desktop.js';
+    document.head.append(script);
+  }
 
   if (typeof RTCPeerConnection !== 'function') {
     state.halted = true;
@@ -817,7 +1178,26 @@
     return;
   }
 
+  rememberBox.checked = storage.get(REMEMBER_KEY) !== '0';
+  // A click on the box hands the keyboard back to the PIN; a keyboard user keeps their place.
+  let rememberClicked = false;
+  rememberBox.closest('label').addEventListener('pointerdown', () => { rememberClicked = true; });
+  rememberBox.addEventListener('change', () => {
+    storage.set(REMEMBER_KEY, rememberBox.checked ? '1' : '0');
+    if (rememberClicked && pinInput.value.length < PIN_LENGTH) focusPin();
+    rememberClicked = false;
+  });
+
+  const savedKey = storage.get(SAVED_KEY);
   const savedPin = storage.get(PIN_KEY);
-  if (savedPin && /^\d{6}$/.test(savedPin)) start(savedPin);
-  else showGate();
+  if (savedKey && /^[0-9a-f]{64}$/.test(savedKey)) {
+    state.key = savedKey;
+    start(null);
+  } else if (savedPin && /^\d{6}$/.test(savedPin)) {
+    // Kept by an earlier version: connect with it once more and, with Remember on, trade it for a key.
+    state.remember = rememberBox.checked;
+    start(savedPin);
+  } else {
+    showGate();
+  }
 })();

@@ -6,17 +6,35 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0e0d0b">
   <title>Lumen · Phone screen</title>
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app" data-view="boot">
   <video id="screen" autoplay playsinline muted disableremoteplayback></video>
+  <audio id="sound" autoplay></audio>
+
+  <!-- Shown while this PC's screen goes to the phone -->
+  <section class="presenting" id="presenting" hidden aria-live="polite">
+    <div class="presenting-card">
+      <span class="presenting-dot" aria-hidden="true"></span>
+      <div>
+        <p class="presenting-title">Your phone is showing this PC</p>
+        <p class="presenting-detail" id="presenting-detail">Everything on the screen you picked appears on the phone.</p>
+      </div>
+      <button type="button" class="primary presenting-stop" id="btn-present-stop">Stop</button>
+    </div>
+  </section>
+
+  <button type="button" class="sound-prompt" id="sound-prompt" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+    Click to hear your phone
+  </button>
 
   <!-- PIN entry -->
   <main class="center" id="gate">
     <section class="card">
-      <p class="brand"><img src="/icon.svg" alt="" width="22" height="22">Lumen</p>
+      <p class="brand"><img src="icon.svg" alt="" width="22" height="22">Lumen</p>
       <h1>Enter the PIN</h1>
       <p class="muted">Six digits, shown under PIN in the Lumen app on your phone.</p>
       <form id="pin-form" autocomplete="off" novalidate>
@@ -28,6 +46,11 @@
           <span class="pin-cell"></span><span class="pin-cell"></span><span class="pin-cell"></span>
         </div>
         <p id="gate-message" class="message" role="status" aria-live="polite"></p>
+        <label class="remember">
+          <input type="checkbox" id="remember" checked>
+          <span class="remember-box" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.6 8.4l2.9 2.9 5.9-6.4"/></svg></span>
+          <span class="remember-text">Remember this PC<span class="remember-note">Next time it connects as soon as you go live, without the PIN.</span></span>
+        </label>
         <button type="submit" id="connect" class="primary" disabled>Connect</button>
       </form>
       <p class="hint">Your phone and this PC need to be on the same Wi&#8209;Fi.</p>
@@ -38,7 +61,7 @@
   <main class="center" id="status">
     <section class="card status-card">
       <div class="spinner" id="status-spinner" aria-hidden="true"></div>
-      <p class="brand"><img src="/icon.svg" alt="" width="22" height="22">Lumen</p>
+      <p class="brand"><img src="icon.svg" alt="" width="22" height="22">Lumen</p>
       <h2 id="status-title">Connecting…</h2>
       <p id="status-detail" class="muted"></p>
       <div class="status-actions">
@@ -71,6 +94,16 @@
   <nav class="toolbar" id="toolbar" aria-label="Viewer controls">
     <div class="live-badge"><span class="dot"></span><span id="device-name">Phone</span></div>
     <span class="divider" aria-hidden="true"></span>
+    <div class="sound-control" id="sound-control" hidden>
+      <button type="button" class="icon-btn" id="btn-sound" title="Mute (M)" aria-label="Mute phone sound" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="when-sound"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="when-muted"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+      </button>
+      <input type="range" id="volume" min="0" max="100" step="1" value="100" aria-label="Phone sound volume">
+    </div>
+    <button type="button" class="icon-btn" id="btn-present" title="Show this PC on the phone" aria-label="Show this PC on the phone" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="12" height="8.5" rx="1.5"/><path d="M6 16h5"/><rect x="16" y="8" width="5.5" height="12" rx="1.5"/><path d="M17.8 17.5h1.9"/></svg>
+    </button>
     <button type="button" class="icon-btn" id="btn-stats" title="Statistics (S)" aria-label="Statistics" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-8M12 20V4M19 20v-12"/></svg>
     </button>
@@ -92,6 +125,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </div>
-<script src="/app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
