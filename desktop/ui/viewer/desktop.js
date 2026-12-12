@@ -94,8 +94,9 @@
 
   // ------------------------------------------------------------ phone-shaped window
 
-  // The window takes the phone's shape on the first frame and again when the phone turns, keeping its centre
-  // where it was. Other size changes (quality adapting) leave a window the user resized alone.
+  // The window takes the phone's shape on the first frame and again when the phone turns, with room for the
+  // title bar and the strip of controls, keeping its centre where it was. Other size changes (quality adapting)
+  // leave a window the user resized alone.
   let shape = 0;
   video.addEventListener('resize', async () => {
     const { videoWidth: width, videoHeight: height } = video;
@@ -136,13 +137,18 @@
     const room = await workArea(scale);
 
     const current = { w: inner.width / scale, h: inner.height / scale };
-    // Keep the longer side, then fit inside 92 % of the screen.
-    const long = Math.max(current.w, current.h);
+    // The controls go on the right of an upright picture and below a wide one.
+    const style = getComputedStyle(app);
+    const title = parseFloat(style.getPropertyValue('--title'));
+    const strip = parseFloat(style.getPropertyValue('--strip'));
+    const extra = aspect >= 1 ? { w: 0, h: title + strip } : { w: strip, h: title };
+    // Keep the picture's longer side, then fit the window inside 92 % of the screen.
+    const long = Math.max(current.w, current.h - title);
     let w = aspect >= 1 ? long : long * aspect;
     let h = aspect >= 1 ? long / aspect : long;
-    const shrink = Math.min(1, (room.w * 0.92) / w, (room.h * 0.92) / h);
-    w = Math.round(w * shrink);
-    h = Math.round(h * shrink);
+    const shrink = Math.min(1, (room.w * 0.92 - extra.w) / w, (room.h * 0.92 - extra.h) / h);
+    w = Math.round(w * shrink + extra.w);
+    h = Math.round(h * shrink + extra.h);
 
     const centre = { x: outer.x / scale + current.w / 2, y: outer.y / scale + current.h / 2 };
     await place(w, h, centre, room);

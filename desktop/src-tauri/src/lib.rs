@@ -101,6 +101,11 @@ fn computer_name() -> Option<String> {
     std::env::var("HOSTNAME").ok().filter(|name| !name.trim().is_empty())
 }
 
+/// Room around the picture in a phone window, as the viewer page lays it out: the title bar above it (--title
+/// in desktop.css) and the strip of controls on its right (--strip in app.css).
+const TITLE_BAR: f64 = 40.0;
+const CONTROL_STRIP: f64 = 52.0;
+
 /// A phone-shaped window that fits the screen; the page refits it once the first frame shows the real shape.
 fn first_size(app: &AppHandle) -> (f64, f64) {
     let available = app
@@ -114,7 +119,7 @@ fn first_size(app: &AppHandle) -> (f64, f64) {
         })
         .unwrap_or((1280.0, 800.0));
     let height = (available.1 * 0.82).min(860.0).max(320.0);
-    let width = (height * 9.0 / 19.5).min(available.0 * 0.9);
+    let width = ((height - TITLE_BAR) * 9.0 / 19.5 + CONTROL_STRIP).min(available.0 * 0.9);
     (width.round(), height.round())
 }
 

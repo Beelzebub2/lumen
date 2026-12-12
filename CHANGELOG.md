@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Changed
+
+- The viewer's controls no longer cover the phone's picture. The toolbar and the phone's buttons sit in a column on the right of an upright picture, or in a row below a wide one, and stay visible. In the desktop app the title bar has its own space above the picture, and the window is sized to fit all of it. The controls still float over the picture, and hide when the mouse rests, in very small windows and when the picture fills the whole screen.
+
 ## [1.2.0] - 2026-12-11
 
 ### Added

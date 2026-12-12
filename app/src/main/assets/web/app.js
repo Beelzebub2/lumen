@@ -720,6 +720,45 @@
     poke();
   });
 
+  // Puts the controls next to the picture instead of over it: in a column on its right or a row below it,
+  // whichever leaves the picture larger. They float over it only when neither fits, and in full screen also
+  // when a strip would make the picture smaller.
+  function dockControls() {
+    let dock = null;
+    let compact = false;
+    const { videoWidth, videoHeight } = video;
+    if (app.dataset.view === 'live' && videoWidth && videoHeight) {
+      const style = getComputedStyle(app);
+      const strip = parseFloat(style.getPropertyValue('--strip'));
+      const width = app.clientWidth;
+      const height = app.clientHeight - parseFloat(style.getPropertyValue('--title'));
+      const scale = (w, h) => Math.min(w / videoWidth, h / videoHeight);
+      const buttons = [...app.querySelectorAll('.toolbar .icon-btn, .keys .icon-btn')]
+        .filter((button) => button.offsetParent).length;
+      // The strip's length with buttons of this size: 2 px between them, and the rules and the live dot.
+      const length = (size) => buttons * (size + 2) + 64;
+      const full = scale(width, height) * 0.995;
+      const best = [
+        { name: 'side', room: height, scale: scale(width - strip, height) },
+        { name: 'bottom', room: width, scale: scale(width, height - strip) },
+      ]
+        .filter((place) => place.room >= length(32) && (!isFullscreen() || place.scale >= full))
+        .sort((a, b) => b.scale - a.scale)[0];
+      if (best) {
+        dock = best.name;
+        compact = best.room < length(40);
+        app.style.setProperty('--aspect', String(videoWidth / videoHeight));
+      }
+    }
+    app.classList.toggle('docked', Boolean(dock));
+    app.classList.toggle('compact', compact);
+    if (dock) app.dataset.dock = dock;
+    else delete app.dataset.dock;
+  }
+
+  window.addEventListener('resize', dockControls);
+  video.addEventListener('resize', dockControls);
+
   function isFullscreen() {
     return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
   }
@@ -750,6 +789,7 @@
     app.classList.toggle('fullscreen', full);
     fullscreenButton.title = full ? 'Exit full screen (F)' : 'Full screen (F)';
     fullscreenButton.setAttribute('aria-label', full ? 'Exit full screen' : 'Full screen');
+    dockControls();
   }
 
   document.addEventListener('fullscreenchange', syncFullscreen);
@@ -800,6 +840,7 @@
   function attachSound(track) {
     sound.srcObject = new MediaStream([track]);
     soundControl.hidden = false;
+    dockControls();
     applyVolume();
     playSound();
   }
@@ -1163,6 +1204,7 @@
     const label = active ? 'Stop controlling the phone' : 'Control the phone';
     controlButton.title = label;
     controlButton.setAttribute('aria-label', label);
+    dockControls();
   }
 
   function attachControl(channel) {

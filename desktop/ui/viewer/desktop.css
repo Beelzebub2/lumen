@@ -1,5 +1,7 @@
 /* Phone windows of the desktop app. They have no frame, so the page draws its own title bar. */
 
+#app.desktop:not(.fullscreen) { --title: 40px; }
+
 .titlebar {
   position: absolute;
   top: 0;
@@ -8,15 +10,17 @@
   z-index: 5;
   display: flex;
   align-items: center;
-  height: 40px;
+  height: var(--title);
   padding: 0 5px 0 12px;
   background: linear-gradient(rgba(9, 8, 7, 0.82), rgba(9, 8, 7, 0));
   user-select: none;
   -webkit-user-select: none;
   transition: opacity 0.3s var(--ease-out), transform 0.45s var(--ease-in);
 }
-#app:not([data-view="live"]) .titlebar { background: transparent; }
-#app.idle .titlebar { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+#app:not([data-view="live"]) .titlebar,
+#app.docked .titlebar { background: transparent; }
+/* Over the picture it hides with the floating controls; above a docked picture it stays. */
+#app.idle:not(.docked) .titlebar { opacity: 0; transform: translateY(-10px); pointer-events: none; }
 #app.fullscreen .titlebar { display: none; }
 
 .titlebar-drag {
@@ -55,11 +59,11 @@
 #app.maximized .tb-btn .when-normal { display: none; }
 #app.maximized .tb-btn .when-maximized { display: block; }
 
-/* Overlays start below the title bar. */
+/* Overlays start below the title bar. Docked, all but the statistics are placed inside the picture's cell. */
 #app.desktop:not(.fullscreen) .stats,
-#app.desktop:not(.fullscreen) .toast,
-#app.desktop:not(.fullscreen) .sound-prompt,
-#app.desktop:not(.fullscreen):not(.covering) .presenting { top: 50px; }
+#app.desktop:not(.fullscreen):not(.docked) .toast,
+#app.desktop:not(.fullscreen):not(.docked) .sound-prompt,
+#app.desktop:not(.fullscreen):not(.docked):not(.covering) .presenting { top: 50px; }
 
 /* Picture in picture adds little to a window that can already stay on top. */
 #app.desktop #btn-pip { display: none; }
