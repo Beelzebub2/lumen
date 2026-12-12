@@ -48,7 +48,14 @@ html, body {
   white-space: nowrap;
 }
 
-#app { position: fixed; inset: 0; }
+#app {
+  /* How thick the strip of controls beside the picture is. app.js reads it too. */
+  --strip: 52px;
+  /* Height of the desktop app's own title bar; a browser page has none. */
+  --title: 0px;
+  position: fixed;
+  inset: 0;
+}
 #app[data-view="live"].idle { cursor: none; }
 
 /* ---------- Video ---------- */
@@ -422,6 +429,8 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
+  max-width: calc(100% - 24px);
   padding: 10px 16px 10px 12px;
   border-radius: 14px;
   border: 1px solid var(--hairline);
@@ -487,6 +496,79 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 #app.covering .presenting-detail { margin-top: 6px; font-size: 13.5px; }
 #app.covering .presenting-stop { width: 100%; height: 46px; margin-top: 8px; }
 
+/* ---------- Controls beside the picture ---------- */
+/* app.js docks the controls when there is room: in a column on the picture's right, or in a row below it. The
+   picture then gets a cell of its own, so nothing covers it and nothing needs to hide. Without .docked (a very
+   small window, or a full screen the picture fills) they float over it and hide when the mouse rests. */
+#app.docked {
+  display: grid;
+  padding: var(--title) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+/* The picture's track stops growing at the picture's size, which keeps the strip right next to it. */
+#app[data-dock="side"] {
+  grid-template:
+    minmax(0, 1fr) auto /
+    minmax(0, 1fr) minmax(0, calc((100dvh - var(--title)) * var(--aspect))) var(--strip) minmax(0, 1fr);
+}
+#app[data-dock="bottom"] {
+  grid-template:
+    minmax(0, 1fr) minmax(0, calc(100vw / var(--aspect))) var(--strip) minmax(0, 1fr) /
+    minmax(0, 1fr) auto auto minmax(0, 1fr);
+}
+#app.docked #screen { background: transparent; }
+#app.fullscreen { background: #000; }
+#app[data-dock="side"] :is(#screen, .toast, .sound-prompt, .presenting) { grid-area: 1 / 2 / -1 / 3; }
+#app[data-dock="bottom"] :is(#screen, .toast, .sound-prompt, .presenting) { grid-area: 2 / 1 / 3 / -1; }
+
+#app.docked .toolbar,
+#app[data-view="live"].docked.controlling .keys {
+  position: static;
+  padding: 0;
+  border: 0;
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  animation: none;
+}
+#app[data-dock="side"] .toolbar,
+#app[data-dock="side"] .keys { flex-direction: column; grid-column: 3; }
+#app[data-dock="side"] .toolbar { grid-row: 2; padding-bottom: 6px; }
+#app[data-dock="side"] .keys { grid-row: 1; place-self: start center; padding-top: 6px; }
+#app[data-dock="side"] .live-badge { padding: 0 0 8px; }
+#app[data-dock="side"] #device-name { display: none; }
+#app[data-dock="side"] .toolbar .divider { width: 22px; height: 1px; margin: 4px 0; }
+
+/* The phone's buttons come first in both, so Disconnect stays at the far end, away from the ones used most. */
+#app[data-dock="bottom"] .toolbar { grid-area: 3 / 3; }
+#app[data-dock="bottom"] .keys { flex-direction: row; grid-area: 3 / 2; margin-right: 12px; }
+#app[data-dock="bottom"] .keys .rule { width: 1px; height: 22px; margin: 0 4px; }
+
+#app.docked.compact .icon-btn { width: 32px; height: 32px; }
+#app.docked.compact .icon-btn svg { width: 18px; height: 18px; }
+
+/* A column has no room for the volume slider, so it slides out of the sound button. */
+#app[data-dock="side"] .sound-control { position: relative; z-index: 1; justify-content: center; width: var(--strip); padding: 0; }
+#app[data-dock="side"] #volume {
+  position: absolute;
+  right: 100%;
+  display: block;
+  width: 150px;
+  height: 40px;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(8px);
+  transition: opacity 0.2s var(--ease-out), transform 0.3s var(--ease-in);
+}
+#app[data-dock="side"] .sound-control:is(:hover, :focus-within) #volume { opacity: 1; pointer-events: auto; transform: none; }
+
 /* ---------- Stats ---------- */
 .stats {
   position: absolute;
@@ -515,6 +597,8 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   position: absolute;
   left: 50%;
   top: 22px;
+  width: max-content;
+  max-width: calc(100% - 24px);
   padding: 10px 16px;
   border-radius: 12px;
   background: var(--raised);
@@ -533,6 +617,13 @@ button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
   .pin-cell { height: 52px; font-size: 22px; border-radius: 10px; }
   .live-badge #device-name { display: none; }
   #volume { display: none; }
+}
+
+@media (max-width: 1000px) {
+  #app[data-dock="bottom"] #device-name { display: none; }
+}
+@media (max-width: 780px) {
+  #app[data-dock="bottom"] #volume { display: none; }
 }
 
 @media (max-height: 420px) {

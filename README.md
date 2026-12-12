@@ -30,7 +30,7 @@ Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Bee
 
 The desktop app lists the phones that are live on your network. Click **Open** to watch a phone in its own window. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Phones that haven't saved the PC never open by themselves, since any phone on the same Wi-Fi can show up in the list.
 
-Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. If a phone does not show up, check that it is live, click the search button, or use **Add by address** with the address the phone app shows.
+Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that it is live, click the search button, or use **Add by address** with the address the phone app shows.
 
 Windows may ask whether Lumen can use the network the first time it starts. Lumen listens for the phones' mDNS announcements; if you block it, Lumen falls back to checking the addresses of your local network, which takes a few seconds longer.
 
@@ -40,7 +40,7 @@ Lumen sends what the phone plays (music, videos, games) in stereo, and the PC pl
 
 The sound is not held back to line up with the picture, because that would delay the picture by a few hundred milliseconds. On a typical Wi-Fi network it plays within about a tenth of a second of the picture.
 
-On the PC, the speaker button in the toolbar mutes the phone (**M**) and the slider sets its volume. Browsers start a new page silent until you click it; the page shows a button for that.
+On the PC, the speaker button in the toolbar mutes the phone (**M**) and the slider sets its volume; when the controls are in a column, point at the button to show the slider. Browsers start a new page silent until you click it; the page shows a button for that.
 
 ### Show your PC on the phone
 
