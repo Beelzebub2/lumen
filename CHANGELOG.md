@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-15
+
 ### Changed
 
 - The viewer's controls no longer cover the phone's picture. The toolbar and the phone's buttons sit in a column on the right of an upright picture, or in a row below a wide one, and stay visible. In the desktop app the title bar has its own space above the picture, and the window is sized to fit all of it. The controls still float over the picture, and hide when the mouse rests, in very small windows and when the picture fills the whole screen.
@@ -48,7 +50,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Beelzebub2/lumen/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Beelzebub2/lumen/releases/tag/v1.0.0
