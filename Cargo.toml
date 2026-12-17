@@ -1,0 +1,31 @@
+# Lumen's Rust code: the Windows app, Lumen Setup that installs it, what both draw with, the Android app, and the
+# link protocol the phone and the PC speak.
+[workspace]
+resolver = "2"
+members = ["desktop/app", "desktop/kit", "desktop/installer", "link", "phone"]
+# Lumen Setup carries the built app, so it is built on its own once the app is (desktop/scripts/build-installer.mjs).
+# The Android app is built for the phone by Gradle (cargo ndk); `cargo test -p lumen-phone` tests its logic here.
+default-members = ["desktop/app", "desktop/kit", "link"]
+
+# Media, crypto and network crates are far too slow unoptimized to stream with (a phone's debug build managed
+# 10 fps); Lumen's own crates stay quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# The setup only copies files and draws one window: small matters more than fast.
+[profile.release.package.lumen-setup]
+opt-level = "s"
+
+# The setup's build script packs the app at the highest Brotli level; optimised, that takes seconds, not minutes.
+[profile.release.build-override]
+opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 3

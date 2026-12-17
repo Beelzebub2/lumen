@@ -11,3 +11,4 @@ build/
 .externalNativeBuild
 .cxx
 *.stackdump
+/target/

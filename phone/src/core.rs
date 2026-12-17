@@ -1,0 +1,243 @@
+//! What lives as long as Lumen's process: the settings, the PIN guard, the async runtime, and the web server that
+//! viewers and linked PCs connect to. Started once, by `Bridge.start` from the Application, before any activity or
+//! service; the UI and the services read it and change it.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::Runtime;
+use tokio::sync::{broadcast, watch};
+
+use crate::encoder::Frame;
+
+use crate::gate::PinGuard;
+use crate::store::Store;
+
+/// At most this many viewers watch at once.
+pub const MAX_VIEWERS: usize = 4;
+
+static CORE: OnceLock<Core> = OnceLock::new();
+
+pub struct Core {
+    pub store: Store,
+    pub guard: PinGuard,
+    pub runtime: Runtime,
+    /// How this phone calls itself: its Android device name.
+    pub name: String,
+    state: Mutex<State>,
+    /// True while the screen is shared; viewers end when it turns false.
+    sharing: watch::Sender<bool>,
+    /// The encoder's pictures, for every viewer.
+    pub frames: broadcast::Sender<Frame>,
+    /// The phone's sound, for every viewer.
+    pub sound: broadcast::Sender<crate::sound::Packet>,
+    /// What goes to linked PCs.
+    pub link_out: broadcast::Sender<Out>,
+    link_state: Mutex<LinkState>,
+    /// Counts changes the person made to the settings, so running links and viewers can react.
+    settings_changed: watch::Sender<u64>,
+    listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+    addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
+}
+
+/// What the UI shows about the core.
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    /// The port the web server listens on, once it does.
+    pub port: Option<u16>,
+    pub viewers: Vec<Viewer>,
+    /// Why the server or sharing could not start.
+    pub problem: Option<String>,
+    /// PCs linked now.
+    pub linked: Vec<LinkedPc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkedPc {
+    /// This link's own number.
+    pub link: u64,
+    /// The saved PC's ID.
+    pub pc: String,
+    pub name: String,
+}
+
+/// Something for linked PCs.
+#[derive(Clone, Debug)]
+pub struct Out {
+    pub message: lumen_link::Message,
+    /// The person sent it on purpose (the share sheet's "Send to PC"): it goes even with clipboard sync off.
+    pub shared: bool,
+}
+
+impl Out {
+    pub fn new(message: lumen_link::Message) -> Out {
+        Out { message, shared: false }
+    }
+}
+
+/// What links share: the phone's last status, app icons, and the clipboard's recent past.
+#[derive(Clone, Debug, Default)]
+pub struct LinkState {
+    pub status: Option<lumen_link::Status>,
+    /// App icons as base64 PNG, by package name.
+    pub icons: std::collections::HashMap<String, String>,
+    /// The text a PC last put on the clipboard, not to be sent back.
+    pub from_pc: Option<String>,
+    /// The text last read from the clipboard.
+    pub copied: Option<String>,
+    /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
+    pub shared: Option<(Instant, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Viewer {
+    pub id: u64,
+    pub address: IpAddr,
+    /// The saved PC's name, for a PC that used its key.
+    pub pc: Option<String>,
+}
+
+/// Starts the core, once; later calls change nothing.
+pub fn start(files: PathBuf, name: String) {
+    if CORE.get().is_some() {
+        return;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("lumen").enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            log::error!("No runtime: {error}");
+            return;
+        }
+    };
+    let core = Core {
+        store: Store::open(&files),
+        guard: PinGuard::default(),
+        runtime,
+        name,
+        state: Mutex::new(State::default()),
+        sharing: watch::channel(false).0,
+        frames: broadcast::channel(16).0,
+        sound: broadcast::channel(50).0,
+        link_out: broadcast::channel(64).0,
+        link_state: Mutex::new(LinkState::default()),
+        settings_changed: watch::channel(0).0,
+        listeners: Mutex::new(Vec::new()),
+        addresses: Mutex::new((None, Vec::new())),
+    };
+    if CORE.set(core).is_err() {
+        return;
+    }
+    let core = get().unwrap();
+    core.runtime.spawn(crate::server::run(core));
+    log::info!("Core started for {}", core.name);
+}
+
+/// The core, once started.
+pub fn get() -> Option<&'static Core> {
+    CORE.get()
+}
+
+impl Core {
+    pub fn state(&self) -> State {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn change(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state.lock().unwrap());
+        self.notify();
+    }
+
+    /// Calls `listener` after every change the UI should show.
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.listeners.lock().unwrap().push(Box::new(listener));
+    }
+
+    pub fn notify(&self) {
+        for listener in self.listeners.lock().unwrap().iter() {
+            listener();
+        }
+    }
+
+    /// Lists a viewer if fewer than `limit` are watching. False when all slots are taken.
+    pub fn add_viewer(&self, viewer: Viewer, limit: usize) -> bool {
+        let added = {
+            let mut state = self.state.lock().unwrap();
+            let room = state.viewers.len() < limit;
+            if room {
+                state.viewers.push(viewer);
+            }
+            room
+        };
+        self.notify();
+        added
+    }
+
+    pub fn remove_viewer(&self, id: u64) {
+        self.change(|state| state.viewers.retain(|viewer| viewer.id != id));
+    }
+
+    pub fn link_state(&self) -> LinkState {
+        self.link_state.lock().unwrap().clone()
+    }
+
+    pub fn link_state_mut<T>(&self, change: impl FnOnce(&mut LinkState) -> T) -> T {
+        change(&mut self.link_state.lock().unwrap())
+    }
+
+    /// Changes the settings for the person, then tells whoever watches them.
+    pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
+        self.store.update(change);
+        self.settings_changed.send_modify(|count| *count += 1);
+        self.notify();
+    }
+
+    pub fn watch_settings(&self) -> watch::Receiver<u64> {
+        self.settings_changed.subscribe()
+    }
+
+    pub fn sharing(&self) -> bool {
+        *self.sharing.borrow()
+    }
+
+    /// Follows whether the screen is shared.
+    pub fn watch_sharing(&self) -> watch::Receiver<bool> {
+        self.sharing.subscribe()
+    }
+
+    pub fn set_sharing(&self, on: bool) {
+        self.sharing.send_replace(on);
+        self.notify();
+    }
+
+    /// The phone's local network addresses, best first; looked up again at most every two seconds.
+    pub fn addresses(&self) -> Vec<Ipv4Addr> {
+        let mut cached = self.addresses.lock().unwrap();
+        if cached.0.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+            *cached = (Some(Instant::now()), crate::net::lan_addresses());
+        }
+        cached.1.clone()
+    }
+
+    /// The address to type into a browser, when the phone has one.
+    pub fn url(&self) -> Option<String> {
+        let port = self.state().port?;
+        let address = *self.addresses().first()?;
+        Some(if port == 80 { format!("http://{address}") } else { format!("http://{address}:{port}") })
+    }
+
+    /// `/info`: what the PC app reads to know a phone; only what mDNS announces anyway.
+    pub fn info(&self) -> String {
+        let settings = self.store.get();
+        serde_json::json!({
+            "app": "lumen",
+            "version": 1,
+            "name": self.name,
+            "id": settings.id,
+            "live": self.sharing(),
+            "link": if settings.link { 1 } else { 0 },
+        })
+        .to_string()
+    }
+}

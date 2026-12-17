@@ -35,9 +35,8 @@ jobs:
             fi
           }
           check app/build.gradle.kts "$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)"
-          check desktop/package.json "$(jq -r .version desktop/package.json)"
-          check desktop/src-tauri/tauri.conf.json "$(jq -r .version desktop/src-tauri/tauri.conf.json)"
-          check desktop/src-tauri/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/src-tauri/Cargo.toml | head -n 1)"
+          check desktop/app/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/app/Cargo.toml | head -n 1)"
+          check desktop/kit/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/kit/Cargo.toml | head -n 1)"
           check desktop/installer/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/installer/Cargo.toml | head -n 1)"
           [ "$fail" = 0 ] || exit 1
           awk -v v="$version" '
@@ -151,16 +150,15 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Test
-        run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Test the app
+        run: cargo test --locked -p lumen-kit -p lumen-desktop
 
       - name: Build Lumen Setup
         run: |
-          npm ci
-          npm run installer
+          node scripts/build-installer.mjs
+          cargo test --locked --release -p lumen-setup
           mkdir -p ../out
-          cp "src-tauri/target/release/Lumen-Setup-$VERSION.exe" ../out/
+          cp "../target/release/Lumen-Setup-$VERSION.exe" ../out/
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

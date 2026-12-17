@@ -1,0 +1,126 @@
+# Lumen Link: keeping a phone and a PC in touch
+
+Lumen started as a screen viewer: the phone shares, the PC watches. Link adds what a phone companion app should
+do the rest of the time, without the screen being shared: the phone's notifications on the PC, one clipboard for
+both, the phone's battery at a glance, and a way to ring a lost phone. It must feel better than the usual
+companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
+phone unless the person turned it on, and what reaches the PC is encrypted end to end.
+
+## What it does
+
+| Feature | Phone | PC |
+| --- | --- | --- |
+| Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as Windows notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
+| Clipboard | Sends what was copied when Lumen comes to the front (Android 10+ hides the clipboard from apps in the background), and text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard | Watches the clipboard and sends copied text; puts the phone's text on the PC's clipboard |
+| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's row in the main window and in the notification-area menu |
+| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring phone" in the phone's menu |
+| Screen | Unchanged: Go live, Show this PC, control | Unchanged |
+
+Later, on the same connection: files both ways, text messages (SMS), calls, photos. The protocol keeps unknown
+messages harmless so either side can add features first.
+
+## Privacy rules
+
+Decided by the person, enforced where the data starts, and again where it ends:
+
+- Off until turned on. Notifications need Android's notification access, which only the person can grant, and
+  clipboard sync starts off in the phone's Lumen settings; the PC also has its own switch for each. "Send to PC"
+  from the share sheet works with clipboard sync off, because sharing is a deliberate act.
+- Per app. The phone lists apps that posted notifications; each can be allowed or muted. Banks, payment apps,
+  password managers and authenticators start muted.
+- Sensitive content. Notifications whose content was hidden on purpose (secret ones, ones the app wrote a
+  separate lock-screen version for, and ones whose channel hides its content on the lock screen) and text that
+  reads like a one-time code reach the PC as "Hidden" with no text unless the person allows it on the phone.
+  Android calls every notification "private" unless the app says otherwise, so that alone hides nothing.
+- On the PC: hide the text of every notification (app name only), show nothing while Windows is presenting, in
+  full screen or in focus mode, or while Lumen shows this PC on the phone, strip the text while the PC is locked,
+  and play no sound if asked.
+- Copied passwords stay put. On the phone, copies an app marks sensitive (Android 13+) stay there unless the
+  person turns that off. Text a password manager marks as not for clipboard history
+  (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Text from
+  the phone never goes to Windows' cloud clipboard, and text the phone marks sensitive stays out of clipboard
+  history too.
+- Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
+  memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
+
+## How the phone and the PC talk
+
+The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
+for connections, and a phone has no firewall to pass. Only PCs the phone saved ("Remember this PC" after the PIN)
+can link. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
+phone and that PC know the hash. "key" below means that hash.
+
+1. The phone announces `_lumen._tcp` over mDNS while Link is on, with `live=1` in the TXT record while it also
+   shares its screen. `/info` gains `"live": true|false` and `"link": 1`.
+2. The PC opens `ws://<phone>/link`. The phone sends
+   `{"type":"challenge","v":1,"phone":<phone id>,"nonce":<32 hex bytes>}`.
+3. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
+   HMAC-SHA256(key, `"lumen link 1 pc" || phone nonce || pc nonce`).
+4. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
+   `"lumen link 1 phone" || …`, so the PC knows it reached the real phone. An unknown PC gets
+   `{"type":"error","code":"unknown-pc"}`: the phone forgot it, and the PC stops trying until it is saved again.
+5. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
+   per direction from HKDF-SHA256(key, salt = phone nonce || pc nonce, info = `"lumen link 1 pc>phone"` or
+   `"lumen link 1 phone>pc"`), and the 96-bit nonce holding a counter that starts at 0 and grows by one per frame.
+   A frame that does not open, or comes out of order, ends the connection.
+
+Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
+it does not know. Each side sends `ping` after 20 seconds of silence and drops the link after 45.
+
+### Known limits
+
+- Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
+  should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
+- Clipboard on Android 10 and later can only be read while Lumen is in front, or sent from the share sheet; the
+  phone cannot watch it in the background.
+- Link runs while Lumen's process runs. With notification access on, Android keeps the listener, and so the
+  process, alive; without it, Android may stop Lumen some time after it leaves the screen. A foreground "linked"
+  service is still to come.
+
+## Settings on the phone
+
+The gear on the phone's home screen opens Settings; Back goes up a page, and on the home screen leaves Lumen
+running behind other apps. Every switch takes effect at once:
+
+- Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, phone sound, and a
+  new PIN.
+- Saved PCs: each PC with "Linked now", "Watching now" or when it was last seen; forget one, or all after a
+  confirmation. Forgetting a PC, or turning Link off, ends its link at once.
+- Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; and the pages below.
+- Notifications: notification access (opens Android's switch for Lumen), send notifications, show private
+  content, and the list of apps with a switch each.
+- Clipboard: sync the clipboard, and keep sensitive copies on the phone.
+- About: version and what Lumen does with the data.
+
+The home screen also offers notification access once a PC is saved, with "Not now" to hide the offer.
+
+## Settings on the PC
+
+One Settings window, opened from the main window and the notification-area menu:
+
+- General: start Lumen when you sign in, keep it running in the notification area when its window is closed,
+  open saved phones when they go live, check for updates.
+- Phones: each saved phone with its battery and link state; link it or not; forget it.
+- Notifications: show phone notifications; hide their text; show nothing while presenting or in focus mode,
+  or while showing this PC on the phone; hide text while the PC is locked; play a sound; muted apps; clear the
+  list.
+- Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
+- Screen and sound: control by default, statistics, volume.
+- Privacy: what is stored and where, and a button that forgets every phone and setting.
+- About: version, updates, licences.
+
+## Code
+
+- `link/`: the protocol both apps use: messages, the handshake and the encrypted frames. No platform code, so the
+  Android app (Rust) and the Windows app share it.
+- `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
+  feeding the clipboard and notifications modules.
+- `desktop/app/src/settings_window.rs`: the Settings window. `desktop/app/src/tray.rs`: the notification-area
+  icon and the window that receives clipboard and session messages.
+- `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
+  clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
+  `phone/src/ui.rs`: the phone's home and settings screens.
+- `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw.
+- `link/examples/fake_phone.rs`: a pretend phone for testing the PC without a device.
+- `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the Windows app.

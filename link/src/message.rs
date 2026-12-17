@@ -1,0 +1,206 @@
+//! What the phone and the PC say once the link is up. Every message is a JSON object tagged by `type`; a side
+//! that meets a type it does not know reads it as `Unknown` and carries on, so either app can add a feature
+//! before the other knows of it.
+
+use serde::{Deserialize, Serialize};
+
+/// What a side can do, listed in its `hello`.
+pub mod features {
+    /// The phone sends its notifications; the PC shows them and can act on them.
+    pub const NOTIFICATIONS: &str = "notifications";
+    /// Copied text goes both ways.
+    pub const CLIPBOARD: &str = "clipboard";
+    /// The phone sends its battery and Do Not Disturb.
+    pub const STATUS: &str = "status";
+    /// The phone rings when asked, to be found.
+    pub const RING: &str = "ring";
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Message {
+    /// The first message each way: who this is and what it can do.
+    Hello(Hello),
+    /// From the PC: what it wants sent, so the phone sends nothing the PC would drop. Sent after `hello` and
+    /// again whenever the person changes a setting.
+    Wants(Wants),
+    /// From the phone: battery and Do Not Disturb, sent when they change.
+    Status(Status),
+    /// Copied text, either way.
+    Clip(Clip),
+    /// From the phone: a notification was posted or updated (the same `key` again).
+    Notification(Notification),
+    /// From the phone: a notification is gone, dismissed there or by the app.
+    NotificationRemoved { key: String },
+    /// From the PC: dismiss this notification on the phone too.
+    Dismiss { key: String },
+    /// From the PC: press one of the notification's buttons, with the typed answer for a reply button.
+    Act {
+        key: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<String>,
+    },
+    /// From the PC: open what the notification is about, on the phone.
+    Open { key: String },
+    /// From the PC: ring the phone at full volume to find it, or stop.
+    Ring { on: bool },
+    Ping,
+    Pong,
+    /// A message this side does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Hello {
+    /// The device's name, as the person named it.
+    pub name: String,
+    /// The maker and model, such as "Samsung Galaxy A7".
+    pub model: String,
+    /// The system, such as "Android 14" or "Windows 11".
+    pub system: String,
+    /// Lumen's version on that side.
+    pub app: String,
+    /// What this side can do: see `features`.
+    pub features: Vec<String>,
+}
+
+impl Hello {
+    pub fn can(&self, feature: &str) -> bool {
+        self.features.iter().any(|item| item == feature)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Wants {
+    pub notifications: bool,
+    pub clipboard: bool,
+    pub status: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Status {
+    /// Percent, when the phone knows it.
+    pub battery: Option<u8>,
+    pub charging: bool,
+    /// Do Not Disturb is on.
+    pub dnd: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Clip {
+    pub text: String,
+    /// The text looks like a password or a code: keep it out of clipboard history.
+    pub sensitive: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Notification {
+    /// The phone's key for this notification; the same key again replaces it.
+    pub key: String,
+    /// The app's package name, such as "com.whatsapp".
+    pub app: String,
+    /// The app's name, such as "WhatsApp".
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    /// When it was posted, in milliseconds since 1970.
+    pub time: u64,
+    /// The app or the person marked it private, or it holds a one-time code: `title` and `text` are empty.
+    pub sensitive: bool,
+    /// The phone posted it without sound.
+    pub silent: bool,
+    /// The app's icon as a PNG in base64, sent the first time this app posts on this link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub actions: Vec<Action>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Action {
+    /// The phone's id for the button.
+    pub id: String,
+    pub title: String,
+    /// The button takes typed text, such as Reply.
+    pub reply: bool,
+}
+
+/// Standard base64, for icons.
+pub mod base64 {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(bytes: &[u8]) -> String {
+        let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let value = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+            for index in 0..4 {
+                if index <= chunk.len() {
+                    text.push(ALPHABET[(value >> (18 - 6 * index) & 63) as usize] as char);
+                } else {
+                    text.push('=');
+                }
+            }
+        }
+        text
+    }
+
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let text = text.trim_end_matches('=').as_bytes();
+        let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
+        let mut value = 0u32;
+        let mut bits = 0;
+        for &c in text {
+            let digit = ALPHABET.iter().position(|&letter| letter == c)? as u32;
+            value = value << 6 | digit;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((value >> bits) as u8);
+                value &= (1 << bits) - 1;
+            }
+        }
+        Some(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_tagged_by_type() {
+        let text = serde_json::to_string(&Message::Dismiss { key: "0|a|1".into() }).unwrap();
+        assert_eq!(text, r#"{"type":"dismiss","key":"0|a|1"}"#);
+        let text = serde_json::to_string(&Message::NotificationRemoved { key: "k".into() }).unwrap();
+        assert_eq!(text, r#"{"type":"notification-removed","key":"k"}"#);
+        let text = serde_json::to_string(&Message::Status(Status { battery: Some(80), charging: true, dnd: false })).unwrap();
+        assert_eq!(text, r#"{"type":"status","battery":80,"charging":true,"dnd":false}"#);
+    }
+
+    #[test]
+    fn unknown_types_and_missing_fields_are_harmless() {
+        let message: Message = serde_json::from_str(r#"{"type":"photos","count":3}"#).unwrap();
+        assert_eq!(message, Message::Unknown);
+        let message: Message = serde_json::from_str(r#"{"type":"notification","key":"k","title":"Hi","extra":1}"#).unwrap();
+        let Message::Notification(notification) = message else { panic!("not a notification") };
+        assert_eq!((notification.key.as_str(), notification.title.as_str(), notification.actions.len()), ("k", "Hi", 0));
+    }
+
+    #[test]
+    fn base64_goes_there_and_back() {
+        for bytes in [&b""[..], b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar", &[0, 255, 128, 7]] {
+            let text = base64::encode(bytes);
+            assert_eq!(base64::decode(&text).as_deref(), Some(bytes));
+        }
+        assert_eq!(base64::encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64::encode(b"fo"), "Zm8=");
+        assert_eq!(base64::decode("not base64!"), None);
+    }
+}

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Centred on the canvas and kept inside the 66 dp safe zone that round icon masks leave visible. -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.8"
+        android:scaleY="0.8"
+        android:translateX="-4">
+        <path
+            android:pathData="M35,34h14a5,5 0,0 1,5 5v30a5,5 0,0 1,-5 5h-14a5,5 0,0 1,-5 -5v-30a5,5 0,0 1,5 -5z"
+            android:strokeWidth="5.5"
+            android:strokeColor="#FF2B1C08"
+            android:fillColor="#00000000" />
+        <path
+            android:pathData="M61,44a11,11 0,0 1,0 20"
+            android:strokeWidth="5.5"
+            android:strokeColor="#FF2B1C08"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000" />
+        <path
+            android:pathData="M68,36a20,20 0,0 1,0 36"
+            android:strokeWidth="5.5"
+            android:strokeColor="#FF2B1C08"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000" />
+    </group>
+</vector>

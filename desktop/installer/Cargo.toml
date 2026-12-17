@@ -1,24 +1,24 @@
 [package]
 name = "lumen-setup"
-version = "1.2.1"
+version = "1.3.0"
 description = "Installs the Lumen desktop app for the current user, and removes it again"
 license = "GPL-3.0-only"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
 brotli = "9"
-serde_json = "1"
+winresource = "0.1"
 
 [dependencies]
-# The setup is always built for release, so it always serves its own pages.
-tauri = { version = "2.12", features = ["custom-protocol"] }
-serde = { version = "1", features = ["derive"] }
+lumen-kit = { path = "../kit" }
+log = "0.4"
+winit = "0.30"
+egui = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit"] }
 brotli = "9"
 self-replace = "1"
-webview2-com = "0.39"
 windows-registry = "0.6"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
@@ -30,17 +30,3 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ] }
-
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = "s"
-panic = "abort"
-strip = true
-
-# The build script packs the app at the highest Brotli level; optimised, that takes seconds instead of minutes.
-[profile.release.build-override]
-opt-level = 3
-
-[profile.dev.build-override]
-opt-level = 3

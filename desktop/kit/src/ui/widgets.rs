@@ -1,0 +1,400 @@
+//! Lumen's controls, drawn to match the web pages: amber primary buttons, hairline ghost buttons, icon buttons,
+//! a switch and a tick box. Each shows a visible amber ring while it has keyboard focus.
+
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Mesh, Painter, Pos2, Rect,
+    Response, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+};
+
+use super::icons::{self, Icon};
+use super::theme::{self, *};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Primary,
+    Ghost,
+    /// A primary button for something that removes, such as Uninstall.
+    Danger,
+}
+
+/// Size and shape of a text button.
+#[derive(Clone)]
+pub struct Look {
+    pub kind: Kind,
+    pub height: f32,
+    pub radius: u8,
+    pub font: FontId,
+    pub padding: f32,
+    pub min_width: f32,
+}
+
+impl Look {
+    /// The full-width buttons of the PIN and status cards.
+    pub fn large(kind: Kind) -> Look {
+        let font = if kind == Kind::Ghost { theme::regular(14.5) } else { theme::semibold(15.0) };
+        Look { kind, height: if kind == Kind::Ghost { 46.0 } else { 50.0 }, radius: 14, font, padding: 18.0, min_width: 0.0 }
+    }
+
+    /// The buttons in the phone list and footer.
+    pub fn small(kind: Kind) -> Look {
+        let font = if kind == Kind::Ghost { theme::medium(13.5) } else { theme::semibold(13.5) };
+        Look { kind, height: 36.0, radius: 11, font, padding: 16.0, min_width: 72.0 }
+    }
+}
+
+/// How wide a button with this label wants to be.
+pub fn button_width(ui: &Ui, label: &str, look: &Look) -> f32 {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), look.font.clone(), TEXT);
+    (galley.size().x + look.padding * 2.0).max(look.min_width).ceil()
+}
+
+/// A text button that sizes itself, placed by the current layout.
+pub fn button(ui: &mut Ui, label: &str, look: &Look, enabled: bool) -> Response {
+    let width = button_width(ui, label, look);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, look.height), Sense::hover());
+    button_in(ui, rect, label, look, enabled)
+}
+
+/// A text button filling `rect`.
+pub fn button_in(ui: &mut Ui, rect: Rect, label: &str, look: &Look, enabled: bool) -> Response {
+    let id = ui.next_auto_id().with(label);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.2));
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let rect = if pressed { shrink(rect, if look.kind == Kind::Ghost { 0.97 } else { 0.98 }) } else { rect };
+    let radius = CornerRadius::same(look.radius);
+    let painter = ui.painter();
+    match look.kind {
+        Kind::Primary => {
+            let fill = mix(AMBER, AMBER_HOVER, hover);
+            let fill = if enabled { fill } else { fill.gamma_multiply(0.38) };
+            painter.rect_filled(rect, radius, fill);
+            let text = if enabled { ON_AMBER } else { ON_AMBER.gamma_multiply(0.6) };
+            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), text);
+        }
+        Kind::Danger => {
+            let fill = mix(DANGER, DANGER_HOVER, hover);
+            let fill = if enabled { fill } else { fill.gamma_multiply(0.45) };
+            painter.rect_filled(rect, radius, fill);
+            let text = if enabled { ON_DANGER } else { ON_DANGER.gamma_multiply(0.6) };
+            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), text);
+        }
+        Kind::Ghost => {
+            painter.rect_filled(rect, radius, RAISED.gamma_multiply(hover));
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), TEXT);
+        }
+    }
+    focus_ring(ui, &response, rect, look.radius);
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Size and colours of an icon button.
+#[derive(Clone, Copy)]
+pub struct IconLook {
+    pub size: f32,
+    pub icon: f32,
+    pub radius: u8,
+    pub stroke: f32,
+    /// A hairline around it, as on the main window's search button.
+    pub border: bool,
+    pub danger: bool,
+    /// Lit, for a button that toggles something on.
+    pub on: bool,
+    /// Faint until hovered, for something switched off (muted sound).
+    pub dim: bool,
+}
+
+impl IconLook {
+    pub fn toolbar(size: f32) -> IconLook {
+        IconLook { size, icon: if size < 36.0 { 18.0 } else { 20.0 }, radius: 10, stroke: 1.8, border: false, danger: false, on: false, dim: false }
+    }
+
+    pub fn title(width: f32) -> IconLook {
+        IconLook { size: width, icon: 16.0, radius: 8, stroke: 1.5, border: false, danger: false, on: false, dim: false }
+    }
+}
+
+pub fn icon_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, look: IconLook, label: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
+    let pressed = response.is_pointer_button_down_on();
+    let shape = if pressed { shrink(rect, 0.92) } else { rect };
+    let radius = CornerRadius::same(look.radius);
+    let painter = ui.painter();
+    let (fill, color) = if look.danger {
+        (Color32::from_rgba_unmultiplied(240, 124, 112, 36), mix(MUTED, DANGER, hover))
+    } else if look.on {
+        (HIGH, AMBER)
+    } else if look.dim {
+        (RAISED, mix(FAINT, TEXT, hover))
+    } else {
+        (RAISED, mix(MUTED, TEXT, hover))
+    };
+    let fill = if look.on { fill } else { fill.gamma_multiply(hover) };
+    painter.rect_filled(shape, radius, fill);
+    if look.border {
+        painter.rect_stroke(shape, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+    }
+    let icon_rect = Rect::from_center_size(shape.center(), vec2(look.icon, look.icon));
+    icons::paint(painter, icon_rect, icon, color, look.stroke * look.icon / icon.view());
+    focus_ring(ui, &response, rect, look.radius);
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+}
+
+/// The window's own close button: red on hover, like Windows.
+pub fn close_button(ui: &mut Ui, id: Id, rect: Rect, look: IconLook) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
+    let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.92) } else { rect };
+    let painter = ui.painter();
+    painter.rect_filled(shape, CornerRadius::same(look.radius), Color32::from_rgb(0xc4, 0x39, 0x2b).gamma_multiply(hover));
+    let color = mix(MUTED, Color32::WHITE, hover);
+    let icon_rect = Rect::from_center_size(shape.center(), vec2(look.icon, look.icon));
+    icons::paint(painter, icon_rect, &icons::WINDOW_CLOSE, color, look.stroke * look.icon / 16.0);
+    focus_ring(ui, &response, rect, look.radius);
+    response.on_hover_text("Close")
+}
+
+/// A switch with its label, the whole row clickable.
+pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let font = theme::regular(13.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, MUTED);
+    let size = vec2(36.0 + 12.0 + galley.size().x, 22.0f32.max(galley.size().y));
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, true, *on, label));
+    let id = response.id;
+    let t = theme::ease(ui.ctx().animate_bool_with_time(id.with("on"), *on, theme::motion(0.25)));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
+    let track = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 10.0), vec2(36.0, 20.0));
+    let painter = ui.painter();
+    painter.rect_filled(track, CornerRadius::same(10), mix(HIGH, AMBER, t));
+    let thumb = pos2(track.min.x + 10.0 + 16.0 * t, track.center().y);
+    painter.circle_filled(thumb, 7.0, mix(MUTED, ON_AMBER, t));
+    painter.galley(pos2(track.max.x + 12.0, rect.center().y - galley.size().y / 2.0), galley, mix(MUTED, TEXT, hover));
+    focus_ring(ui, &response, track, 10);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The "Remember this PC" box: a tick that draws itself in, a label and a note under it.
+pub fn remember(ui: &mut Ui, on: &mut bool, label: &str, note: &str, width: f32) -> Response {
+    let text_width = width - 22.0 - 12.0;
+    let title = ui.painter().layout(label.to_string(), theme::medium(14.0), TEXT, text_width);
+    let detail = ui.painter().layout(note.to_string(), theme::regular(13.0), MUTED, text_width);
+    let height = (title.size().y + 2.0 + detail.size().y).max(22.0);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
+    let t = theme::ease(ui.ctx().animate_bool_with_time(response.id.with("on"), *on, theme::motion(0.3)));
+    let mark = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(20.0, 20.0));
+    let painter = ui.painter();
+    painter.rect_filled(mark, CornerRadius::same(6), mix(WELL, AMBER, t));
+    if t < 1.0 {
+        painter.rect_stroke(mark, CornerRadius::same(6), Stroke::new(1.0, HAIRLINE.gamma_multiply(1.0 - t)), StrokeKind::Inside);
+    }
+    if t > 0.0 {
+        // The tick draws along its length, as stroke-dashoffset does on the web page.
+        let points = [pos2(3.6, 8.4), pos2(6.5, 11.3), pos2(12.4, 4.9)];
+        let at = |p: Pos2| mark.min + vec2(2.0, 2.0) + p.to_vec2();
+        let first = points[0].distance(points[1]);
+        let total = first + points[1].distance(points[2]);
+        let drawn = total * t;
+        let stroke = Stroke::new(2.2, ON_AMBER);
+        let end_first = if drawn < first { points[0].lerp(points[1], drawn / first) } else { points[1] };
+        painter.line_segment([at(points[0]), at(end_first)], stroke);
+        if drawn > first {
+            let end = points[1].lerp(points[2], ((drawn - first) / (total - first)).min(1.0));
+            painter.line_segment([at(points[1]), at(end)], stroke);
+        }
+    }
+    let x = mark.max.x + 12.0;
+    let title_height = title.size().y;
+    painter.galley(pos2(x, rect.min.y), title, TEXT);
+    painter.galley(pos2(x, rect.min.y + title_height + 2.0), detail, MUTED);
+    focus_ring(ui, &response, mark, 6);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A 2 px amber glow sweeping along `rect` while something runs. Without animations it rests as a faint line.
+pub fn scan(ui: &Ui, rect: Rect, period: f64, width: f32) {
+    let painter = ui.painter_at(rect);
+    if theme::motion(1.0) == 0.0 {
+        painter.rect_filled(rect, CornerRadius::ZERO, AMBER.gamma_multiply(0.35));
+        return;
+    }
+    let time = ui.input(|input| input.time);
+    let phase = ((time % period) / period) as f32;
+    let travel = rect.width() * (1.0 + width) + rect.width() * width;
+    let left = rect.min.x - rect.width() * width + theme::ease_out(phase) * travel;
+    let glow = Rect::from_min_size(pos2(left, rect.min.y), vec2(rect.width() * width, rect.height()));
+    gradient_h(&painter, glow, &[(0.0, Color32::TRANSPARENT), (0.5, AMBER), (1.0, Color32::TRANSPARENT)]);
+    ui.ctx().request_repaint();
+}
+
+/// Fills `rect` with a left-to-right gradient through `stops` (position 0..1, colour).
+pub fn gradient_h(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    let mut mesh = Mesh::default();
+    for (index, (at, color)) in stops.iter().enumerate() {
+        let x = rect.min.x + rect.width() * at;
+        mesh.colored_vertex(pos2(x, rect.min.y), *color);
+        mesh.colored_vertex(pos2(x, rect.max.y), *color);
+        if index > 0 {
+            let base = (index as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+    }
+    painter.add(mesh);
+}
+
+/// Fills `rect` with a top-to-bottom gradient through `stops`.
+pub fn gradient_v(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    let mut mesh = Mesh::default();
+    for (index, (at, color)) in stops.iter().enumerate() {
+        let y = rect.min.y + rect.height() * at;
+        mesh.colored_vertex(pos2(rect.min.x, y), *color);
+        mesh.colored_vertex(pos2(rect.max.x, y), *color);
+        if index > 0 {
+            let base = (index as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+    }
+    painter.add(mesh);
+}
+
+/// A dot that breathes, like the live badge. Steady without animations.
+pub fn live_dot(ui: &Ui, center: Pos2, radius: f32) {
+    let alpha = if theme::motion(1.0) == 0.0 {
+        1.0
+    } else {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        let time = ui.input(|input| input.time);
+        let phase = ((time % 1.6) / 1.6) as f32;
+        // ease-in-out between 1 and 0.35 and back.
+        let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+        1.0 - 0.65 * wave
+    };
+    ui.painter().circle_filled(center, radius, LIVE.gamma_multiply(alpha));
+}
+
+/// An amber ring 2 px outside `rect` while `response` has keyboard focus.
+/// A volume slider: a thin track, amber up to the value, and a round thumb that grows a little under the
+/// mouse. Arrow keys, Home and End move it; screen readers can set it. `value` runs from 0 to 1.
+pub fn slider(ui: &mut Ui, id: Id, rect: Rect, value: &mut f32, label: &str) -> Response {
+    let mut response = ui.interact(rect, id, Sense::click_and_drag());
+    let track = Rect::from_min_max(pos2(rect.min.x + 7.0, rect.center().y - 2.0), pos2(rect.max.x - 7.0, rect.center().y + 2.0));
+    let before = *value;
+    if response.is_pointer_button_down_on() || response.dragged() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            *value = ((pointer.x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
+        }
+    }
+    let mut steps = 0i32;
+    if response.has_focus() {
+        // The arrows move the slider rather than the focus.
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+        ui.input(|input| {
+            steps += (input.num_presses(Key::ArrowRight) + input.num_presses(Key::ArrowUp)) as i32;
+            steps -= (input.num_presses(Key::ArrowLeft) + input.num_presses(Key::ArrowDown)) as i32;
+            if input.key_pressed(Key::Home) {
+                *value = 0.0;
+            }
+            if input.key_pressed(Key::End) {
+                *value = 1.0;
+            }
+        });
+    }
+    ui.input(|input| {
+        use egui::accesskit::{Action, ActionData};
+        steps += input.num_accesskit_action_requests(id, Action::Increment) as i32;
+        steps -= input.num_accesskit_action_requests(id, Action::Decrement) as i32;
+        if let Some(set) = input
+            .accesskit_action_requests(id, Action::SetValue)
+            .filter_map(|request| match request.data {
+                Some(ActionData::NumericValue(set)) => Some(set),
+                _ => None,
+            })
+            .last()
+        {
+            *value = (set as f32 / 100.0).clamp(0.0, 1.0);
+        }
+    });
+    if steps != 0 {
+        *value = ((*value * 20.0).round() + steps as f32).clamp(0.0, 20.0) / 20.0;
+    }
+    if *value != before {
+        response.mark_changed();
+    }
+    let percent = (*value * 100.0).round() as f64;
+    response.widget_info(|| WidgetInfo::slider(true, percent, label));
+    ui.ctx().accesskit_node_builder(id, |node| {
+        use egui::accesskit::Action;
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value_step(5.0);
+        node.add_action(Action::SetValue);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+    });
+
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered() || response.dragged(), theme::motion(0.25));
+    let painter = ui.painter();
+    let split = track.min.x + track.width() * *value;
+    painter.rect_filled(track, CornerRadius::same(2), HIGH);
+    painter.rect_filled(Rect::from_min_max(track.min, pos2(split, track.max.y)), CornerRadius::same(2), AMBER);
+    let grow = if response.is_pointer_button_down_on() { 0.94 } else { 1.0 + 0.18 * hover };
+    painter.circle_filled(pos2(split, track.center().y), 7.0 * grow, TEXT);
+    if response.has_focus() {
+        painter.rect_stroke(rect.shrink2(vec2(0.0, 4.0)), CornerRadius::same(4), Stroke::new(2.0, AMBER), StrokeKind::Outside);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(radius.saturating_add(2)),
+            Stroke::new(2.0, AMBER),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// Text laid out to `width`, painted at `pos`; returns its height.
+pub fn paragraph(ui: &Ui, pos: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let galley = ui.painter().layout(text.to_string(), font, color, width);
+    let height = galley.size().y;
+    ui.painter().galley(pos, galley, color);
+    height
+}
+
+pub fn text_height(ui: &Ui, text: &str, font: FontId, width: f32) -> f32 {
+    ui.painter().layout(text.to_string(), font, TEXT, width).size().y
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()), lerp(a.a(), b.a()))
+}
+
+fn shrink(rect: Rect, scale: f32) -> Rect {
+    Rect::from_center_size(rect.center(), rect.size() * scale)
+}

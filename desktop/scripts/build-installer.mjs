@@ -6,30 +6,20 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..');
-const installer = join(desktop, 'installer');
-const android = join(desktop, '..', 'app', 'src', 'main');
-const { version } = JSON.parse(readFileSync(join(desktop, 'src-tauri', 'tauri.conf.json'), 'utf8'));
-// Both programs share one target folder, so the setup reuses the app's compiled libraries.
-const target = process.env.CARGO_TARGET_DIR || join(desktop, 'src-tauri', 'target');
+const manifest = readFileSync(join(desktop, 'app', 'Cargo.toml'), 'utf8');
+const version = manifest.match(/^version = "([^"]+)"/m)[1];
+const target = process.env.CARGO_TARGET_DIR || join(desktop, '..', 'target');
 const release = join(target, 'release');
 
-function step(command, args, options = {}) {
-  const result = spawnSync(command, args, { stdio: 'inherit', ...options });
+function step(args) {
+  const result = spawnSync('cargo', args, { cwd: desktop, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: target } });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-step(process.execPath, [join(desktop, 'node_modules', '@tauri-apps', 'cli', 'tauri.js'), 'build', '--ci'], {
-  cwd: desktop,
-  env: { ...process.env, CARGO_TARGET_DIR: target },
-});
-
-copyFileSync(join(android, 'res', 'font', 'geist.ttf'), join(installer, 'ui', 'geist.ttf'));
-copyFileSync(join(android, 'assets', 'web', 'icon.svg'), join(installer, 'ui', 'icon.svg'));
-
-step('cargo', ['build', '--release', '--manifest-path', join(installer, 'Cargo.toml')], {
-  env: { ...process.env, CARGO_TARGET_DIR: target, LUMEN_APP_EXE: join(release, 'lumen-desktop.exe') },
-});
+const locked = process.env.CI ? ['--locked'] : [];
+step(['build', '--release', ...locked, '-p', 'lumen-desktop']);
+step(['build', '--release', ...locked, '-p', 'lumen-setup']);
 
 const output = join(release, `Lumen-Setup-${version}.exe`);
 copyFileSync(join(release, 'lumen-setup.exe'), output);

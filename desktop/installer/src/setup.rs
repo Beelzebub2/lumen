@@ -8,7 +8,6 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use windows_registry::CURRENT_USER;
 
 use crate::payload;
@@ -16,9 +15,9 @@ use crate::system::{self, Folder};
 
 /// The version of the Lumen app inside this setup.
 pub const VERSION: &str = env!("LUMEN_APP_VERSION");
-const PUBLISHER: &str = env!("LUMEN_APP_PUBLISHER");
-/// The app's identifier, which names the folder WebView2 keeps its saved phones in.
-const APP_IDENTIFIER: &str = env!("LUMEN_APP_IDENTIFIER");
+const PUBLISHER: &str = "Lumen";
+/// The app's identifier, which names the folder under the local app data that keeps its saved phones.
+const APP_IDENTIFIER: &str = "dev.lumen.desktop";
 
 const APP_EXE: &str = "Lumen.exe";
 /// A copy of this setup, kept with the app so Windows can remove it later.
@@ -82,28 +81,26 @@ impl Plan {
 }
 
 /// What the setup window shows before anything is changed.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Overview {
-    mode: &'static str,
+    pub mode: Mode,
     /// The version this setup installs.
-    version: &'static str,
+    pub version: &'static str,
     /// The version already installed in `dir`: `None` if there is none, empty if it can't be told.
-    installed: Option<String>,
+    pub installed: Option<String>,
     /// Where Lumen goes, or where it is when uninstalling.
-    dir: Option<String>,
+    pub dir: Option<String>,
     /// Whether a desktop shortcut to this Lumen exists now.
-    desktop_shortcut: bool,
+    pub desktop_shortcut: bool,
     /// Whether Lumen is open, which stops it from being replaced or removed.
-    running: bool,
+    pub running: bool,
     /// Lumen started this setup to update itself.
-    update: bool,
+    pub update: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Copy)]
 pub struct Progress {
-    step: &'static str,
-    done: f32,
+    pub step: &'static str,
+    pub done: f32,
 }
 
 impl Progress {
@@ -112,11 +109,11 @@ impl Progress {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Failure {
     /// `running` when Lumen is open, `missing` when there is nothing to remove, otherwise `failed`.
-    kind: &'static str,
-    message: String,
+    pub kind: &'static str,
+    pub message: String,
 }
 
 impl Failure {
@@ -210,7 +207,7 @@ pub fn overview(plan: &Plan) -> Overview {
         _ => plan.mode == Mode::Install,
     };
     Overview {
-        mode: if plan.mode == Mode::Install { "install" } else { "uninstall" },
+        mode: plan.mode,
         version: VERSION,
         installed,
         dir: dir.map(|dir| dir.display().to_string()),

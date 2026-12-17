@@ -103,26 +103,25 @@ The APK is written to `app/build/outputs/apk/release/app-release.apk`. To sign w
 
 ### Desktop app
 
-Requirements: Rust (stable), Node.js 20 or later, and the WebView2 runtime (part of Windows 11).
+The desktop app is native Rust: its windows are drawn with Direct3D 11 through [egui](https://github.com/emilk/egui), video is decoded and encoded by Media Foundation on the graphics card, and there is no web view. Requirements: Rust (stable) and Node.js 20 or later, which runs the build script.
 
 ```powershell
 cd desktop
-npm install
-npm run installer
+node scripts/build-installer.mjs
 ```
 
-This builds the app and then Lumen Setup, a small Tauri program in `desktop/installer` that carries the app, packed with Brotli. The setup is written to `desktop/src-tauri/target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `npm run build` builds only the app (`lumen-desktop.exe`), and `npm run dev` starts it without installing it. Both builds copy the viewer page from `app/src/main/assets/web` into `desktop/ui/viewer`, so the phone and the desktop app always show the same page.
+The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `desktop/kit` is what both draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it.
 
 The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `app/build.gradle.kts`) and of the desktop app (`desktop/package.json`, `desktop/src-tauri/tauri.conf.json` and both `Cargo.toml` files), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `app/build.gradle.kts`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit` and `desktop/installer`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
 
 To cut a release:
 
 1. Raise `versionCode` and set `versionName` in `app/build.gradle.kts`.
-2. Set the same version in `desktop/package.json`, `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and `desktop/installer/Cargo.toml`, then refresh the lock files: run `npm install` in `desktop` and build the desktop app once, so both `Cargo.lock` files pick up the version.
+2. Set the same version in `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml` and `desktop/installer/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
 3. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
 4. Commit, then tag and push: `git tag v1.1.1 && git push origin main v1.1.1`.
 
@@ -137,7 +136,8 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 - [WebRTC for Android](https://github.com/webrtc-sdk/android) (`io.github.webrtc-sdk:android`): capture, encoding, transport.
 - [Ktor](https://ktor.io) (CIO engine, WebSockets): the viewer page and signaling.
 - Jetpack Compose and Material 3: the phone UI.
-- [Tauri](https://tauri.app): the desktop app.
+- [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture.
+- [str0m](https://github.com/algesten/str0m): WebRTC in the desktop app.
 - [mdns-sd](https://crates.io/crates/mdns-sd), [reqwest](https://crates.io/crates/reqwest) and [if-addrs](https://crates.io/crates/if-addrs): finding phones on the network. reqwest and [sha2](https://crates.io/crates/sha2) also fetch and check updates.
 
 ## Font
