@@ -21,8 +21,8 @@ android {
         applicationId = "dev.lumen.screencast"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 5
-        versionName = "1.2.1"
+        versionCode = 6
+        versionName = "1.3.0"
 
         ndk {
             // Phones (arm64 / armv7) plus x86_64 for the emulator.

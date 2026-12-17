@@ -4,6 +4,19 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-17
+
+This release also carries the changes listed under 1.2.1, whose release was never published.
+
+### Changed
+
+- The desktop app and Lumen Setup are now native Windows programs written in Rust, with no web view (WebView2) and no Tauri. Their windows are drawn with Direct3D 11, the phone's video is decoded on the graphics card with Media Foundation, and WebRTC runs inside the app. The app keeps the saved phones and settings of earlier versions, and 1.2 updates itself to it as usual.
+
+### Added
+
+- A Settings window in the desktop app, opened from the main window and the notification-area menu: start Lumen when you sign in, keep it running in the notification area, open saved phones when they go live, updates, saved phones, notifications, clipboard, screen and sound, and a button that forgets every phone and setting.
+- The PC side of Lumen Link, which keeps a saved phone in touch with the PC without sharing the screen: the phone's notifications as Windows notifications, with their buttons and a reply box, dismissed on both sides together; one clipboard for both; the phone's battery and Do Not Disturb; and ringing the phone to find it. Each feature has its own switch, and the link is encrypted with the key the phone gave the PC when it was saved. The phone app in this release does not link yet; its side comes with the next phone app.
+
 ## [1.2.1] - 2026-12-15
 
 ### Changed
@@ -50,7 +63,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Beelzebub2/lumen/compare/v1.0.0...v1.1.0
