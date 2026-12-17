@@ -58,12 +58,11 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Test
-        run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Test the app
+        run: cargo test --locked -p lumen-kit -p lumen-desktop
 
-      # Builds the app and Lumen Setup the way a release does.
+      # Builds the app and Lumen Setup the way a release does, then tests the setup, which carries the app.
       - name: Build Lumen Setup
         run: |
-          npm ci
-          npm run installer
+          node scripts/build-installer.mjs
+          cargo test --locked --release -p lumen-setup

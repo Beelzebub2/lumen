@@ -2,81 +2,129 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod payload;
+mod screen;
 mod setup;
 mod system;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
-use tauri::ipc::Channel;
-use tauri::window::Color;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use egui_winit::accesskit_winit;
+use lumen_kit::gfx::Gpu;
+use lumen_kit::ui::shell::Shell;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
 
-use setup::{Failure, Mode, Plan, Progress};
+use screen::Screen;
+use setup::Plan;
 
-struct Session {
-    plan: Plan,
-    /// Set while files are being changed, so the window can't be closed halfway.
-    working: AtomicBool,
+enum UserEvent {
+    Access(accesskit_winit::Event),
+    /// The work moved on; draw again.
+    Wake,
 }
 
-#[tauri::command]
-fn overview(session: State<'_, Arc<Session>>) -> setup::Overview {
-    setup::overview(&session.plan)
-}
-
-#[tauri::command]
-async fn install(
-    session: State<'_, Arc<Session>>,
-    desktop_shortcut: bool,
-    on_progress: Channel<Progress>,
-) -> Result<(), Failure> {
-    let session = Arc::clone(&session);
-    work(session, move |plan| {
-        setup::install(plan, desktop_shortcut, |progress| {
-            let _ = on_progress.send(progress);
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-async fn uninstall(
-    session: State<'_, Arc<Session>>,
-    remove_data: bool,
-    on_progress: Channel<Progress>,
-) -> Result<(), Failure> {
-    let session = Arc::clone(&session);
-    work(session, move |plan| {
-        setup::uninstall(plan, remove_data, |progress| {
-            let _ = on_progress.send(progress);
-        })
-    })
-    .await
-}
-
-/// Starts the installed Lumen and closes the setup.
-#[tauri::command]
-fn open_lumen(app: AppHandle, session: State<'_, Arc<Session>>) -> Result<(), Failure> {
-    setup::launch(&session.plan)?;
-    app.exit(0);
-    Ok(())
-}
-
-/// Runs a change off the window's thread, one at a time.
-async fn work(
-    session: Arc<Session>,
-    job: impl FnOnce(&Plan) -> Result<(), Failure> + Send + 'static,
-) -> Result<(), Failure> {
-    if session.working.swap(true, Ordering::SeqCst) {
-        return Err(Failure::failed("Setup is already working."));
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(event: accesskit_winit::Event) -> UserEvent {
+        UserEvent::Access(event)
     }
-    let worker = Arc::clone(&session);
-    let result = tauri::async_runtime::spawn_blocking(move || job(&worker.plan))
-        .await
-        .unwrap_or_else(|error| Err(Failure::failed(error.to_string())));
-    session.working.store(false, Ordering::SeqCst);
-    result
+}
+
+struct App {
+    gpu: Arc<Gpu>,
+    proxy: EventLoopProxy<UserEvent>,
+    screen: Screen,
+    shell: Option<Shell>,
+}
+
+impl App {
+    fn draw(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(shell) = self.shell.as_mut() else { return };
+        let screen = &mut self.screen;
+        let window = Arc::clone(&shell.window);
+        shell.draw(None, |ui| screen.ui(ui, &window));
+        if screen.close {
+            event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.shell.is_some() {
+            return;
+        }
+        let size = LogicalSize::new(540.0, 380.0);
+        let mut attributes = Window::default_attributes()
+            .with_title(self.screen.title())
+            .with_inner_size(size)
+            .with_resizable(false)
+            .with_enabled_buttons(winit::window::WindowButtons::MINIMIZE | winit::window::WindowButtons::CLOSE);
+        if let Some(monitor) = event_loop.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let (width, height) = (size.width * scale, size.height * scale);
+            let area = monitor.size();
+            let origin = monitor.position();
+            attributes = attributes.with_position(PhysicalPosition::new(
+                origin.x + ((area.width as f64 - width) / 2.0).max(0.0) as i32,
+                origin.y + ((area.height as f64 - height) / 2.0).max(0.0) as i32,
+            ));
+        }
+        match Shell::new(event_loop, &self.gpu, attributes, self.proxy.clone()) {
+            Ok(shell) => {
+                self.shell = Some(shell);
+                // A hidden window gets no paint messages: the first frame is drawn now, and shows it.
+                self.draw(event_loop);
+            }
+            Err(error) => {
+                system::show_error(&format!("Lumen Setup couldn't open its window.\n\n{error}"));
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let Some(shell) = self.shell.as_mut() else { return };
+        match event {
+            UserEvent::Access(event) => {
+                if shell.on_access(event.window_event) {
+                    shell.window.request_redraw();
+                }
+            }
+            UserEvent::Wake => shell.window.request_redraw(),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            // Files are being changed: the window stays until they are done.
+            WindowEvent::CloseRequested if !self.screen.busy() => event_loop.exit(),
+            WindowEvent::CloseRequested => {}
+            WindowEvent::RedrawRequested => self.draw(event_loop),
+            event => {
+                if let Some(shell) = self.shell.as_mut() {
+                    if shell.on_event(&event) {
+                        shell.window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(shell) = self.shell.as_ref() else { return };
+        event_loop.set_control_flow(match shell.repaint_at {
+            Some(at) if at <= Instant::now() => {
+                shell.window.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
 }
 
 fn main() {
@@ -86,48 +134,33 @@ fn main() {
         }
         return;
     }
-    if !system::webview2_installed() {
-        system::offer_webview2();
-        return;
-    }
-    // Work from the temp folder, so neither this process nor its WebView2 helpers hold the install folder open.
+    // Work from the temp folder, so this process does not hold the install folder open.
     let _ = std::env::set_current_dir(std::env::temp_dir());
-
-    let plan = Plan::from_args();
-    let title = if plan.mode == Mode::Install { "Lumen Setup" } else { "Uninstall Lumen" };
-    let session = Arc::new(Session { plan, working: AtomicBool::new(false) });
-
-    let result = tauri::Builder::default()
-        .manage(session)
-        .invoke_handler(tauri::generate_handler![overview, install, uninstall, open_lumen])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Arc<Session>>().working.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                }
-            }
-        })
-        .setup(move |app| {
-            let window = WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into()))
-                .title(title)
-                .inner_size(540.0, 380.0)
-                .resizable(false)
-                .maximizable(false)
-                .decorations(false)
-                .shadow(true)
-                .center()
-                .background_color(Color(14, 13, 11, 255))
-                // Its browser data is throwaway, so it goes to the temp folder instead of a folder of its own.
-                .data_directory(std::env::temp_dir().join("Lumen Setup"))
-                .build();
-            if let Err(error) = window {
-                system::show_error(&format!("Lumen Setup couldn't open its window.\n\n{error}"));
-                app.handle().exit(1);
-            }
-            Ok(())
-        })
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        system::show_error(&format!("Lumen Setup couldn't start.\n\n{error}"));
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let gpu = match Gpu::new() {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            system::show_error(&format!("Lumen Setup couldn't start its window.\n\n{error}"));
+            return;
+        }
+    };
+    let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            system::show_error(&format!("Lumen Setup couldn't start.\n\n{error}"));
+            return;
+        }
+    };
+    let proxy = event_loop.create_proxy();
+    let wake_proxy = proxy.clone();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = wake_proxy.send_event(UserEvent::Wake);
+    });
+    let screen = Screen::new(Arc::new(Plan::from_args()), wake);
+    let mut app = App { gpu, proxy, screen, shell: None };
+    if let Err(error) = event_loop.run_app(&mut app) {
+        system::show_error(&format!("Lumen Setup stopped.\n\n{error}"));
     }
 }

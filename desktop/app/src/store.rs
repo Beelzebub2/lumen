@@ -1,0 +1,275 @@
+//! What Lumen keeps between runs: this PC's id, the phones that saved it, typed addresses and a few choices.
+//! One JSON file under %LOCALAPPDATA%\dev.lumen.desktop, written whole to a temporary file and moved into place,
+//! so a crash never leaves half a file.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+/// How many typed addresses are kept and looked for again.
+const MAX_ADDRESSES: usize = 8;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedPhone {
+    /// The key the phone gave this PC (64 hex digits); it connects without a PIN.
+    pub key: String,
+    /// The phone's name when last seen.
+    pub name: String,
+    /// Keep in touch with this phone while it is reachable: notifications, clipboard and battery.
+    pub link: bool,
+}
+
+impl Default for SavedPhone {
+    fn default() -> Self {
+        SavedPhone { key: String::new(), name: String::new(), link: true }
+    }
+}
+
+impl SavedPhone {
+    fn new(key: &str, name: &str) -> SavedPhone {
+        SavedPhone { key: key.to_string(), name: clip(name, 60), link: true }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// Random, made once: how phones tell this PC apart from others with the same name.
+    pub pc_id: String,
+    /// Open saved phones by themselves when they go live.
+    pub open_saved: bool,
+    /// Whether "Remember this PC" starts ticked on the PIN card.
+    pub remember: bool,
+    pub addresses: Vec<String>,
+    pub phones: BTreeMap<String, SavedPhone>,
+    /// Phones saved by the earlier Lumen (WebView2 storage) were copied over.
+    pub imported: bool,
+    /// The phone sound's volume, 0 to 100.
+    pub volume: u8,
+    pub muted: bool,
+    /// Clicks, scrolling and keys go to phones that allow it.
+    pub control: bool,
+    /// The "Clicks, scrolling and keys now go to the phone" hint was shown once.
+    pub control_hint: bool,
+    /// The statistics panel opens with each phone.
+    pub stats: bool,
+
+    /// Lumen starts, out of sight, when the person signs in to Windows.
+    pub start_at_sign_in: bool,
+    /// Closing the main window keeps Lumen running in the notification area, so phones stay linked.
+    pub background: bool,
+
+    /// Keep in touch with saved phones at all; each saved phone can also be left out.
+    pub link: bool,
+
+    /// Show phone notifications on this PC.
+    pub notifications: bool,
+    /// Show what notifications say; off shows only which app it is from.
+    pub notification_text: bool,
+    /// Show what sensitive notifications say, when the phone sends it.
+    pub notification_sensitive: bool,
+    /// Show nothing while Windows is presenting, in full screen or in focus mode.
+    pub quiet_when_busy: bool,
+    /// Show nothing while this PC is shown on a phone.
+    pub quiet_when_presenting: bool,
+    /// Leave out what notifications say while this PC is locked.
+    pub hide_when_locked: bool,
+    pub notification_sound: bool,
+    /// Dismissing a notification on this PC dismisses it on the phone too.
+    pub mirror_dismissals: bool,
+    /// Apps (package names) whose notifications this PC does not show.
+    pub muted_apps: BTreeMap<String, String>,
+
+    /// Share copied text between this PC and linked phones.
+    pub clipboard: bool,
+    /// Send what is copied on this PC.
+    pub clipboard_send: bool,
+    /// Put what is copied on a phone on this PC's clipboard.
+    pub clipboard_receive: bool,
+    /// Never send text a password manager copied.
+    pub clipboard_skip_secret: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            pc_id: String::new(),
+            open_saved: true,
+            remember: true,
+            addresses: Vec::new(),
+            phones: BTreeMap::new(),
+            imported: false,
+            volume: 100,
+            muted: false,
+            control: true,
+            control_hint: false,
+            stats: false,
+            start_at_sign_in: false,
+            background: true,
+            link: true,
+            notifications: true,
+            notification_text: true,
+            notification_sensitive: false,
+            quiet_when_busy: true,
+            quiet_when_presenting: true,
+            hide_when_locked: true,
+            notification_sound: true,
+            mirror_dismissals: true,
+            muted_apps: BTreeMap::new(),
+            clipboard: true,
+            clipboard_send: true,
+            clipboard_receive: true,
+            clipboard_skip_secret: true,
+        }
+    }
+}
+
+pub struct Store {
+    path: Option<PathBuf>,
+    settings: Mutex<Settings>,
+}
+
+impl Store {
+    pub fn open() -> Store {
+        let path = data_dir().map(|dir| dir.join("settings.json"));
+        let mut settings: Settings = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut changed = false;
+        if !is_pc_id(&settings.pc_id) {
+            settings.pc_id = random_hex(16);
+            changed = true;
+        }
+        let before = settings.phones.len();
+        settings.phones.retain(|id, phone| !id.is_empty() && id.len() <= 64 && is_hex(&phone.key, 64));
+        changed |= settings.phones.len() != before;
+        let store = Store { path, settings: Mutex::new(settings) };
+        if changed {
+            store.save();
+        }
+        store
+    }
+
+    pub fn get(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings.lock().unwrap());
+        self.save();
+    }
+
+    pub fn saved_key(&self, phone: &str) -> Option<String> {
+        self.settings.lock().unwrap().phones.get(phone).map(|saved| saved.key.clone())
+    }
+
+    pub fn save_phone(&self, phone: &str, key: Option<&str>, name: &str) {
+        self.update(|settings| match (settings.phones.get_mut(phone), key) {
+            (Some(saved), key) => {
+                if let Some(key) = key.filter(|key| is_hex(key, 64)) {
+                    saved.key = key.to_string();
+                }
+                saved.name = clip(name, 60);
+            }
+            (None, Some(key)) if is_hex(key, 64) => {
+                settings.phones.insert(phone.to_string(), SavedPhone::new(key, name));
+            }
+            _ => {}
+        });
+    }
+
+    pub fn forget_phone(&self, phone: &str) {
+        self.update(|settings| {
+            settings.phones.remove(phone);
+        });
+    }
+
+    /// Forgets every phone, address and choice, and gives this PC a new id, so no phone recognises it.
+    pub fn forget_everything(&self) {
+        self.update(|settings| {
+            *settings = Settings { pc_id: random_hex(16), imported: true, ..Settings::default() };
+        });
+    }
+
+    pub fn add_address(&self, address: &str) {
+        self.update(|settings| {
+            settings.addresses.retain(|item| item != address);
+            settings.addresses.insert(0, address.to_string());
+            settings.addresses.truncate(MAX_ADDRESSES);
+        });
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        let json = match serde_json::to_vec_pretty(&*self.settings.lock().unwrap()) {
+            Ok(json) => json,
+            Err(_) => return,
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let temporary = path.with_extension("json.tmp");
+        if std::fs::write(&temporary, json).is_ok() && std::fs::rename(&temporary, path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    }
+}
+
+/// Lumen's folder in the user's local application data; the same one the Tauri builds used. LUMEN_DATA_DIR
+/// points a test copy somewhere else.
+pub fn data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LUMEN_DATA_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("dev.lumen.desktop"))
+}
+
+/// The shape of a PC id, as the viewer page has always made and checked them.
+pub fn is_pc_id(text: &str) -> bool {
+    (16..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+pub fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    if getrandom::fill(&mut buffer).is_err() {
+        // No system randomness: fall back to the clock, which is still unique enough for an id.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        for (index, byte) in buffer.iter_mut().enumerate() {
+            *byte = (now.as_nanos() >> ((index % 16) * 8)) as u8 ^ index as u8;
+        }
+    }
+    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn clip(text: &str, chars: usize) -> String {
+    text.trim().chars().take(chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_hex() {
+        let id = random_hex(16);
+        assert!(is_hex(&id, 32));
+        assert!(!is_hex("ABCDEF", 6));
+        assert!(!is_hex("abc", 4));
+    }
+
+    #[test]
+    fn old_files_fill_in_defaults() {
+        let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
+        assert!(settings.open_saved && settings.remember);
+        assert_eq!(settings.addresses.len(), 1);
+    }
+}

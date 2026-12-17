@@ -1,0 +1,24 @@
+//! What every window of the app shares.
+
+use std::sync::Arc;
+
+use winit::event_loop::EventLoopProxy;
+
+use crate::discovery::Discovery;
+use crate::gfx::Gpu;
+use crate::store::Store;
+use crate::sync::link::Links;
+use crate::update::Updater;
+use crate::UserEvent;
+
+pub struct Shared {
+    pub gpu: Arc<Gpu>,
+    pub store: Arc<Store>,
+    pub discovery: Arc<Discovery>,
+    pub updater: Arc<Updater>,
+    pub links: Arc<Links>,
+    pub runtime: tokio::runtime::Handle,
+    pub proxy: EventLoopProxy<UserEvent>,
+    /// How phones list this PC once it is saved there.
+    pub pc_name: String,
+}

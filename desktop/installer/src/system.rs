@@ -1,22 +1,21 @@
-//! The Windows calls the setup needs: known folders, shortcuts, the WebView2 check, one setup at a time, and message boxes.
+//! The Windows calls the setup needs: known folders, shortcuts, one setup at a time, and message boxes.
 use std::io;
 use std::path::{Path, PathBuf};
 
-use webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
-use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, HSTRING};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, STGM_READ,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellExecuteW,
-    ShellLink, KF_FLAG_DEFAULT,
+    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellLink,
+    KF_FLAG_DEFAULT,
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, MessageBoxW, SetForegroundWindow, ShowWindow, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
-    MB_OK, MB_YESNO, SW_RESTORE, SW_SHOWNORMAL,
+    FindWindowW, IsIconic, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    SW_RESTORE,
 };
 
 pub enum Folder {
@@ -88,19 +87,6 @@ pub fn shortcut_target(at: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Whether the Microsoft Edge WebView2 Runtime, which Lumen and this setup draw their windows with, is installed.
-pub fn webview2_installed() -> bool {
-    unsafe {
-        let mut version = PWSTR::null();
-        let found = GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version).is_ok();
-        let named = !version.is_null();
-        if named {
-            CoTaskMemFree(Some(version.0 as *const _));
-        }
-        found && named
-    }
-}
-
 /// Whether another Lumen Setup or uninstaller is open. The first one to ask holds the name until it exits.
 pub fn another_setup_is_open() -> bool {
     unsafe {
@@ -126,28 +112,6 @@ pub fn show_other_setup() -> bool {
         }
     }
     false
-}
-
-/// Explains that WebView2 is missing and offers Microsoft's download page.
-pub fn offer_webview2() {
-    unsafe {
-        let answer = MessageBoxW(
-            None,
-            w!("Lumen needs the Microsoft Edge WebView2 Runtime, and this PC doesn't have it yet.\n\nOpen Microsoft's download page now? Run this setup again once it's installed."),
-            w!("Lumen Setup"),
-            MB_YESNO | MB_ICONINFORMATION,
-        );
-        if answer == IDYES {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                w!("https://developer.microsoft.com/microsoft-edge/webview2/"),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            );
-        }
-    }
 }
 
 pub fn show_note(text: &str) {

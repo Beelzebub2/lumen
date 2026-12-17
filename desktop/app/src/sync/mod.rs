@@ -1,0 +1,355 @@
+//! What Lumen does with linked phones, on the window thread: their notifications become Windows notifications,
+//! copied text goes both ways, and what the person does on this PC goes back to the phone. Every privacy setting
+//! is applied here, at the last moment, so changing one takes effect at once.
+
+pub mod clipboard;
+pub mod link;
+pub mod toast;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lumen_link::message::base64;
+use lumen_link::{Message, Notification};
+use windows::Win32::Foundation::HWND;
+
+use crate::shared::Shared;
+use crate::store::{self, Settings};
+use link::{LinkEvent, Links, Wants};
+use toast::{Shown, ToastEvent, Toaster};
+
+/// How many notifications the list keeps, newest first. In memory only.
+const HISTORY: usize = 100;
+
+/// A notification as it arrived, for the list in Settings.
+#[derive(Clone)]
+pub struct Entry {
+    pub phone: String,
+    pub notification: Notification,
+}
+
+/// What a notification shows on this PC, after the privacy settings.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Showing {
+    /// Not shown now; it is still listed.
+    Nothing,
+    /// The app's name, and "New notification".
+    Hidden,
+    Full,
+}
+
+/// Decides what a notification shows, from the settings and the PC's state at that moment.
+pub fn showing(settings: &Settings, notification: &Notification, locked: bool, busy: bool, presenting: bool) -> Showing {
+    if !settings.notifications || settings.muted_apps.contains_key(&notification.app) {
+        return Showing::Nothing;
+    }
+    if (busy && settings.quiet_when_busy) || (presenting && settings.quiet_when_presenting) {
+        return Showing::Nothing;
+    }
+    let hide = !settings.notification_text
+        || (locked && settings.hide_when_locked)
+        || (notification.sensitive && !settings.notification_sensitive)
+        || (notification.title.is_empty() && notification.text.is_empty());
+    if hide {
+        Showing::Hidden
+    } else {
+        Showing::Full
+    }
+}
+
+/// What this PC wants phones to send, from the settings.
+pub fn wants(settings: &Settings) -> Wants {
+    Wants {
+        notifications: settings.link && settings.notifications,
+        clipboard: settings.link && settings.clipboard && settings.clipboard_receive,
+        status: settings.link,
+    }
+}
+
+pub struct Hub {
+    shared: Arc<Shared>,
+    pub links: Arc<Links>,
+    toaster: Option<Toaster>,
+    /// The hidden window that owns what Lumen puts on the clipboard.
+    window: HWND,
+    pub history: VecDeque<Entry>,
+    locked: bool,
+    /// This PC is shown on a phone now.
+    pub presenting: bool,
+    /// The text last sent from this PC's clipboard, so the same copy is not sent twice.
+    last_sent: Option<String>,
+    icons: Option<PathBuf>,
+}
+
+impl Hub {
+    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: HWND, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
+        let toaster = match Toaster::new(toast_events) {
+            Ok(toaster) => Some(toaster),
+            Err(error) => {
+                log::warn!("Phone notifications will not show: {error}");
+                None
+            }
+        };
+        let icons = store::data_dir().map(|dir| dir.join("icons"));
+        let hub = Hub { shared, links, toaster, window, history: VecDeque::new(), locked: false, presenting: false, last_sent: None, icons };
+        hub.apply_settings();
+        hub
+    }
+
+    /// Takes in changed settings.
+    pub fn apply_settings(&self) {
+        let settings = self.shared.store.get();
+        self.links.set_wants(wants(&settings));
+        if !settings.notifications || !settings.link {
+            if let Some(toaster) = &self.toaster {
+                toaster.clear();
+            }
+        }
+    }
+
+    /// Handles what a link reported. Returns true when the windows should draw again.
+    pub fn on_link(&mut self, event: LinkEvent) -> bool {
+        let LinkEvent::Message { phone, message } = event else {
+            self.prune();
+            return true;
+        };
+        let settings = self.shared.store.get();
+        match message {
+            Message::Clip(clip) => {
+                let wanted = settings.clipboard && settings.clipboard_receive && clip.text.len() <= clipboard::MAX_TEXT;
+                if wanted && clipboard::write_text(self.window, &clip.text, clip.sensitive) {
+                    // Copying it back to the phone would only echo it.
+                    self.last_sent = Some(clip.text);
+                }
+                false
+            }
+            Message::Notification(mut notification) => {
+                if let Some(icon) = notification.icon.take() {
+                    self.save_icon(&notification.app, &icon);
+                }
+                self.history.retain(|entry| !(entry.phone == phone && entry.notification.key == notification.key));
+                self.history.push_front(Entry { phone: phone.clone(), notification: notification.clone() });
+                self.history.truncate(HISTORY);
+                self.show(&settings, &phone, &notification);
+                true
+            }
+            Message::NotificationRemoved { key } => {
+                self.history.retain(|entry| !(entry.phone == phone && entry.notification.key == key));
+                if let Some(toaster) = &self.toaster {
+                    toaster.remove(&phone, &key);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn show(&self, settings: &Settings, phone: &str, notification: &Notification) {
+        let Some(toaster) = &self.toaster else { return };
+        let showing = showing(settings, notification, self.locked, crate::system::busy(), self.presenting);
+        if showing == Showing::Nothing {
+            return;
+        }
+        let phone_name = self.phone_name(settings, phone);
+        let app_name = if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() };
+        let (title, body) = match showing {
+            Showing::Full => (notification.title.as_str(), notification.text.as_str()),
+            _ => (app_name, "New notification"),
+        };
+        let icon = self.icon_path(&notification.app);
+        let actions = match showing {
+            // A hidden notification shows no buttons: a reply box would invite answering unseen text.
+            Showing::Full => notification.actions.iter().map(|action| (action.title.as_str(), action.reply)).collect(),
+            _ => Vec::new(),
+        };
+        let shown = Shown {
+            phone,
+            phone_name: &phone_name,
+            key: &notification.key,
+            app_name,
+            title,
+            body,
+            icon: icon.as_deref(),
+            actions,
+            sound: settings.notification_sound && !notification.silent,
+        };
+        if let Err(error) = toaster.show(&shown) {
+            log::warn!("Could not show a phone notification: {error}");
+        }
+    }
+
+    fn phone_name(&self, settings: &Settings, phone: &str) -> String {
+        self.links
+            .get(phone)
+            .and_then(|link| link.hello.map(|hello| hello.name))
+            .filter(|name| !name.is_empty())
+            .or_else(|| settings.phones.get(phone).map(|saved| saved.name.clone()).filter(|name| !name.is_empty()))
+            .unwrap_or_else(|| "Phone".into())
+    }
+
+    /// The file name an app's icon is kept under: its package name, which is letters, digits, dots and
+    /// underscores, so nothing else gets near the file system.
+    fn icon_path(&self, app: &str) -> Option<PathBuf> {
+        let safe = !app.is_empty() && app.len() <= 128 && app.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_');
+        let path = self.icons.as_ref()?.join(format!("{app}.png"));
+        (safe && path.is_file()).then_some(path)
+    }
+
+    fn save_icon(&self, app: &str, icon: &str) {
+        let safe = !app.is_empty() && app.len() <= 128 && app.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_');
+        let (Some(dir), true) = (&self.icons, safe) else { return };
+        let Some(png) = base64::decode(icon).filter(|png| png.starts_with(b"\x89PNG") && png.len() <= 256 * 1024) else { return };
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join(format!("{app}.png")), png);
+    }
+
+    /// The clipboard changed on this PC.
+    pub fn on_clipboard(&mut self) {
+        let settings = self.shared.store.get();
+        if !(settings.link && settings.clipboard && settings.clipboard_send) || clipboard::owned_by(self.window) {
+            return;
+        }
+        if self.links.linked().is_empty() {
+            return;
+        }
+        let Some(text) = clipboard::read_text(settings.clipboard_skip_secret) else { return };
+        if self.last_sent.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        let sent = self.links.broadcast(&Message::Clip(lumen_link::message::Clip { text: text.clone(), sensitive: false }));
+        if sent > 0 {
+            self.last_sent = Some(text);
+        }
+    }
+
+    pub fn on_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
+    /// The person acted on one of Lumen's notifications. Returns the phone to show, when they clicked one.
+    pub fn on_toast(&mut self, event: ToastEvent) -> Option<String> {
+        match event {
+            ToastEvent::Open { phone, key } => {
+                self.links.send(&phone, Message::Open { key });
+                Some(phone)
+            }
+            ToastEvent::Act { phone, key, index, reply } => {
+                let action = self
+                    .history
+                    .iter()
+                    .find(|entry| entry.phone == phone && entry.notification.key == key)
+                    .and_then(|entry| entry.notification.actions.get(index))
+                    .map(|action| action.id.clone());
+                if let Some(action) = action {
+                    self.links.send(&phone, Message::Act { key, action, reply });
+                }
+                None
+            }
+            ToastEvent::Dismissed { phone, key } => {
+                if self.shared.store.get().mirror_dismissals {
+                    self.links.send(&phone, Message::Dismiss { key: key.clone() });
+                }
+                self.history.retain(|entry| !(entry.phone == phone && entry.notification.key == key));
+                None
+            }
+        }
+    }
+
+    pub fn ring(&self, phone: &str) -> bool {
+        self.links.send(phone, Message::Ring { on: true })
+    }
+
+    /// Forgets the list, and takes Lumen's notifications off the screen.
+    /// Takes away what came from phones that are no longer saved, or no longer linked.
+    fn prune(&mut self) {
+        let settings = self.shared.store.get();
+        let keep = |phone: &str| settings.link && settings.phones.get(phone).is_some_and(|saved| saved.link);
+        let gone: BTreeSet<String> = self.history.iter().map(|entry| entry.phone.clone()).filter(|phone| !keep(phone)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        self.history.retain(|entry| keep(&entry.phone));
+        if let Some(toaster) = &self.toaster {
+            for phone in &gone {
+                toaster.remove_phone(phone);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.history.clear();
+        if let Some(toaster) = &self.toaster {
+            toaster.clear();
+        }
+    }
+
+    /// Apps that posted, newest first, for muting: package name and name.
+    pub fn apps(&self) -> BTreeMap<String, String> {
+        self.history.iter().map(|entry| (entry.notification.app.clone(), entry.notification.app_name.clone())).collect()
+    }
+}
+
+impl Drop for Hub {
+    /// A phone notification left on screen after Lumen quits could not be answered: take them all away.
+    fn drop(&mut self) {
+        if let Some(toaster) = &self.toaster {
+            toaster.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notification() -> Notification {
+        Notification { key: "k".into(), app: "com.chat".into(), app_name: "Chat".into(), title: "Ana".into(), text: "Lunch?".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn shows_everything_by_default() {
+        assert_eq!(showing(&Settings::default(), &notification(), false, false, false), Showing::Full);
+    }
+
+    #[test]
+    fn privacy_settings_hide_or_hold_back() {
+        let settings = Settings::default();
+        assert_eq!(showing(&settings, &notification(), true, false, false), Showing::Hidden, "locked");
+        assert_eq!(showing(&settings, &notification(), false, true, false), Showing::Nothing, "busy");
+        assert_eq!(showing(&settings, &notification(), false, false, true), Showing::Nothing, "presenting");
+        let sensitive = Notification { sensitive: true, ..notification() };
+        assert_eq!(showing(&settings, &sensitive, false, false, false), Showing::Hidden, "sensitive");
+
+        let mut settings = Settings::default();
+        settings.notification_text = false;
+        assert_eq!(showing(&settings, &notification(), false, false, false), Showing::Hidden, "text off");
+        settings.muted_apps.insert("com.chat".into(), "Chat".into());
+        assert_eq!(showing(&settings, &notification(), false, false, false), Showing::Nothing, "muted");
+        let mut settings = Settings::default();
+        settings.notifications = false;
+        assert_eq!(showing(&settings, &notification(), false, false, false), Showing::Nothing, "off");
+    }
+
+    #[test]
+    fn the_person_can_choose_to_see_more() {
+        let mut settings = Settings::default();
+        settings.quiet_when_busy = false;
+        settings.quiet_when_presenting = false;
+        settings.hide_when_locked = false;
+        settings.notification_sensitive = true;
+        let sensitive = Notification { sensitive: true, ..notification() };
+        assert_eq!(showing(&settings, &sensitive, true, true, true), Showing::Full);
+    }
+
+    #[test]
+    fn wants_follow_the_settings() {
+        let mut settings = Settings::default();
+        assert_eq!(wants(&settings), Wants { notifications: true, clipboard: true, status: true });
+        settings.clipboard_receive = false;
+        settings.notifications = false;
+        assert_eq!(wants(&settings), Wants { notifications: false, clipboard: false, status: true });
+        settings.link = false;
+        assert_eq!(wants(&settings), Wants::default());
+    }
+}

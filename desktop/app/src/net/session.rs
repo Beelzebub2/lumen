@@ -1,0 +1,648 @@
+//! One connection to a phone: the signaling WebSocket and the WebRTC session behind it, driven by str0m.
+//!
+//! Signaling (JSON text frames, see ViewerHub.kt on the phone):
+//! PC -> phone: `hello {pin, remember?, name?, pc?}` or `hello {key}`, `answer {sdp}`, `ice {candidate, sdpMid,
+//! sdpMLineIndex}`, `present {on, source?}`, `bye`.
+//! phone -> PC: `welcome {device, id, codec, sound, saved, key?}`, `offer {sdp, presentMid?}`, `ice {...}`,
+//! `present {on: false}`, `error {code, retryAfter?}`, `bye {reason}`.
+//!
+//! The phone makes the offer: video and sound it sends, a video slot it receives this PC's screen on, and the
+//! "control" data channel.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use str0m::change::SdpOffer;
+use str0m::channel::ChannelId;
+use str0m::format::Codec;
+use str0m::media::{Direction, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+/// How long a phone that is off the network may take to answer before we give up and try again.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Larger control messages are never needed; anything bigger is not from Lumen.
+const MAX_CONTROL_BYTES: usize = 16 * 1024;
+/// A path that stops answering for this long is given up and the connection starts over.
+const DISCONNECT_GRACE: Duration = Duration::from_secs(4);
+
+pub enum Credential {
+    Key(String),
+    Pin { pin: String, remember: bool, name: String, pc: String },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Welcome {
+    pub device: String,
+    pub id: String,
+    pub codec: String,
+    pub sound: bool,
+    /// Whether the phone already knows this PC; `None` from phones too old to save PCs.
+    pub saved: Option<bool>,
+    /// A new key from the phone, sent once the PIN was right with Remember on.
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub bytes: u64,
+    pub packets: u64,
+    pub loss: Option<f32>,
+    pub rtt: Option<Duration>,
+    pub nacks: u64,
+    pub plis: u64,
+}
+
+pub enum Event {
+    Welcome(Welcome),
+    /// The phone turned the PC away: `bad_pin`, `locked`, `unknown_key`, `busy`, `unavailable`, `protocol`.
+    Refused { code: String, retry_after: Option<u64> },
+    /// The picture and sound path is up.
+    Connected,
+    /// The path stopped answering; it may come back by itself.
+    Disconnected,
+    /// The phone sends sound.
+    Sound,
+    /// Whether the phone may be controlled: `on`, `off` or `setup`; `None` once the channel closes.
+    Control(Option<String>),
+    /// The phone could not use typed text: `no_field` or `password`.
+    Notice(String),
+    /// The phone stopped showing this PC's screen.
+    PresentStopped,
+    /// This PC's screen can be sent to the phone.
+    PresentReady,
+    /// The phone lost part of this PC's picture and needs a key frame.
+    PresentKeyframe,
+    Stats(Stats),
+}
+
+/// Why a session ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Closed by us.
+    Closed,
+    /// The phone stopped sharing.
+    Stopped,
+    /// The phone refused the PC (see [`Event::Refused`]).
+    Refused,
+    /// The connection could not be made, or broke.
+    Lost { welcomed: bool },
+}
+
+pub enum Command {
+    Keyframe,
+    /// A JSON message for the phone's control channel. `droppable` messages may be skipped when the link is slow.
+    Control { text: String, droppable: bool },
+    Present { on: bool, source: Option<String> },
+    /// One encoded picture of this PC (H.264, Annex B) and its time on a 90 kHz clock.
+    PresentFrame { data: Arc<[u8]>, rtp_time: u64 },
+    Close,
+}
+
+pub struct VideoFrame {
+    pub data: Arc<[u8]>,
+    pub time_100ns: i64,
+    pub keyframe: bool,
+    pub contiguous: bool,
+    pub arrived: Instant,
+}
+
+pub struct AudioPacket {
+    pub data: Arc<[u8]>,
+    pub time_100ns: i64,
+}
+
+pub trait Media: Send + Sync {
+    fn video(&self, frame: VideoFrame);
+    fn audio(&self, packet: AudioPacket);
+}
+
+pub async fn run(
+    address: String,
+    credential: Credential,
+    media: Arc<dyn Media>,
+    events: impl Fn(Event) + Send + 'static,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+) -> End {
+    let mut welcomed = false;
+    match session(&address, credential, media, &events, &mut commands, &mut welcomed).await {
+        Ok(end) => end,
+        Err(error) => {
+            log::info!("Connection to {address} ended: {error}");
+            End::Lost { welcomed }
+        }
+    }
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn session(
+    address: &str,
+    credential: Credential,
+    media: Arc<dyn Media>,
+    events: &(impl Fn(Event) + Send),
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    welcomed: &mut bool,
+) -> Result<End, String> {
+    let url = format!("ws://{address}/signal");
+    let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
+        .await
+        .map_err(|_| "the phone did not answer".to_string())?
+        .map_err(|error| error.to_string())?;
+    let phone_ip = ws_peer_ip(&ws);
+
+    let hello = match credential {
+        Credential::Key(key) => json!({ "type": "hello", "key": key }),
+        Credential::Pin { pin, remember: true, name, pc } => {
+            json!({ "type": "hello", "pin": pin, "remember": true, "name": name, "pc": pc })
+        }
+        Credential::Pin { pin, .. } => json!({ "type": "hello", "pin": pin }),
+    };
+    send(&mut ws, hello).await?;
+
+    // Only the welcome or an error comes first.
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        let message = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .map_err(|_| "no welcome from the phone".to_string())?;
+        let Some(message) = read(message)? else { continue };
+        match message["type"].as_str() {
+            Some("welcome") => {
+                *welcomed = true;
+                events(Event::Welcome(Welcome {
+                    device: text(&message["device"]),
+                    id: text(&message["id"]),
+                    codec: text(&message["codec"]),
+                    sound: message["sound"].as_bool().unwrap_or(false),
+                    saved: message["saved"].as_bool(),
+                    key: message["key"].as_str().map(str::to_string),
+                }));
+                break;
+            }
+            Some("error") => {
+                events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
+                return Ok(End::Refused);
+            }
+            Some("bye") => return Ok(bye_end(&message)),
+            _ => {}
+        }
+    }
+
+    let mut peer = Peer::new(phone_ip).await?;
+    let mut stop_reason: Option<End> = None;
+    loop {
+        // Drain str0m completely before waiting on anything (its single-mutation rule).
+        let timeout = peer.drive(events, &media)?;
+        if let Some(end) = peer.ended.take() {
+            let _ = send(&mut ws, json!({ "type": "bye" })).await;
+            return Ok(end);
+        }
+        let wait = timeout.saturating_duration_since(Instant::now());
+        tokio::select! {
+            packet = peer.packets.recv() => {
+                let Some((data, source, destination)) = packet else { return Err("network closed".into()) };
+                let Ok(contents) = data.as_slice().try_into() else { continue };
+                let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
+                if let Err(error) = peer.rtc.handle_input(input) {
+                    log::debug!("Packet ignored: {error}");
+                }
+            }
+            message = ws.next() => {
+                let message = match read(message) {
+                    Ok(Some(message)) => message,
+                    Ok(None) => continue,
+                    // The socket closed: the phone left, or stopped sharing.
+                    Err(_) => return Ok(stop_reason.unwrap_or(End::Lost { welcomed: true })),
+                };
+                match message["type"].as_str() {
+                    Some("offer") => peer.accept_offer(&mut ws, &message).await?,
+                    Some("ice") => peer.add_candidate(&message),
+                    Some("present") if message["on"].as_bool() == Some(false) => events(Event::PresentStopped),
+                    Some("bye") => stop_reason = Some(bye_end(&message)),
+                    Some("error") => {
+                        events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
+                        return Ok(End::Refused);
+                    }
+                    _ => {}
+                }
+            }
+            command = commands.recv() => match command {
+                None | Some(Command::Close) => {
+                    let _ = send(&mut ws, json!({ "type": "bye" })).await;
+                    let _ = ws.close(None).await;
+                    return Ok(End::Closed);
+                }
+                Some(Command::Keyframe) => peer.request_keyframe(),
+                Some(Command::Control { text, droppable }) => peer.send_control(&text, droppable),
+                Some(Command::Present { on, source }) => {
+                    let mut message = json!({ "type": "present", "on": on });
+                    if let Some(source) = source {
+                        message["source"] = Value::String(source);
+                    }
+                    send(&mut ws, message).await?;
+                }
+                Some(Command::PresentFrame { data, rtp_time }) => peer.send_present(data, rtp_time),
+            },
+            _ = tokio::time::sleep(wait) => {
+                if let Err(error) = peer.rtc.handle_input(Input::Timeout(Instant::now())) {
+                    return Err(format!("WebRTC stopped: {error}"));
+                }
+            }
+        }
+    }
+}
+
+struct Peer {
+    rtc: Rtc,
+    sockets: Vec<(SocketAddr, Arc<UdpSocket>)>,
+    packets: mpsc::Receiver<(Vec<u8>, SocketAddr, SocketAddr)>,
+    video: Option<Mid>,
+    sound: Option<Mid>,
+    present: Option<Mid>,
+    present_mid: Option<String>,
+    /// The payload type the phone takes this PC's picture in.
+    present_pt: Option<Pt>,
+    control: Option<ChannelId>,
+    candidates_sent: bool,
+    ended: Option<End>,
+    disconnected_since: Option<Instant>,
+}
+
+impl Peer {
+    async fn new(phone_ip: Option<IpAddr>) -> Result<Peer, String> {
+        let mut rtc = Rtc::builder()
+            .clear_codecs()
+            .enable_h264(true)
+            .enable_opus(true, false)
+            .set_stats_interval(Some(Duration::from_secs(1)))
+            .build(Instant::now());
+
+        let (sender, packets) = mpsc::channel(4096);
+        let mut sockets = Vec::new();
+        for ip in local_addresses(phone_ip) {
+            let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, 0)).await else { continue };
+            let Ok(local) = socket.local_addr() else { continue };
+            let Ok(candidate) = Candidate::host(local, "udp") else { continue };
+            if rtc.add_local_candidate(candidate).is_none() {
+                continue;
+            }
+            let socket = Arc::new(socket);
+            sockets.push((local, Arc::clone(&socket)));
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 2048];
+                loop {
+                    match socket.recv_from(&mut buffer).await {
+                        Ok((size, source)) => {
+                            if sender.send((buffer[..size].to_vec(), source, local)).await.is_err() {
+                                return;
+                            }
+                        }
+                        // Windows reports ICMP "port unreachable" from earlier sends as a receive error.
+                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                        Err(_) => return,
+                    }
+                }
+            });
+        }
+        if sockets.is_empty() {
+            return Err("this PC has no network address".into());
+        }
+        Ok(Peer {
+            rtc,
+            sockets,
+            packets,
+            video: None,
+            sound: None,
+            present: None,
+            present_mid: None,
+            present_pt: None,
+            control: None,
+            candidates_sent: false,
+            ended: None,
+            disconnected_since: None,
+        })
+    }
+
+    async fn accept_offer(&mut self, ws: &mut Socket, message: &Value) -> Result<(), String> {
+        let sdp = message["sdp"].as_str().ok_or("offer without sdp")?;
+        self.present_mid = message["presentMid"].as_str().map(str::to_string);
+        let offer = SdpOffer::from_sdp_string(sdp).map_err(|error| format!("bad offer: {error}"))?;
+        let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|error| format!("offer refused: {error}"))?;
+        let sdp = with_stereo_sound(&answer.to_sdp_string());
+        log::debug!("Answer:\n{sdp}");
+        send(ws, json!({ "type": "answer", "sdp": sdp })).await?;
+        if !self.candidates_sent {
+            self.candidates_sent = true;
+            // The answer lists them too; also sent as trickle candidates.
+            let mid = first_mid(&sdp).unwrap_or_else(|| "0".into());
+            for (local, _) in &self.sockets {
+                if let Ok(candidate) = Candidate::host(*local, "udp") {
+                    let line = candidate.to_sdp_string();
+                    let line = line.trim().strip_prefix("a=").unwrap_or(line.trim()).to_string();
+                    send(ws, json!({ "type": "ice", "candidate": line, "sdpMid": mid, "sdpMLineIndex": 0 })).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_candidate(&mut self, message: &Value) {
+        let Some(line) = message["candidate"].as_str() else { return };
+        let line = line.strip_prefix("a=").unwrap_or(line);
+        match Candidate::from_sdp_string(line) {
+            Ok(candidate) if candidate.proto() == Protocol::Udp => self.rtc.add_remote_candidate(candidate),
+            Ok(_) => {}
+            Err(error) => log::debug!("Candidate ignored ({error}): {line}"),
+        }
+    }
+
+    fn request_keyframe(&mut self) {
+        let Some(mid) = self.video else { return };
+        if let Some(mut writer) = self.rtc.writer(mid) {
+            if let Err(error) = writer.request_keyframe(None, KeyframeRequestKind::Pli) {
+                log::debug!("Key frame request failed: {error}");
+            }
+        }
+    }
+
+    fn send_present(&mut self, data: Arc<[u8]>, rtp_time: u64) {
+        let Some(mid) = self.present else { return };
+        let Some(writer) = self.rtc.writer(mid) else { return };
+        let pt = match self.present_pt {
+            Some(pt) => pt,
+            None => {
+                // Packetization mode 1 splits big pictures over many packets; constrained baseline first.
+                let mut choices: Vec<_> = writer
+                    .payload_params()
+                    .filter(|params| params.spec().codec == Codec::H264)
+                    .map(|params| {
+                        let format = params.spec().format;
+                        let mode = format.packetization_mode == Some(1);
+                        let profile = format.profile_level_id.map(|id| id >> 8);
+                        let rank = match profile {
+                            Some(0x42e0) => 0,
+                            Some(0x4200) | Some(0x4d00) | Some(0x6400) => 1,
+                            _ => 2,
+                        };
+                        (!mode, rank, params.pt())
+                    })
+                    .collect();
+                choices.sort();
+                let Some(&(_, _, pt)) = choices.first() else {
+                    log::warn!("The phone takes no H.264 for this PC's picture");
+                    return;
+                };
+                self.present_pt = Some(pt);
+                pt
+            }
+        };
+        if let Err(error) = writer.write(pt, Instant::now(), MediaTime::from_90khz(rtp_time), data) {
+            log::debug!("Picture for the phone lost: {error}");
+        }
+    }
+
+    fn send_control(&mut self, text: &str, droppable: bool) {
+        let Some(id) = self.control else { return };
+        if let Some(mut channel) = self.rtc.channel(id) {
+            if droppable && channel.buffered_amount() > 64 * 1024 {
+                return;
+            }
+            if let Err(error) = channel.write(false, text.as_bytes()) {
+                log::debug!("Control message lost: {error}");
+            }
+        }
+    }
+
+    /// Runs str0m until it has nothing more to do and returns when it next wants the time.
+    fn drive(&mut self, events: &(impl Fn(Event) + Send), media: &Arc<dyn Media>) -> Result<Instant, String> {
+        loop {
+            match self.rtc.poll_output().map_err(|error| format!("WebRTC failed: {error}"))? {
+                Output::Timeout(at) => {
+                    if self.disconnected_since.is_some_and(|since| since.elapsed() > DISCONNECT_GRACE) {
+                        self.ended = Some(End::Lost { welcomed: true });
+                    }
+                    return Ok(at);
+                }
+                Output::Transmit(transmit) => {
+                    if let Some((_, socket)) = self.sockets.iter().find(|(local, _)| *local == transmit.source) {
+                        let _ = socket.try_send_to(&transmit.contents, transmit.destination);
+                    }
+                }
+                Output::Event(event) => self.on_event(event, events, media),
+            }
+        }
+    }
+
+    fn on_event(&mut self, event: RtcEvent, events: &(impl Fn(Event) + Send), media: &Arc<dyn Media>) {
+        match event {
+            RtcEvent::Connected => events(Event::Connected),
+            RtcEvent::IceConnectionStateChange(state) => match state {
+                IceConnectionState::Disconnected => {
+                    self.disconnected_since.get_or_insert_with(Instant::now);
+                    events(Event::Disconnected);
+                }
+                IceConnectionState::Connected | IceConnectionState::Completed => {
+                    if self.disconnected_since.take().is_some() {
+                        events(Event::Connected);
+                    }
+                }
+                _ => {}
+            },
+            RtcEvent::MediaAdded(added) => match (added.kind, added.direction) {
+                (MediaKind::Video, Direction::RecvOnly | Direction::SendRecv) if self.video.is_none() => {
+                    self.video = Some(added.mid)
+                }
+                (MediaKind::Audio, Direction::RecvOnly | Direction::SendRecv) if self.sound.is_none() => {
+                    self.sound = Some(added.mid);
+                    events(Event::Sound);
+                }
+                (MediaKind::Video, Direction::SendOnly) => {
+                    let wanted = self.present_mid.as_deref().is_none_or(|mid| mid == added.mid.to_string());
+                    if wanted {
+                        self.present = Some(added.mid);
+                        events(Event::PresentReady);
+                    }
+                }
+                _ => {}
+            },
+            RtcEvent::KeyframeRequest(request) if Some(request.mid) == self.present => events(Event::PresentKeyframe),
+            RtcEvent::MediaData(data) => {
+                let time_100ns = (data.time.as_seconds() * 10_000_000.0) as i64;
+                if Some(data.mid) == self.video {
+                    let keyframe = data.is_keyframe();
+                    media.video(VideoFrame {
+                        data: data.data,
+                        time_100ns,
+                        keyframe,
+                        contiguous: data.contiguous,
+                        arrived: data.network_time,
+                    });
+                } else if Some(data.mid) == self.sound {
+                    media.audio(AudioPacket { data: data.data, time_100ns });
+                }
+            }
+            RtcEvent::ChannelOpen(id, label) => {
+                if label == "control" {
+                    self.control = Some(id);
+                }
+            }
+            RtcEvent::ChannelData(data) => {
+                if Some(data.id) != self.control || data.binary || data.data.len() > MAX_CONTROL_BYTES {
+                    return;
+                }
+                let Ok(message) = serde_json::from_slice::<Value>(&data.data) else { return };
+                match message["type"].as_str() {
+                    Some("control") => {
+                        if let Some(state @ ("on" | "off" | "setup")) = message["state"].as_str() {
+                            events(Event::Control(Some(state.to_string())));
+                        }
+                    }
+                    Some("notice") => events(Event::Notice(text(&message["code"]))),
+                    _ => {}
+                }
+            }
+            RtcEvent::ChannelClose(id) => {
+                if Some(id) == self.control {
+                    self.control = None;
+                    events(Event::Control(None));
+                }
+            }
+            RtcEvent::MediaIngressStats(stats) if Some(stats.mid) == self.video => {
+                events(Event::Stats(Stats {
+                    bytes: stats.bytes,
+                    packets: stats.packets,
+                    loss: stats.loss,
+                    rtt: stats.rtt,
+                    nacks: stats.nacks,
+                    plis: stats.plis,
+                }));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn bye_end(message: &Value) -> End {
+    if message["reason"].as_str() == Some("stopped") {
+        End::Stopped
+    } else {
+        End::Lost { welcomed: true }
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
+    ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string())
+}
+
+/// A text frame as JSON. `Ok(None)` for frames to skip; an error when the socket closed.
+fn read(message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) -> Result<Option<Value>, String> {
+    match message {
+        None | Some(Ok(Message::Close(_))) => Err("the phone closed the connection".into()),
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(text.as_str()).ok()),
+        Some(Ok(_)) => Ok(None),
+    }
+}
+
+fn ws_peer_ip(ws: &Socket) -> Option<IpAddr> {
+    match ws.get_ref() {
+        tokio_tungstenite::MaybeTlsStream::Plain(stream) => stream.peer_addr().ok().map(|address| address.ip()),
+        _ => None,
+    }
+}
+
+/// This PC's addresses to offer the phone: IPv4 ones that are up, loopback only when the phone is on this PC.
+fn local_addresses(phone: Option<IpAddr>) -> Vec<IpAddr> {
+    let loopback = phone.is_some_and(|ip| ip.is_loopback());
+    let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|interface| interface.ip())
+        .filter(|ip| match ip {
+            IpAddr::V4(v4) => !v4.is_link_local() && !v4.is_unspecified() && (loopback || !v4.is_loopback()),
+            IpAddr::V6(_) => false,
+        })
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+fn first_mid(sdp: &str) -> Option<String> {
+    sdp.lines().find_map(|line| line.strip_prefix("a=mid:")).map(|mid| mid.trim().to_string())
+}
+
+/// Asks the phone for stereo Opus at a bitrate fit for music: these parameters tell the sender what we can play.
+fn with_stereo_sound(sdp: &str) -> String {
+    let Some(payload) = sdp.lines().find_map(|line| {
+        let rest = line.strip_prefix("a=rtpmap:")?;
+        let (pt, codec) = rest.split_once(' ')?;
+        codec.to_ascii_lowercase().starts_with("opus/48000/2").then(|| pt.to_string())
+    }) else {
+        return sdp.to_string();
+    };
+    const WANTED: [&str; 3] = ["stereo=1", "sprop-stereo=1", "maxaveragebitrate=128000"];
+    let prefix = format!("a=fmtp:{payload} ");
+    let mut replaced = false;
+    let mut lines: Vec<String> = sdp
+        .split("\r\n")
+        .map(|line| match line.strip_prefix(&prefix) {
+            Some(fmtp) => {
+                replaced = true;
+                let mut parts: Vec<&str> = fmtp
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|part| {
+                        let key = part.split('=').next().unwrap_or("").to_ascii_lowercase();
+                        !part.is_empty() && !matches!(key.as_str(), "stereo" | "sprop-stereo" | "maxaveragebitrate")
+                    })
+                    .collect();
+                parts.extend(WANTED);
+                format!("{prefix}{}", parts.join(";"))
+            }
+            None => line.to_string(),
+        })
+        .collect();
+    if !replaced {
+        let rtpmap = format!("a=rtpmap:{payload} ");
+        if let Some(index) = lines.iter().position(|line| line.starts_with(&rtpmap)) {
+            lines.insert(index + 1, format!("{prefix}{}", WANTED.join(";")));
+        }
+    }
+    lines.join("\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_for_stereo_sound() {
+        let sdp = "v=0\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1;stereo=0\r\n";
+        let out = with_stereo_sound(sdp);
+        assert!(out.contains(
+            "a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n"
+        ));
+    }
+
+    #[test]
+    fn adds_missing_opus_parameters() {
+        let sdp = "v=0\r\na=rtpmap:111 opus/48000/2\r\na=mid:1\r\n";
+        let out = with_stereo_sound(sdp);
+        assert!(out.contains(
+            "a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n"
+        ));
+    }
+}

@@ -28,3 +28,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "Lumen"
 include(":app")
+// Lumen for Android in Rust (phone/), packaged by the Gradle module in phone/android.
+include(":phone")
+project(":phone").projectDir = file("phone/android")
