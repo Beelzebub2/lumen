@@ -158,7 +158,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Libraries
 
-- [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture. The phone app's screens use egui and winit too, with [glutin](https://github.com/rust-windowing/glutin) for OpenGL ES.
+- [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture. The phone app's screens use egui too, with [android-activity](https://github.com/rust-mobile/android-activity) for the window and [glutin](https://github.com/rust-windowing/glutin) for OpenGL ES.
 - [str0m](https://github.com/algesten/str0m): WebRTC in both apps.
 - [tokio](https://tokio.rs) and [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite): the network side of both apps.
 - [unsafe-libopus](https://crates.io/crates/unsafe-libopus) and [cpal](https://github.com/RustAudio/cpal): sound.

@@ -68,6 +68,8 @@ public class SpeakerService extends Service {
             .setSmallIcon(R.drawable.ic_stat_lumen)
             .setContentTitle(context.getString(R.string.speaker_ask_title, pc))
             .setContentText(context.getString(R.string.speaker_ask_text))
+            // Or Android 15 and later blank it while the screen is shared.
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(play)
             .setAutoCancel(true)
             .build());

@@ -89,6 +89,8 @@ public class PresentActivity extends Activity implements SurfaceHolder.Callback 
             .setContentTitle(context.getString(R.string.present_title, source))
             .setContentText(context.getString(R.string.present_text))
             .setCategory(Notification.CATEGORY_STATUS)
+            // Android 15 and later blank other notifications while the screen is shared, which it is by now.
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(open)
             .build());
