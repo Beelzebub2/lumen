@@ -4,6 +4,22 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
+### Added
+
+- The phone as the PC's speaker. A saved phone can play what the PC plays, over Lumen Link. Start it on the PC with the speaker button next to the phone, in the notification-area menu or in the settings, or on the phone with **Play** next to the PC's name. The PC keeps its own default speakers and microphone, so a headset keeps playing and calls keep using its microphone. The phone stops for calls and when another app plays, and shows a notification with **Stop**. Nothing is sent while the PC is silent. It needs Windows 10 version 2004 or later.
+- The phone side of Lumen Link. The phone app now links to its saved PCs, so the features the desktop app got in 1.3.0 work: notifications in Windows with their buttons and replies, one clipboard, the phone's battery and Do Not Disturb, and ringing the phone. Each has a switch on the phone, and notifications can be left out app by app.
+
+### Changed
+
+- The phone app is now a native Rust app, like the desktop app. Kotlin, Jetpack Compose and the bundled copy of Google's WebRTC are gone; the screens are drawn with OpenGL ES, and WebRTC runs inside Lumen's own code. Settings, the PIN and saved PCs carry over, and the update installs over the old app as usual.
+- The phone's settings moved from the home screen to their own pages, behind the gear: screen sharing, link, control from your PC, and saved PCs. The Maximum, High and Balanced presets are gone: pick the resolution, frame rate and top quality there directly.
+
+### Removed
+
+- The phone app's TCP fallback for networks where the PC can't receive UDP. If the viewer connects but shows no picture, allow UDP between the phone and the PC in the firewall or the router.
+
 ## [1.3.0] - 2026-12-17
 
 This release also carries the changes listed under 1.2.1, whose release was never published.
@@ -63,7 +79,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Beelzebub2/lumen/compare/v1.1.0...v1.2.0

@@ -1968,18 +1968,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glutin-winit"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85edca7075f8fc728f28cb8fbb111a96c3b89e930574369e3e9c27eb75d3788f"
-dependencies = [
- "cfg_aliases",
- "glutin",
- "raw-window-handle",
- "winit",
-]
-
-[[package]]
 name = "glutin_egl_sys"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2670,27 +2658,26 @@ dependencies = [
 name = "lumen-phone"
 version = "1.4.0"
 dependencies = [
+ "android-activity",
  "android_logger",
  "egui",
- "egui-winit",
  "egui_glow",
  "futures-util",
  "getrandom 0.3.4",
  "glutin",
- "glutin-winit",
  "if-addrs 0.16.0",
  "jni 0.21.1",
  "log",
  "lumen-kit",
  "lumen-link",
  "ndk",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
  "str0m",
  "tokio",
  "tokio-tungstenite",
- "winit",
 ]
 
 [[package]]

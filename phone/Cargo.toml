@@ -25,11 +25,10 @@ if-addrs = "0.16"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
-winit = { version = "0.30", features = ["android-native-activity"] }
-egui-winit = { version = "0.38", default-features = false, features = ["android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
 egui_glow = "0.38"
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
-glutin-winit = { version = "0.5", default-features = false, features = ["egl"] }
+raw-window-handle = "0.6"
 jni = "0.21"
 ndk = { version = "0.9", features = ["audio", "media", "nativewindow", "api-level-29"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }

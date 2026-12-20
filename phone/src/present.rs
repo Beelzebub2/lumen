@@ -72,6 +72,13 @@ pub fn stop(core: &Core, viewer: u64) {
     jvm::call("presentEnded", "()V", &[]);
 }
 
+/// Ends it from this side, and tells the PC.
+fn dismiss(core: &Core) {
+    let Some(viewer) = PRESENTING.lock().unwrap().as_ref().map(|presenting| presenting.viewer) else { return };
+    let _ = core.to_viewer.send((viewer, ToViewer::Signal(json!({ "type": "present", "on": false }))));
+    stop(core, viewer);
+}
+
 /// One encoded picture from the viewer. `whole` is false when pictures before it were lost.
 pub fn picture(viewer: u64, data: Arc<[u8]>, whole: bool) {
     let presenting = PRESENTING.lock().unwrap();
@@ -115,6 +122,10 @@ impl Decoder {
             let window = window;
             if let Err(error) = decode(&window.0, &incoming, &stopping) {
                 log::warn!("The PC's screen can't be shown: {error}");
+                // Not from this thread: closing waits for it to end.
+                if let Some(core) = core::get() {
+                    core.runtime.spawn_blocking(move || dismiss(core));
+                }
             }
         });
         Some(Decoder { pictures, stop, thread: Some(thread.ok()?) })
@@ -131,6 +142,19 @@ impl Drop for Decoder {
 }
 
 fn decode(window: &NativeWindow, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool) -> Result<(), String> {
+    // Some decoders, such as the Galaxy A7's, refuse to start when asked for low latency.
+    let codec = match configured(window, true) {
+        Ok(codec) => codec,
+        Err(_) => configured(window, false)?,
+    };
+    codec.start().map_err(|error| error.to_string())?;
+    WANTS_KEYFRAME.store(true, Ordering::Relaxed);
+    let result = run(&codec, incoming, stop);
+    let _ = codec.stop();
+    result
+}
+
+fn configured(window: &NativeWindow, low_latency: bool) -> Result<MediaCodec, String> {
     let codec = MediaCodec::from_decoder_type(MIME).ok_or("this phone has no H.264 decoder")?;
     let mut format = MediaFormat::new();
     format.set_str("mime", MIME);
@@ -139,13 +163,11 @@ fn decode(window: &NativeWindow, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &At
     format.set_i32("height", 1080);
     format.set_i32("max-input-size", MAX_INPUT);
     format.set_i32("priority", 0);
-    format.set_i32("low-latency", 1);
+    if low_latency {
+        format.set_i32("low-latency", 1);
+    }
     codec.configure(&format, Some(window), MediaCodecDirection::Decoder).map_err(|error| error.to_string())?;
-    codec.start().map_err(|error| error.to_string())?;
-    WANTS_KEYFRAME.store(true, Ordering::Relaxed);
-    let result = run(&codec, incoming, stop);
-    let _ = codec.stop();
-    result
+    Ok(codec)
 }
 
 fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool) -> Result<(), String> {
@@ -198,6 +220,10 @@ fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBo
 
 /// The visible part's size: decoders pad pictures to a multiple of 16.
 fn size(format: &MediaFormat) -> (i32, i32) {
+    // The NDK gives it as one rectangle, under a name of its own.
+    if let Some((left, top, right, bottom)) = format.rect("crop") {
+        return (right - left + 1, bottom - top + 1);
+    }
     let side = |low: &str, high: &str, full: &str| match (format.i32(low), format.i32(high)) {
         (Some(low), Some(high)) if high > low => high - low + 1,
         _ => format.i32(full).unwrap_or(0),
@@ -227,8 +253,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_presentSurface(env: JNIEnv, 
 
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_presentStop(_env: JNIEnv, _class: JClass) {
-    let Some(core) = core::get() else { return };
-    let Some(viewer) = PRESENTING.lock().unwrap().as_ref().map(|presenting| presenting.viewer) else { return };
-    let _ = core.to_viewer.send((viewer, ToViewer::Signal(json!({ "type": "present", "on": false }))));
-    stop(core, viewer);
+    if let Some(core) = core::get() {
+        dismiss(core);
+    }
 }

@@ -14,6 +14,7 @@ import java.util.List;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.window.OnBackInvokedDispatcher;
 
 /**
  * Lumen's only activity. NativeActivity hands its window and input to libLumen.so, which draws the whole UI.
@@ -59,6 +60,10 @@ public class LumenActivity extends NativeActivity {
             }
             return view.onApplyWindowInsets(insets);
         });
+        // From Android 13 on, Back comes this way. Before that it is a key like any other, which Rust reads.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, LumenActivity::back);
+        }
     }
 
     @Override
@@ -164,6 +169,9 @@ public class LumenActivity extends NativeActivity {
             Bridge.captureFailed(null);
         }
     }
+
+    /** Back was pressed or swiped. */
+    private static native void back();
 
     /** The space the system bars, the display cutout and the keyboard take at each edge, in pixels. */
     private static native void setInsets(int left, int top, int right, int bottom);
