@@ -28,6 +28,8 @@ pub enum Request {
     Close,
     Settings,
     InstallUpdate,
+    /// Make this phone the PC's speaker, or stop that.
+    Speaker(String, bool),
 }
 
 /// A row of the list: a phone on the network, or a saved one that is away.
@@ -418,9 +420,15 @@ fn phone_row(ui: &mut Ui, rect: Rect, row: &Row, open: &HashSet<String>, open_sa
     let width = widgets::button_width(ui, label, &look);
     let button = Rect::from_min_size(pos2(rect.max.x - 12.0 - width, rect.center().y - 18.0), vec2(width, 36.0));
     let text_x = glyph.max.x + 14.0;
-    let text_width = (button.min.x - 14.0 - text_x).max(20.0);
-    let link = shared.links.get(&row.id).filter(|link| link.state == crate::sync::link::State::Linked);
+    let link = shared.links.get(&row.id);
+    let speaker = link.as_ref().is_some_and(|link| link.speaker);
+    let plays = link.as_ref().is_some_and(|link| link.can(lumen_link::message::features::SPEAKER));
+    // Where the speaker button goes, for a phone that can be this PC's speaker.
+    let sound = (speaker || plays).then(|| Rect::from_min_size(pos2(button.min.x - 6.0 - 36.0, button.min.y), vec2(36.0, 36.0)));
+    let text_width = (sound.unwrap_or(button).min.x - 14.0 - text_x).max(20.0);
+    let link = link.filter(|link| link.state == crate::sync::link::State::Linked);
     let meta = match &row.phone {
+        _ if speaker && link.is_some() => "Playing this PC's sound".to_string(),
         None if link.is_some() => {
             let mut parts = vec!["Linked".to_string()];
             if let Some(battery) = link.as_ref().and_then(|link| link.status).and_then(|status| status.battery) {
@@ -453,6 +461,13 @@ fn phone_row(ui: &mut Ui, rect: Rect, row: &Row, open: &HashSet<String>, open_sa
     ui.painter().galley(pos2(text_x, top), name, TEXT);
     ui.painter().galley(pos2(text_x, top + name_height + 3.0), meta, FAINT);
 
+    if let Some(rect) = sound {
+        let look = IconLook { size: 36.0, icon: 18.0, radius: 11, stroke: 1.8, border: !speaker, danger: false, on: speaker, dim: false };
+        let label = if speaker { "Stop playing this PC's sound on the phone" } else { "Play this PC's sound on the phone" };
+        if widgets::icon_button(ui, Id::unique(("speaker", &row.id)), rect, &icons::SPEAKER, look, label).clicked() {
+            return Some(Request::Speaker(row.id.clone(), !speaker));
+        }
+    }
     let response = ui.push_id(&row.id, |ui| widgets::button_in(ui, button, label, &look, true)).inner;
     if response.clicked() {
         return match request {
@@ -500,7 +515,7 @@ fn empty_state(ui: &mut Ui, rect: Rect) {
     let regular = egui::TextFormat { font_id: theme::regular(13.5), color: MUTED, line_height: Some(20.0), ..Default::default() };
     let strong = egui::TextFormat { font_id: theme::semibold(13.5), color: TEXT, line_height: Some(20.0), ..Default::default() };
     job.append("Open Lumen on your phone and tap ", 0.0, regular.clone());
-    job.append("Go live", 0.0, strong);
+    job.append("Share screen", 0.0, strong);
     job.append(". It shows up here by itself.", 0.0, regular);
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(pos2(rect.center().x, y), galley, MUTED);

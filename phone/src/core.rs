@@ -11,9 +11,10 @@ use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, watch};
 
 use crate::encoder::Frame;
-
 use crate::gate::PinGuard;
+use crate::meter::Meter;
 use crate::store::Store;
+use crate::ui::{Control, Speaking, Update};
 
 /// At most this many viewers watch at once.
 pub const MAX_VIEWERS: usize = 4;
@@ -33,6 +34,10 @@ pub struct Core {
     pub frames: broadcast::Sender<Frame>,
     /// The phone's sound, for every viewer.
     pub sound: broadcast::Sender<crate::sound::Packet>,
+    /// Whether viewers may control the phone.
+    pub control: watch::Sender<Control>,
+    /// Something for one viewer, by its number.
+    pub to_viewer: broadcast::Sender<(u64, ToViewer)>,
     /// What goes to linked PCs.
     pub link_out: broadcast::Sender<Out>,
     link_state: Mutex<LinkState>,
@@ -52,6 +57,29 @@ pub struct State {
     pub problem: Option<String>,
     /// PCs linked now.
     pub linked: Vec<LinkedPc>,
+    /// The PC whose sound plays here.
+    pub speaker: Option<SpeakerPc>,
+    /// The PC that shows its screen here, by name.
+    pub presenting: Option<String>,
+    /// A newer Lumen, once one is found.
+    pub update: Option<Update>,
+    pub meter: Meter,
+}
+
+#[derive(Clone, Debug)]
+pub enum ToViewer {
+    /// On its signaling WebSocket.
+    Signal(serde_json::Value),
+    /// On its control channel.
+    Control(serde_json::Value),
+}
+
+#[derive(Clone, Debug)]
+pub struct SpeakerPc {
+    /// The saved PC's ID.
+    pub pc: String,
+    pub name: String,
+    pub speaking: Speaking,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +89,8 @@ pub struct LinkedPc {
     /// The saved PC's ID.
     pub pc: String,
     pub name: String,
+    /// It can send its sound.
+    pub plays: bool,
 }
 
 /// Something for linked PCs.
@@ -69,11 +99,13 @@ pub struct Out {
     pub message: lumen_link::Message,
     /// The person sent it on purpose (the share sheet's "Send to PC"): it goes even with clipboard sync off.
     pub shared: bool,
+    /// Only for this saved PC, by its ID.
+    pub to: Option<String>,
 }
 
 impl Out {
     pub fn new(message: lumen_link::Message) -> Out {
-        Out { message, shared: false }
+        Out { message, shared: false, to: None }
     }
 }
 
@@ -111,8 +143,10 @@ pub fn start(files: PathBuf, name: String) {
             return;
         }
     };
+    let store = Store::open(&files);
+    store.import(|| crate::jvm::call_string("oldSettings", "()Ljava/lang/String;", &[]));
     let core = Core {
-        store: Store::open(&files),
+        store,
         guard: PinGuard::default(),
         runtime,
         name,
@@ -120,6 +154,8 @@ pub fn start(files: PathBuf, name: String) {
         sharing: watch::channel(false).0,
         frames: broadcast::channel(16).0,
         sound: broadcast::channel(50).0,
+        control: watch::channel(Control::Setup).0,
+        to_viewer: broadcast::channel(32).0,
         link_out: broadcast::channel(64).0,
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
@@ -171,11 +207,16 @@ impl Core {
             room
         };
         self.notify();
+        crate::share::describe(self);
         added
     }
 
     pub fn remove_viewer(&self, id: u64) {
-        self.change(|state| state.viewers.retain(|viewer| viewer.id != id));
+        self.change(|state| {
+            state.viewers.retain(|viewer| viewer.id != id);
+            state.meter.forget(id);
+        });
+        crate::share::describe(self);
     }
 
     pub fn link_state(&self) -> LinkState {
@@ -190,6 +231,7 @@ impl Core {
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
         self.store.update(change);
         self.settings_changed.send_modify(|count| *count += 1);
+        crate::control::refresh(self);
         self.notify();
     }
 

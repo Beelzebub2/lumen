@@ -1,0 +1,498 @@
+package dev.lumen.screencast.control;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.content.Intent;
+import android.graphics.Path;
+import android.graphics.Point;
+import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Display;
+import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import dev.lumen.screencast.Bridge;
+import dev.lumen.screencast.control.ControlMath.Drag;
+import dev.lumen.screencast.control.ControlMath.Spot;
+import dev.lumen.screencast.control.ControlMath.TextChange;
+import java.util.ArrayDeque;
+
+/**
+ * Lumen's accessibility service: carries out what a PC watching the phone asks for. libLumen.so reads the PC's
+ * messages and passes them on only while the person allows control (see control.rs). The service listens to no
+ * accessibility events and keeps nothing.
+ *
+ * Everything runs on one background thread, in the order the commands arrive. Its name, package included, is what
+ * Android remembers the person's permission by: keep it.
+ */
+public class ControlService extends AccessibilityService {
+
+    private static final String TAG = "LumenControl";
+
+    // What a touch command does; control.rs knows the numbers.
+    private static final int DOWN = 0;
+    private static final int MOVE = 1;
+    private static final int UP = 2;
+
+    private static final long FIRST_MS = 1;
+    private static final long SEGMENT_MIN_MS = 4;
+    /** Caps each step, so a phone that falls behind catches up instead of lagging further. */
+    private static final long SEGMENT_MAX_MS = 32;
+    private static final long SCROLL_DRAG_MS = 140;
+    /** Long enough that Android measures no speed at the lift, so the list does not fling on. */
+    private static final long SCROLL_HOLD_MS = 100;
+    private static final long PENDING_SCROLL_MS = 1_500;
+    private static final long HOLD_LIMIT_MS = 10_000;
+    private static final long TRUST_OWN_EDIT_MS = 1_500;
+
+    /** No viewer holds the finger. Viewers count from 1. */
+    private static final long NOBODY = 0;
+    /** Stands in for the viewer while a wheel step runs, so a press from any viewer takes over. */
+    private static final long SCROLLER = -1;
+
+    private static volatile ControlService running;
+
+    private HandlerThread thread;
+    private volatile Handler handler;
+    private float touchSlop;
+    private final TouchStream touch = new TouchStream();
+    private final Typing typing = new Typing();
+
+    // Called by libLumen.so, from any thread.
+
+    public static void touch(long viewer, int action, double x, double y) {
+        run(service -> service.onTouch(viewer, action, x, y));
+    }
+
+    public static void scroll(double x, double y, double dx, double dy) {
+        run(service -> service.onScroll(x, y, dx, dy));
+    }
+
+    public static void key(long viewer, String key) {
+        run(service -> service.onKey(viewer, key));
+    }
+
+    public static void type(long viewer, String text) {
+        run(service -> service.typing.type(viewer, text));
+    }
+
+    /** Lifts the finger the viewer holds down, if any. */
+    public static void release(long viewer) {
+        run(service -> service.touch.release(viewer));
+    }
+
+    private interface Command {
+        void on(ControlService service);
+    }
+
+    private static void run(Command command) {
+        ControlService service = running;
+        Handler worker = service == null ? null : service.handler;
+        if (worker == null) return;
+        worker.post(() -> {
+            try {
+                command.on(service);
+            } catch (RuntimeException e) {
+                // One bad command (a window that vanished, an app that refused) must not stop the ones after it.
+                Log.w(TAG, "Command failed", e);
+            }
+        });
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        thread = new HandlerThread("lumen-control");
+        thread.start();
+        handler = new Handler(thread.getLooper());
+        running = this;
+        Bridge.controlReady(true);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+    }
+
+    @Override
+    public void onInterrupt() {
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        shutDown();
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        shutDown();
+        super.onDestroy();
+    }
+
+    private void shutDown() {
+        if (running == this) {
+            running = null;
+            Bridge.controlReady(false);
+        }
+        handler = null;
+        if (thread != null) thread.quitSafely();
+        thread = null;
+    }
+
+    private void onTouch(long viewer, int action, double x, double y) {
+        Point size = displaySize();
+        Spot spot = ControlMath.toDisplay(x, y, size.x, size.y);
+        if (action == DOWN) {
+            if (spot != null) touch.down(viewer, spot);
+        } else if (action == MOVE) {
+            if (spot != null) touch.move(viewer, spot);
+        } else {
+            touch.up(viewer, action == UP ? spot : null);
+        }
+    }
+
+    private void onScroll(double x, double y, double dx, double dy) {
+        Point size = displaySize();
+        Spot at = ControlMath.toDisplay(x, y, size.x, size.y);
+        if (at == null || !Double.isFinite(dx) || !Double.isFinite(dy)) return;
+        touch.scroll((float) (dx * size.x), (float) (dy * size.y), at, size);
+    }
+
+    private void onKey(long viewer, String key) {
+        switch (key) {
+            case "back": performGlobalAction(GLOBAL_ACTION_BACK); break;
+            case "home": performGlobalAction(GLOBAL_ACTION_HOME); break;
+            case "recents": performGlobalAction(GLOBAL_ACTION_RECENTS); break;
+            case "notifications": performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); break;
+            case "quick_settings": performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); break;
+            case "lock": performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); break;
+            case "volume_up": adjustVolume(AudioManager.ADJUST_RAISE); break;
+            case "volume_down": adjustVolume(AudioManager.ADJUST_LOWER); break;
+            case "volume_mute": adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE); break;
+            case "backspace": typing.backspace(viewer); break;
+            case "enter": typing.enter(viewer); break;
+            default: break;
+        }
+    }
+
+    /** Like the phone's own volume buttons: the sound that is playing, else the ringer, with Android's slider. */
+    private void adjustVolume(int direction) {
+        try {
+            getSystemService(AudioManager.class)
+                .adjustSuggestedStreamVolume(direction, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
+        } catch (SecurityException e) {
+            // Turning the ringer down into Do Not Disturb needs a permission Lumen does not ask for.
+            Log.i(TAG, "Volume change refused", e);
+        }
+    }
+
+    /** The display's size in pixels, turned the way the phone is held, as the picture shows it. */
+    @SuppressWarnings("deprecation")
+    private Point displaySize() {
+        Point point = new Point();
+        Display display = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        if (display != null) display.getRealSize(point);
+        return point;
+    }
+
+    /**
+     * One finger, driven live from the PC: each move becomes a short continued stroke, so the phone follows the
+     * mouse while the button is held (drags, long presses, flings), the way a finger would.
+     */
+    private final class TouchStream {
+
+        private final class Segment {
+            Spot to;
+            long durationMs;
+            final boolean last;
+
+            Segment(Spot to, long durationMs, boolean last) {
+                this.to = to;
+                this.durationMs = durationMs;
+                this.last = last;
+            }
+        }
+
+        private long owner = NOBODY;
+        private GestureDescription.StrokeDescription stroke;
+        private Spot at = new Spot(0, 0);
+        private final ArrayDeque<Segment> queue = new ArrayDeque<>();
+        private boolean inFlight;
+        private long lastInputAt;
+        private int generation;
+
+        // Scroll steps that arrived while another one ran, or that are too small to drag yet.
+        private long pendingSince;
+        private float pendingDx;
+        private float pendingDy;
+        private Spot pendingAt;
+        private Point pendingSize;
+        private boolean scrolling;
+
+        /** A PC that went quiet mid-press: lift the finger rather than hold it down for ever. */
+        private final Runnable giveUp = () -> up(owner, null);
+
+        void down(long viewer, Spot spot) {
+            // A new press replaces anything still under way; Android cancels the old gesture by itself.
+            reset();
+            clearPendingScroll();
+            owner = viewer;
+            at = spot;
+            lastInputAt = SystemClock.uptimeMillis();
+            dispatch(new GestureDescription.StrokeDescription(point(spot), 0, FIRST_MS, true));
+        }
+
+        void move(long viewer, Spot spot) {
+            if (owner != viewer) return;
+            long gap = sinceLastInput();
+            Segment tail = queue.peekLast();
+            if (tail != null && !tail.last) {
+                // Still waiting: follow the mouse to its newest place in one go.
+                tail.to = spot;
+                tail.durationMs = Math.min(tail.durationMs + gap, SEGMENT_MAX_MS);
+            } else {
+                queue.addLast(new Segment(spot, segment(gap), false));
+            }
+            pump();
+        }
+
+        void up(long viewer, Spot spot) {
+            Segment tail = queue.peekLast();
+            if (owner == NOBODY || owner != viewer || (tail != null && tail.last)) return;
+            long gap = sinceLastInput();
+            Spot to = spot != null ? spot : tail != null ? tail.to : at;
+            queue.addLast(new Segment(to, segment(gap), true));
+            pump();
+        }
+
+        void release(long viewer) {
+            up(viewer, null);
+        }
+
+        /**
+         * A wheel step: a drag that pauses before lifting, so the list stops where the wheel put it instead of
+         * flinging on.
+         */
+        void scroll(float dx, float dy, Spot place, Point size) {
+            if (owner != NOBODY && !scrolling) return;
+            long now = SystemClock.uptimeMillis();
+            // A nudge too small to drag on its own waits for the next one, but not for ever.
+            if (now - pendingSince > PENDING_SCROLL_MS) clearPendingScroll();
+            if (pendingAt == null) pendingSince = now;
+            pendingDx += dx;
+            pendingDy += dy;
+            pendingAt = place;
+            pendingSize = size;
+            if (!scrolling) nextScroll();
+        }
+
+        private void nextScroll() {
+            scrolling = false;
+            if (pendingAt == null) return;
+            // Shorter than the touch slop, a drag would land as a tap on whatever is under the pointer.
+            if (Math.hypot(pendingDx, pendingDy) < touchSlop) return;
+            Drag drag = ControlMath.scrollDrag(pendingAt, pendingDx, pendingDy, pendingSize.x, pendingSize.y, touchSlop);
+            clearPendingScroll();
+            if (drag == null) return;
+            reset();
+            scrolling = true;
+            owner = SCROLLER;
+            at = drag.from;
+            queue.addLast(new Segment(drag.to, SCROLL_DRAG_MS, false));
+            queue.addLast(new Segment(drag.to, SCROLL_HOLD_MS, true));
+            dispatch(new GestureDescription.StrokeDescription(point(at), 0, FIRST_MS, true));
+        }
+
+        private void clearPendingScroll() {
+            pendingDx = 0;
+            pendingDy = 0;
+            pendingAt = null;
+            pendingSize = null;
+        }
+
+        private long segment(long gap) {
+            return Math.max(SEGMENT_MIN_MS, Math.min(gap, SEGMENT_MAX_MS));
+        }
+
+        private long sinceLastInput() {
+            long now = SystemClock.uptimeMillis();
+            long gap = now - lastInputAt;
+            lastInputAt = now;
+            return gap;
+        }
+
+        private Path point(Spot spot) {
+            Path path = new Path();
+            path.moveTo(spot.x, spot.y);
+            return path;
+        }
+
+        private void pump() {
+            if (inFlight || owner == NOBODY) return;
+            Segment segment = queue.pollFirst();
+            if (segment == null) return;
+            if (stroke == null) {
+                reset();
+                return;
+            }
+            Path path = point(at);
+            path.lineTo(segment.to.x, segment.to.y);
+            at = segment.to;
+            GestureDescription.StrokeDescription next;
+            try {
+                next = stroke.continueStroke(path, 0, segment.durationMs, !segment.last);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Stroke could not continue", e);
+                finished();
+                return;
+            }
+            dispatch(next);
+        }
+
+        private void dispatch(GestureDescription.StrokeDescription next) {
+            Handler worker = handler;
+            if (worker == null) {
+                reset();
+                return;
+            }
+            stroke = next;
+            inFlight = true;
+            int ticket = ++generation;
+            worker.removeCallbacks(giveUp);
+            if (next.willContinue()) worker.postDelayed(giveUp, HOLD_LIMIT_MS);
+            boolean accepted;
+            try {
+                accepted = send(next, ticket, worker);
+            } catch (RuntimeException e) {
+                // A stroke Android refused to build or run; this callback chain is outside run()'s guard.
+                Log.w(TAG, "Gesture refused", e);
+                accepted = false;
+            }
+            if (!accepted) finished();
+        }
+
+        private boolean send(GestureDescription.StrokeDescription next, int ticket, Handler worker) {
+            GestureDescription gesture = new GestureDescription.Builder().addStroke(next).build();
+            return dispatchGesture(gesture, new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription done) {
+                    if (ticket != generation) return;
+                    inFlight = false;
+                    if (next.willContinue()) pump(); else finished();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription cancelled) {
+                    // The person touched the phone, or the system stopped it. Wait for the next press.
+                    if (ticket == generation) finished();
+                }
+            }, worker);
+        }
+
+        private void finished() {
+            boolean wasScrolling = scrolling;
+            reset();
+            if (wasScrolling) nextScroll();
+        }
+
+        private void reset() {
+            generation++;
+            Handler worker = handler;
+            if (worker != null) worker.removeCallbacks(giveUp);
+            owner = NOBODY;
+            stroke = null;
+            queue.clear();
+            inFlight = false;
+            scrolling = false;
+        }
+    }
+
+    /**
+     * Typing from the PC's keyboard into the text box that has focus, through the box's own accessibility actions.
+     * Password boxes show only dots to accessibility services, so they are left to the phone's keyboard.
+     */
+    private final class Typing {
+
+        // What Lumen last put in a box. Apps can report a box's text a moment late; fast typing must not build on
+        // that older text.
+        private AccessibilityNodeInfo lastNode;
+        private TextChange lastChange;
+        private long lastAt;
+
+        void type(long viewer, String typed) {
+            edit(viewer, (current, start, end) -> ControlMath.insert(current, start, end, typed));
+        }
+
+        void backspace(long viewer) {
+            edit(viewer, ControlMath::deleteBack);
+        }
+
+        void enter(long viewer) {
+            AccessibilityNodeInfo node = focusedField(viewer);
+            if (node == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER)) {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+            } else if (node.isMultiLine()) {
+                // Before Android 11 a single-line box has no way to be "entered" from outside its keyboard.
+                edit(viewer, (current, start, end) -> ControlMath.insert(current, start, end, "\n"));
+            }
+        }
+
+        private interface Change {
+            TextChange apply(String current, int start, int end);
+        }
+
+        private void edit(long viewer, Change change) {
+            AccessibilityNodeInfo node = focusedField(viewer);
+            if (node == null) return;
+            boolean recent = node.equals(lastNode) && SystemClock.uptimeMillis() - lastAt < TRUST_OWN_EDIT_MS;
+            TextChange result;
+            if (recent && lastChange != null) {
+                result = change.apply(lastChange.text, lastChange.cursor, lastChange.cursor);
+            } else {
+                String shown = node.isShowingHintText() || node.getText() == null ? "" : node.getText().toString();
+                result = change.apply(shown, node.getTextSelectionStart(), node.getTextSelectionEnd());
+            }
+            if (result == null) return;
+            Bundle text = new Bundle();
+            text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result.text);
+            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
+                forgetEdit();
+                return;
+            }
+            Bundle cursor = new Bundle();
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, result.cursor);
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, result.cursor);
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor);
+            lastNode = node;
+            lastChange = result;
+            lastAt = SystemClock.uptimeMillis();
+        }
+
+        /** The editable box with input focus, or null after telling the viewer why there is none. */
+        private AccessibilityNodeInfo focusedField(long viewer) {
+            AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (node == null || !node.isEditable()) {
+                Bridge.controlNotice(viewer, "no_field");
+            } else if (node.isPassword()) {
+                Bridge.controlNotice(viewer, "password");
+            } else {
+                return node;
+            }
+            forgetEdit();
+            return null;
+        }
+
+        private void forgetEdit() {
+            lastNode = null;
+            lastChange = null;
+        }
+    }
+}

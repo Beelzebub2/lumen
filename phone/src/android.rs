@@ -24,11 +24,33 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::jvm;
-use crate::ui::{self, Action, Insets, Nav, View};
+use crate::ui::{self, Action, Insets, Linked, Nav, View};
 
-/// How long the answer to whether Android lets Lumen read notifications is trusted. It changes only in Android's
-/// settings, so it is asked again whenever Lumen comes back to the front, and at most this often while drawing.
-const ACCESS_CHECK: Duration = Duration::from_secs(2);
+/// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
+/// Lumen comes back to the front, and at most this often while drawing.
+const ANDROID_CHECK: Duration = Duration::from_secs(2);
+
+/// What Android says about itself and Lumen.
+#[derive(Clone, Copy)]
+struct Said {
+    at: Instant,
+    /// Whether Lumen may read notifications.
+    notification_access: bool,
+    /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
+    max_fps: u32,
+    restricted_settings: bool,
+}
+
+impl Said {
+    fn now() -> Said {
+        Said {
+            at: Instant::now(),
+            notification_access: jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false),
+            max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
+            restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
+        }
+    }
+}
 
 /// Something outside the event loop changed what the window shows.
 #[derive(Debug)]
@@ -81,15 +103,13 @@ fn android_main(app: AndroidApp) {
     }
     // Android's "Remove animations" sets the animator scale to 0: transitions then finish at once.
     lumen_kit::ui::theme::set_animations_on(jvm::call_bool("animationsOn", "()Z", &[]).unwrap_or(true));
-    let max_fps = jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32;
     let mut phone = Phone {
         app,
         gl: None,
         view: None,
         egui: egui::Context::default(),
         nav: Nav::default(),
-        access: None,
-        max_fps,
+        said: None,
     };
     if let Err(error) = event_loop.run_app(&mut phone) {
         log::error!("Event loop ended: {error}");
@@ -119,9 +139,7 @@ struct Phone {
     view: Option<Surface_>,
     egui: egui::Context,
     nav: Nav,
-    /// Whether Android lets Lumen read notifications, and when that was last asked.
-    access: Option<(Instant, bool)>,
-    max_fps: u32,
+    said: Option<Said>,
 }
 
 impl Phone {
@@ -183,15 +201,11 @@ impl Phone {
         let insets = Insets { left, top, right, bottom };
         let input = view.input.take_egui_input(&view.window);
         let core = crate::core::get();
-        let access = match self.access {
-            Some((asked, access)) if asked.elapsed() < ACCESS_CHECK => access,
-            _ => {
-                let access = jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false);
-                self.access = Some((Instant::now(), access));
-                access
-            }
+        let said = match self.said {
+            Some(said) if said.at.elapsed() < ANDROID_CHECK => said,
+            _ => *self.said.insert(Said::now()),
         };
-        let shown = screen_view(access, self.max_fps);
+        let shown = screen_view(said);
         let nav = &mut self.nav;
         let mut action = None;
         let output = self.egui.run_ui(input, |ui| action = ui::draw(ui, insets, nav, &shown));
@@ -205,8 +219,31 @@ impl Phone {
             (Some(Action::Change(change)), Some(core)) => core.change_settings(change),
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
-                self.access = None;
+                self.said = None;
                 jvm::call("openNotificationAccess", "()V", &[]);
+            }
+            (Some(Action::CopyLink), Some(core)) => {
+                if let Some(url) = core.url() {
+                    call_with_texts("copyLink", &[&url]);
+                }
+            }
+            (Some(Action::SendLink), Some(core)) => {
+                if let Some(url) = core.url() {
+                    call_with_texts("sendLink", &[&url, &core.store.get().pin]);
+                }
+            }
+            (Some(Action::Play(pc)), Some(core)) => crate::speaker::tell(core, &pc, true),
+            (Some(Action::PlayNow), Some(_)) => crate::speaker::play_now(),
+            (Some(Action::StopPlaying), Some(core)) => crate::speaker::stop(core),
+            (Some(Action::Present), _) => {
+                jvm::call("openPresentation", "()V", &[]);
+            }
+            (Some(Action::Update), Some(core)) => crate::updates::install(core),
+            (Some(Action::Accessibility), _) => {
+                jvm::call("openAccessibility", "()V", &[]);
+            }
+            (Some(Action::AppInfo), _) => {
+                jvm::call("openAppInfo", "()V", &[]);
             }
             _ => {}
         }
@@ -227,8 +264,19 @@ impl Phone {
     }
 }
 
+/// Calls a method of Bridge that takes only texts.
+fn call_with_texts(method: &str, texts: &[&str]) {
+    jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
+        let args: Vec<_> = texts.iter().map(|text| jni::objects::JValue::Object(text)).collect();
+        env.call_static_method(class, method, format!("({})V", "Ljava/lang/String;".repeat(args.len())), &args)?;
+        Ok(())
+    });
+}
+
 /// What the screens show, read from the core.
-fn screen_view(notification_access: bool, max_fps: u32) -> View {
+fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
         return View { problem: Some("Lumen did not start.".into()), ..View::default() };
     };
@@ -239,10 +287,16 @@ fn screen_view(notification_access: bool, max_fps: u32) -> View {
         viewers: state.viewers.iter().map(|viewer| viewer.pc.clone().unwrap_or_else(|| viewer.address.to_string())).collect(),
         problem: state.problem,
         settings: core.store.get(),
-        linked: state.linked.iter().map(|linked| (linked.pc.clone(), linked.name.clone())).collect(),
+        linked: state.linked.iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays }).collect(),
+        speaker: state.speaker.map(|speaker| (speaker.name, speaker.speaking)),
+        presenting: state.presenting,
+        update: state.update,
+        control: *core.control.borrow(),
+        restricted_settings: said.restricted_settings,
+        meter: state.meter,
         status: core.link_state().status,
-        notification_access,
-        max_fps,
+        notification_access: said.notification_access,
+        max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
     }
 }
@@ -254,8 +308,11 @@ impl ApplicationHandler<Wake> for Phone {
             log::error!("Could not open the window: {error}");
             return;
         }
-        // Coming back, perhaps from Android's notification access page.
-        self.access = None;
+        // Coming back, perhaps from Android's settings.
+        self.said = None;
+        if let Some(core) = crate::core::get() {
+            crate::updates::check(core);
+        }
         if let Some(view) = &self.view {
             view.window.request_redraw();
         }

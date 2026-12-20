@@ -7,15 +7,21 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::features;
-use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Status};
+use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Session, Status};
+use tokio::net::TcpStream;
+use tokio::sync::broadcast;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::discovery::Discovery;
+use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// A phone that takes no data for this long is gone, however the connection looks.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the list of phones to link is looked at again.
 const TICK: Duration = Duration::from_secs(2);
 /// A phone that refused this PC is asked again this rarely, in case it saved the PC again with the same key.
@@ -48,6 +54,15 @@ pub struct PhoneLink {
     pub state: State,
     pub hello: Option<Hello>,
     pub status: Option<Status>,
+    /// The phone is this PC's speaker. Stays on while the phone is away, so it goes on once the phone is back.
+    pub speaker: bool,
+}
+
+impl PhoneLink {
+    /// Whether the phone, linked now, can do `feature`.
+    pub fn can(&self, feature: &str) -> bool {
+        self.state == State::Linked && self.hello.as_ref().is_some_and(|hello| hello.can(feature))
+    }
 }
 
 struct Slot {
@@ -67,6 +82,7 @@ pub struct Links {
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
     pc_id: String,
     hello: Hello,
+    sound: Arc<PcSound>,
 }
 
 impl Links {
@@ -82,7 +98,7 @@ impl Links {
             model: String::new(),
             system: "Windows".into(),
             app: env!("CARGO_PKG_VERSION").into(),
-            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING].map(String::from).to_vec(),
+            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
         };
         let links = Arc::new(Links {
             slots: Mutex::new(HashMap::new()),
@@ -90,6 +106,7 @@ impl Links {
             events,
             pc_id: store.get().pc_id,
             hello,
+            sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
         runtime.spawn(async move {
@@ -120,7 +137,7 @@ impl Links {
             let slot = slots.entry(id.clone()).or_insert_with(|| {
                 changed = true;
                 Slot {
-                    link: PhoneLink { state: State::Waiting, hello: None, status: None },
+                    link: PhoneLink { state: State::Waiting, hello: None, status: None, speaker: false },
                     key: key.clone(),
                     outbox: None,
                     attempt: 0,
@@ -217,7 +234,8 @@ impl Links {
 
     async fn run(&self, phone: &str, address: &str, key: [u8; 32], mut outbox: UnboundedReceiver<Message>) -> Result<(), String> {
         let url = format!("ws://{address}{}", lumen_link::PATH);
-        let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
+        // No Nagle: sound goes out in small packets that must not wait for each other.
+        let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
             .await
             .map_err(|_| "the phone did not answer".to_string())?
             .map_err(|error| format!("could not connect: {error}"))?;
@@ -244,8 +262,10 @@ impl Links {
         });
         let wants = *self.wants.lock().unwrap();
         for message in [Message::Hello(self.hello.clone()), Message::Wants(wants)] {
-            ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+            send(&mut ws, &mut session, &message).await?;
         }
+        // This PC's sound, while the phone is its speaker.
+        let mut listening: Option<broadcast::Receiver<Heard>> = None;
 
         let mut last_sent = Instant::now();
         let mut last_heard = Instant::now();
@@ -258,11 +278,28 @@ impl Links {
                     match frame {
                         Some(Ok(Frame::Binary(bytes))) => match session.open(&bytes) {
                             Ok(Message::Ping) => {
-                                ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
+                                send(&mut ws, &mut session, &Message::Pong).await?;
                                 last_sent = Instant::now();
                             }
                             Ok(Message::Pong | Message::Unknown) => {}
-                            Ok(Message::Hello(hello)) => self.update(phone, |link| link.hello = Some(hello)),
+                            Ok(Message::Hello(hello)) => {
+                                // The phone was this PC's speaker before the link dropped: it is again.
+                                let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
+                                self.update(phone, |link| link.hello = Some(hello));
+                                if resume {
+                                    self.send(phone, Message::Speaker { on: true });
+                                }
+                            }
+                            // Asked for on the phone, or stopped there.
+                            Ok(Message::Speaker { on }) => {
+                                log::info!("Phone {phone} {} this PC's sound", if on { "asks for" } else { "stops" });
+                                if on {
+                                    self.set_speaker(phone, true);
+                                } else {
+                                    listening = None;
+                                    self.update(phone, |link| link.speaker = false);
+                                }
+                            }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
                             Ok(message) => (self.events)(LinkEvent::Message { phone: phone.to_string(), message }),
                             Err(LinkError::Malformed) => log::debug!("Skipped a link message from {phone} that could not be read"),
@@ -279,11 +316,27 @@ impl Links {
                         let _ = ws.close(None).await;
                         return Ok(());
                     };
-                    ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+                    if let Message::Speaker { on } = message {
+                        listening = on.then(|| self.sound.listen());
+                    }
+                    send(&mut ws, &mut session, &message).await?;
                     last_sent = Instant::now();
                 }
+                heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
+                    Ok(Heard::Sound(data)) => {
+                        send(&mut ws, &mut session, &Message::Sound { data: data.to_string() }).await?;
+                        last_sent = Instant::now();
+                    }
+                    Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {
+                        listening = None;
+                        send(&mut ws, &mut session, &Message::Speaker { on: false }).await?;
+                        self.update(phone, |link| link.speaker = false);
+                    }
+                    // The network held this link up: the sound it missed is too old to play.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                },
                 _ = tokio::time::sleep_until(ping_at.into()) => {
-                    ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
+                    send(&mut ws, &mut session, &Message::Ping).await?;
                     last_sent = Instant::now();
                 }
                 _ = tokio::time::sleep_until(silent_at.into()) => return Err("the phone went quiet".into()),
@@ -296,6 +349,12 @@ impl Links {
         let slots = self.slots.lock().unwrap();
         let Some(slot) = slots.get(phone).filter(|slot| slot.link.state == State::Linked) else { return false };
         slot.outbox.as_ref().is_some_and(|outbox| outbox.send(message).is_ok())
+    }
+
+    /// Makes `phone` this PC's speaker, or stops that. The PC keeps playing on its own device too.
+    pub fn set_speaker(&self, phone: &str, on: bool) {
+        self.update(phone, |link| link.speaker = on);
+        self.send(phone, Message::Speaker { on });
     }
 
     /// Sends `message` to every linked phone. Returns how many it went to.
@@ -334,6 +393,13 @@ impl Links {
 
 /// The error text `run` ends with when the phone refused this PC.
 const REFUSED: &str = "refused";
+
+async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut Session, message: &Message) -> Result<(), String> {
+    match tokio::time::timeout(SEND_TIMEOUT, ws.send(Frame::binary(session.seal(message)))).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err("the phone takes no more data".into()),
+    }
+}
 
 fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
     match frame {

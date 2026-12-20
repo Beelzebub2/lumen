@@ -1,13 +1,15 @@
 //! A pretend Lumen PC, for testing a phone's Link without the desktop app. It links to the phone at the given
 //! address, asks for everything, optionally puts a text on the phone's clipboard, and prints what the phone sends
-//! for a while. With FAKE_PC_DISMISS set to a title, it dismisses each notification with that title.
+//! for a while. With FAKE_PC_DISMISS set to a title, it dismisses each notification with that title. With
+//! FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its length as a little-endian u16), it
+//! makes the phone its speaker and plays the file over and over.
 //!
 //! cargo run -p lumen-link --example fake_pc -- <host:port> <phone id> <PC id> <saved key: 64 hex> [seconds] [clip text]
 
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use lumen_link::message::{Clip, Wants};
+use lumen_link::message::{base64, features, Clip, Hello, Wants};
 use lumen_link::{link_key, Hand, Message, PcHandshake};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -45,6 +47,8 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     };
     let mut session = handshake.finish(&reply).map_err(|error| format!("{error:?}"))?;
     println!("linked to {phone}");
+    let hello = Message::Hello(Hello { name: "Fake PC".into(), features: vec![features::SPEAKER.into()], ..Default::default() });
+    ws.send(Frame::binary(session.seal(&hello))).await.map_err(|error| error.to_string())?;
     let wants = Message::Wants(Wants { notifications: true, clipboard: true, status: true });
     ws.send(Frame::binary(session.seal(&wants))).await.map_err(|error| error.to_string())?;
     if let Some(text) = clip {
@@ -52,10 +56,27 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
         ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
         println!("sent a clip");
     }
+    let sound = std::env::var("FAKE_PC_SOUND").ok().map(|path| packets(&std::fs::read(path).expect("the sound file")));
+    if sound.is_some() {
+        ws.send(Frame::binary(session.seal(&Message::Speaker { on: true }))).await.map_err(|error| error.to_string())?;
+    }
+    let mut playing = sound.is_some();
+    let sound = sound.unwrap_or_default();
+    let mut next_packet = sound.iter().cycle();
+    let mut clock = tokio::time::interval(Duration::from_millis(20));
     let dismiss = std::env::var("FAKE_PC_DISMISS").ok();
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
-        let frame = match tokio::time::timeout_at(until, ws.next()).await {
+        let frame = tokio::select! {
+            frame = tokio::time::timeout_at(until, ws.next()) => frame,
+            _ = clock.tick(), if playing => {
+                if let Some(data) = next_packet.next() {
+                    ws.send(Frame::binary(session.seal(&Message::Sound { data: data.clone() }))).await.map_err(|error| error.to_string())?;
+                }
+                continue;
+            }
+        };
+        let frame = match frame {
             Err(_) => break,
             Ok(Some(Ok(Frame::Binary(bytes)))) => bytes,
             Ok(Some(Ok(Frame::Close(_)))) | Ok(None) => return Err("the phone closed the link".into()),
@@ -77,9 +98,28 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
             Message::Ping => {
                 ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
             }
+            Message::Speaker { on } => {
+                println!("the phone {} the sound", if *on { "asks for" } else { "stops" });
+                playing = *on && !sound.is_empty();
+                if playing {
+                    let message = Message::Speaker { on: true };
+                    ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+                }
+            }
             other => println!("got {other:?}"),
         }
     }
     let _ = ws.close(None).await;
     Ok(())
+}
+
+/// The packets of a sound file, in base64 as they go over the link.
+fn packets(mut file: &[u8]) -> Vec<String> {
+    let mut packets = Vec::new();
+    while let [low, high, rest @ ..] = file {
+        let (packet, rest) = rest.split_at(u16::from_le_bytes([*low, *high]) as usize);
+        packets.push(base64::encode(packet));
+        file = rest;
+    }
+    packets
 }

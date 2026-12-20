@@ -19,9 +19,12 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::core::{Core, Viewer, MAX_VIEWERS};
+use crate::control;
+use crate::core::{Core, ToViewer, Viewer, MAX_VIEWERS};
 use crate::gate::{self, Outcome};
+use crate::meter::Sent;
 use crate::peer::{Happening, Peer, Rates};
+use crate::present;
 use crate::server::Socket;
 use crate::share;
 
@@ -29,6 +32,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 /// The viewer's socket is pinged this often, and let go after this long without a word.
 const PING_EVERY: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
+const MEASURE_EVERY: Duration = Duration::from_secs(1);
 
 static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
 
@@ -118,7 +122,11 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
     let mut sharing = core.watch_sharing();
     let mut frames = core.frames.subscribe();
     let mut sound = core.sound.subscribe();
+    let mut control_state = core.control.subscribe();
+    let mut to_viewer = core.to_viewer.subscribe();
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut measure = tokio::time::interval(MEASURE_EVERY);
+    let (mut sent_frames, mut sent_bytes, mut measured) = (0u32, 0usize, Instant::now());
     let mut heard = Instant::now();
     let mut happenings = Vec::new();
     loop {
@@ -131,8 +139,16 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
                 }
                 Happening::Keyframe => share::request_keyframe(),
                 Happening::Estimate(bps) => share::estimate(id, Some(bps)),
-                Happening::Control(_) => {}
+                Happening::ControlOpen => {
+                    let state = *control_state.borrow_and_update();
+                    peer.send_control(&control::state_message(state));
+                }
+                Happening::Control(text) => control::handle(core, id, &text),
+                Happening::Picture(data, whole) => present::picture(id, data, whole),
             }
+        }
+        if present::wants_keyframe(id) {
+            peer.ask_for_keyframe();
         }
         if peer.ended {
             log::info!("Viewer {id} lost");
@@ -159,13 +175,22 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
                         }
                     }
                     Some("ice") => peer.add_candidate(&message),
+                    Some("present") if message["on"] == true => {
+                        if !present::start(core, id, message["source"].as_str().unwrap_or("")) {
+                            let _ = send(ws, json!({ "type": "present", "on": false })).await;
+                        }
+                    }
+                    Some("present") => present::stop(core, id),
                     Some("bye") => break,
                     _ => {}
                 }
             }
             frame = frames.recv() => match frame {
                 Ok(frame) => {
-                    if !peer.send_frame(&frame) {
+                    if peer.send_frame(&frame) {
+                        sent_frames += 1;
+                        sent_bytes += frame.data.len();
+                    } else {
                         share::request_keyframe();
                     }
                 }
@@ -181,6 +206,30 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            _ = control_state.changed() => {
+                let state = *control_state.borrow_and_update();
+                // A finger held down from before must not stay down once control is off.
+                control::release(id);
+                peer.send_control(&control::state_message(state));
+            }
+            message = to_viewer.recv() => match message {
+                Ok((to, _)) if to != id => {}
+                Ok((_, ToViewer::Control(message))) => peer.send_control(&message),
+                Ok((_, ToViewer::Signal(message))) => {
+                    if send(ws, message).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {}
+            },
+            _ = measure.tick() => {
+                let seconds = measured.elapsed().as_secs_f32();
+                if seconds > 0.5 {
+                    let sent = Sent { fps: sent_frames as f32 / seconds, bps: (sent_bytes as f32 * 8.0 / seconds) as u64 };
+                    (sent_frames, sent_bytes, measured) = (0, 0, Instant::now());
+                    core.change(|state| state.meter.record(id, sent));
+                }
+            }
             changed = sharing.changed() => {
                 if changed.is_err() || !*sharing.borrow() {
                     let _ = send(ws, json!({ "type": "bye", "reason": "stopped" })).await;
@@ -196,6 +245,8 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
         }
     }
     share::estimate(id, None);
+    control::release(id);
+    present::stop(core, id);
     let _ = ws.close(None).await;
 }
 

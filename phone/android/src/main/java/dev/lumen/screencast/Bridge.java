@@ -4,14 +4,22 @@ import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.WindowManager;
+import android.widget.Toast;
+import dev.lumen.screencast.control.ControlService;
+import org.json.JSONObject;
 
 /**
  * Where Java and libLumen.so meet. Java calls the native methods; Rust calls the static methods, which it finds by
@@ -24,6 +32,7 @@ public final class Bridge {
     }
 
     private static Context context;
+    private static final Handler main = new Handler(Looper.getMainLooper());
 
     private Bridge() {
     }
@@ -48,6 +57,12 @@ public final class Bridge {
             name = Build.MODEL;
         }
         return name.trim();
+    }
+
+    /** What Lumen 1.3 and older kept, as a JSON object; null when there is nothing. Rust takes it over once. */
+    static String oldSettings() {
+        SharedPreferences old = context.getSharedPreferences("lumen", Context.MODE_PRIVATE);
+        return old.getAll().isEmpty() ? null : new JSONObject(old.getAll()).toString();
     }
 
     // Screen capture, reported by LumenActivity and ShareService.
@@ -159,6 +174,22 @@ public final class Bridge {
         LumenActivity.leave();
     }
 
+    /** Puts the address for the PC's browser on the clipboard. */
+    static void copyLink(String url) {
+        PhoneLink.setClip(url, false);
+        // Android 13 and later show their own confirmation.
+        if (Build.VERSION.SDK_INT < 33) main.post(() -> Toast.makeText(context, R.string.link_copied, Toast.LENGTH_SHORT).show());
+    }
+
+    /** Offers the address and PIN to the apps that send text. */
+    static void sendLink(String url, String pin) {
+        Intent send = new Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.link_subject))
+            .putExtra(Intent.EXTRA_TEXT, context.getString(R.string.link_text, url, pin));
+        context.startActivity(Intent.createChooser(send, context.getString(R.string.link_send)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     /** Whether the person let Lumen read notifications, in Android's settings. */
     static boolean notificationAccess() {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -183,6 +214,111 @@ public final class Bridge {
             context.startActivity(list);
         }
     }
+
+    // Control from a PC. ControlService does it; Rust reads the PC's messages and decides who may.
+
+    static void controlTouch(long viewer, int action, double x, double y) {
+        ControlService.touch(viewer, action, x, y);
+    }
+
+    static void controlScroll(double x, double y, double dx, double dy) {
+        ControlService.scroll(x, y, dx, dy);
+    }
+
+    static void controlKey(long viewer, String key) {
+        ControlService.key(viewer, key);
+    }
+
+    static void controlType(long viewer, String text) {
+        ControlService.type(viewer, text);
+    }
+
+    static void controlRelease(long viewer) {
+        ControlService.release(viewer);
+    }
+
+    /** The accessibility service started, or stopped. */
+    public static native void controlReady(boolean on);
+
+    /** Something to tell the viewer, such as "no_field" when there is no text box to type into. */
+    public static native void controlNotice(long viewer, String code);
+
+    /** Android's Accessibility settings, with Lumen's row picked out where the Settings app supports that. */
+    static void openAccessibility() {
+        String component = new ComponentName(context, ControlService.class).flattenToString();
+        Bundle row = new Bundle();
+        row.putString(":settings:fragment_args_key", component);
+        openSettings(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .putExtra(":settings:fragment_args_key", component)
+            .putExtra(":settings:show_fragment_args", row), R.string.open_accessibility);
+    }
+
+    /** Android's page about Lumen, where restricted settings are allowed. */
+    static void openAppInfo() {
+        openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.getPackageName(), null)),
+            R.string.open_app_info);
+    }
+
+    private static void openSettings(Intent page, int otherwise) {
+        main.post(() -> {
+            try {
+                context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Toast.makeText(context, otherwise, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    /** Android 13 and later keep accessibility off for apps installed from a file until the person allows it. */
+    static boolean restrictsSettings() {
+        return Build.VERSION.SDK_INT >= 33;
+    }
+
+    // A PC's screen, shown here.
+
+    static void presentStarted(String source) {
+        main.post(() -> PresentActivity.started(context, source));
+    }
+
+    static void presentEnded() {
+        main.post(() -> PresentActivity.ended(context));
+    }
+
+    static void presentSized(int width, int height) {
+        main.post(() -> PresentActivity.sized(width, height));
+    }
+
+    static void openPresentation() {
+        main.post(LumenActivity::openPresentation);
+    }
+
+    /** Where the PC's picture goes; null once the surface is gone. */
+    static native void presentSurface(android.view.Surface surface);
+
+    /** Stop pressed on this phone. */
+    static native void presentStop();
+
+    // Updates.
+
+    /** A debug build is a different app and never updates. */
+    static boolean updates() {
+        return !BuildConfig.DEBUG;
+    }
+
+    static String fetch(String url) {
+        return Updates.fetch(url);
+    }
+
+    static void installUpdate(String version, String url, long size, String sha256) {
+        Updates.install(context, version, url, size, sha256);
+    }
+
+    static native void updateProgress(int percent);
+
+    /** Handed to Android, which may ask the person before it replaces the app. */
+    static native void updateInstalling();
+
+    static native void updateFailed(String message);
 
     // Linked PCs.
 
@@ -210,6 +346,34 @@ public final class Bridge {
     static void ring(boolean on) {
         PhoneLink.ring(on);
     }
+
+    // A PC's sound, played here.
+
+    /** 0 when Android refuses, 1 when started, 2 when a notification asks the person first. */
+    static int startSpeaker(String pc) {
+        return SpeakerService.start(context, pc);
+    }
+
+    static void stopSpeaker() {
+        SpeakerService.stop(context);
+    }
+
+    static void describeSpeaker(String text) {
+        SpeakerService.describe(text);
+    }
+
+    static void speakerAwake(boolean on) {
+        SpeakerService.awake(on);
+    }
+
+    /** The service runs: Rust opens the audio output. */
+    static native void speakerReady();
+
+    /** Stopped on this phone: from the notification, or by another app that plays. */
+    static native void speakerStopped();
+
+    /** Muted while something else plays for a moment, such as a call. */
+    static native void speakerHeld(boolean held);
 
     static void dismiss(String key) {
         LumenNotifications.dismiss(key);

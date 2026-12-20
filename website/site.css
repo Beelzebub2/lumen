@@ -160,6 +160,7 @@ p { margin: 0; text-wrap: pretty; }
   grid-template-areas:
     "big a b"
     "big wide wide"
+    "speaker linked linked"
     "lines lines lines";
   gap: 16px;
   margin-top: 48px;
@@ -168,6 +169,8 @@ p { margin: 0; text-wrap: pretty; }
 .bento .cell:nth-child(2) { grid-area: a; }
 .bento .cell:nth-child(3) { grid-area: b; }
 .bento .cell-wide { grid-area: wide; }
+.bento .cell-speaker { grid-area: speaker; }
+.bento .cell-linked { grid-area: linked; }
 .bento .cell-lines { grid-area: lines; }
 .cell {
   display: flex;
@@ -300,7 +303,7 @@ p { margin: 0; text-wrap: pretty; }
   .hero-grid { grid-template-columns: 1fr; gap: 24px; padding-top: 48px; min-height: 0; }
   .hero-copy { padding-bottom: 8px; }
   .phone { width: min(340px, 100%); }
-  .bento { grid-template-columns: 1fr; grid-template-areas: "big" "a" "b" "wide" "lines"; }
+  .bento { grid-template-columns: 1fr; grid-template-areas: "big" "a" "b" "wide" "speaker" "linked" "lines"; }
   .cell { min-height: 0; }
   .cell-big { min-height: 300px; }
   .cell-lines { flex-direction: column; gap: 10px; }

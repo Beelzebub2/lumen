@@ -24,11 +24,11 @@ struct Asset {
 }
 
 const ASSETS: &[Asset] = &[
-    Asset { path: "/", body: include_bytes!("../../app/src/main/assets/web/index.html"), kind: "text/html; charset=utf-8" },
-    Asset { path: "/app.js", body: include_bytes!("../../app/src/main/assets/web/app.js"), kind: "text/javascript; charset=utf-8" },
-    Asset { path: "/app.css", body: include_bytes!("../../app/src/main/assets/web/app.css"), kind: "text/css; charset=utf-8" },
-    Asset { path: "/icon.svg", body: include_bytes!("../../app/src/main/assets/web/icon.svg"), kind: "image/svg+xml" },
-    Asset { path: "/geist.ttf", body: include_bytes!("../../app/src/main/res/font/geist.ttf"), kind: "font/ttf" },
+    Asset { path: "/", body: include_bytes!("../web/index.html"), kind: "text/html; charset=utf-8" },
+    Asset { path: "/app.js", body: include_bytes!("../web/app.js"), kind: "text/javascript; charset=utf-8" },
+    Asset { path: "/app.css", body: include_bytes!("../web/app.css"), kind: "text/css; charset=utf-8" },
+    Asset { path: "/icon.svg", body: include_bytes!("../web/icon.svg"), kind: "image/svg+xml" },
+    Asset { path: "/geist.ttf", body: include_bytes!("../../desktop/kit/assets/geist.ttf"), kind: "font/ttf" },
 ];
 
 const SECURITY_HEADERS: &str = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\

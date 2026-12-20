@@ -51,6 +51,8 @@ pub enum Request {
     Changed,
     ClearNotifications,
     Ring(String),
+    /// Make this phone the PC's speaker, or stop that.
+    Speaker(String, bool),
     ForgetEverything,
     Close,
 }
@@ -338,6 +340,12 @@ impl State {
                     }
                 });
             }
+            let speaker = link.is_some_and(|link| link.speaker);
+            let can_play = link.is_some_and(|link| link.can(lumen_link::message::features::SPEAKER));
+            let detail = speaker_detail(link, can_play);
+            if let Some(on) = card.switch(ui, &format!("speaker-{id}"), "Play this PC's sound on it", detail, speaker, speaker || can_play) {
+                requests.push(Request::Speaker(id.clone(), on));
+            }
             card.end(ui);
             page.space(ui, 12.0);
         }
@@ -568,6 +576,16 @@ impl State {
     }
 }
 
+/// What playing this PC's sound on the phone does, or what it waits for.
+fn speaker_detail(link: Option<&PhoneLink>, can_play: bool) -> &'static str {
+    match link {
+        Some(link) if link.speaker && !can_play => "It goes on once the phone is linked again.",
+        _ if can_play => "Everything this PC plays comes out of the phone too. This PC's own speakers stay as they are.",
+        Some(link) if link.state == LinkState::Linked => "The phone needs Lumen 1.4 or later, with Play a PC's sound turned on in its Link settings.",
+        _ => "For when the phone is linked.",
+    }
+}
+
 /// The phone's line under its name.
 fn phone_status(on: bool, link: Option<&PhoneLink>) -> String {
     if !on {
@@ -584,6 +602,9 @@ fn phone_status(on: bool, link: Option<&PhoneLink>) -> String {
                 if status.dnd {
                     parts.push("Do Not Disturb".into());
                 }
+            }
+            if link.speaker {
+                parts.push("plays this PC's sound".into());
             }
             parts.join(" · ")
         }
@@ -647,8 +668,10 @@ mod tests {
     #[test]
     fn phone_status_says_what_is_going_on() {
         assert_eq!(phone_status(false, None), "Not linked");
-        let mut link = PhoneLink { state: LinkState::Linked, hello: None, status: Some(Status { battery: Some(81), charging: true, dnd: true }) };
+        let mut link = PhoneLink { state: LinkState::Linked, hello: None, status: Some(Status { battery: Some(81), charging: true, dnd: true }), speaker: false };
         assert_eq!(phone_status(true, Some(&link)), "Linked · 81%, charging · Do Not Disturb");
+        link.speaker = true;
+        assert!(phone_status(true, Some(&link)).ends_with("plays this PC's sound"));
         link.state = LinkState::Refused;
         assert!(phone_status(true, Some(&link)).contains("PIN"));
     }

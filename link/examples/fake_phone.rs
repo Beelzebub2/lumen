@@ -1,6 +1,7 @@
 //! A pretend Lumen phone with Link on, for testing the PC without a device. It answers `/info` and `/link` the
 //! way the phone app does, then plays a short script: hello, battery, a chat notification with a reply box, a
-//! copied text, a sensitive notification, and removing the first notification. It prints what the PC sends.
+//! copied text, a sensitive notification, and removing the first notification. It prints what the PC sends, and counts
+//! the sound. With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds.
 //!
 //! cargo run -p lumen-link --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
@@ -97,7 +98,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                 model: "Fake Phone 1".into(),
                 system: "Android 14".into(),
                 app: "1.2.1".into(),
-                features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING].map(String::from).to_vec(),
+                features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
             }),
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
@@ -107,8 +108,13 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
         (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
         (40, Message::NotificationRemoved { key: chat.key.clone() }),
     ];
+    let mut script = script;
+    if std::env::var_os("FAKE_PHONE_SPEAKER").is_some() {
+        script.insert(2, (2, Message::Speaker { on: true }));
+    }
     let start = tokio::time::Instant::now();
     let mut script = script.into_iter().peekable();
+    let (mut packets, mut size) = (0u32, 0usize);
     let mut ping = tokio::time::interval(Duration::from_secs(20));
     loop {
         let next_at = script.peek().map(|(at, _)| start + Duration::from_secs(*at)).unwrap_or(start + Duration::from_secs(86_400));
@@ -117,6 +123,13 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                 Some(Ok(Frame::Binary(bytes))) => match session.open(&bytes) {
                     Ok(Message::Ping) => {
                         ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
+                    }
+                    Ok(Message::Sound { data }) => {
+                        packets += 1;
+                        size += data.len();
+                        if packets % 50 == 0 {
+                            println!("from PC: {packets} sound packets, {size} bytes");
+                        }
                     }
                     Ok(message) => println!("from PC: {message:?}"),
                     Err(error) => return Err(error.to_string()),

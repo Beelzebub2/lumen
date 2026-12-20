@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::ChannelId;
 use str0m::format::Codec;
-use str0m::media::{Direction, MediaKind, MediaTime, Mid, Pt};
+use str0m::media::{Direction, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
@@ -35,7 +35,11 @@ pub enum Happening {
     Keyframe,
     /// How fast to encode for this viewer, in bits per second.
     Estimate(u64),
+    /// The control channel is open.
+    ControlOpen,
     Control(String),
+    /// A picture of the viewer's own screen, and whether none before it were lost.
+    Picture(Arc<[u8]>, bool),
 }
 
 pub struct Peer {
@@ -230,10 +234,19 @@ impl Peer {
         let _ = writer.write(pt, Instant::now(), MediaTime::new(time_48khz, str0m::media::Frequency::FORTY_EIGHT_KHZ), packet.to_vec());
     }
 
-    pub fn send_control(&mut self, text: &str) {
+    pub fn send_control(&mut self, message: &Value) {
         if let Some(mut channel) = self.rtc.channel(self.control) {
-            if let Err(error) = channel.write(false, text.as_bytes()) {
+            if let Err(error) = channel.write(false, message.to_string().as_bytes()) {
                 log::debug!("Control message lost: {error}");
+            }
+        }
+    }
+
+    /// Asks the viewer for a key frame of its own screen.
+    pub fn ask_for_keyframe(&mut self) {
+        if let Some(mut writer) = self.rtc.writer(self.present) {
+            if let Err(error) = writer.request_keyframe(None, KeyframeRequestKind::Pli) {
+                log::debug!("No key frame asked: {error}");
             }
         }
     }
@@ -311,7 +324,8 @@ impl Peer {
                     happen(Happening::Control(text));
                 }
             }
-            Event::MediaData(data) if data.mid == self.present => {}
+            Event::ChannelOpen(id, _) if id == self.control => happen(Happening::ControlOpen),
+            Event::MediaData(data) if data.mid == self.present => happen(Happening::Picture(data.data, data.contiguous)),
             _ => {}
         }
     }

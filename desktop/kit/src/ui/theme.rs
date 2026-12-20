@@ -36,7 +36,7 @@ pub fn semibold(size: f32) -> FontId {
 }
 
 /// Geist, as shipped with the phone app (SIL Open Font License).
-const GEIST: &[u8] = include_bytes!("../../../../app/src/main/res/font/geist.ttf");
+const GEIST: &[u8] = include_bytes!("../../assets/geist.ttf");
 
 /// Installs Geist at the three weights the design uses: 400 for text, 500 for labels, 600 for headings.
 pub fn install(ctx: &egui::Context) {

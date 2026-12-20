@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows, which finds the phone by itself and can also show the PC's screen on the phone.
+Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, the clipboard, and the PC's sound on the phone.
 
 ## Use it
 
@@ -9,7 +9,7 @@ Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-F
 3. Open Lumen and tap **Go live**. Allow screen capture.
 4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
 
-A saved PC connects without the PIN from then on, as soon as you go live. The phone lists saved PCs under **Saved PCs**; tap **Forget** to make one ask for the PIN again. A new PIN doesn't affect saved PCs.
+A saved PC connects without the PIN from then on, as soon as you go live. The phone lists saved PCs in its settings (the gear) under **Saved PCs**; tap **Forget** to make one ask for the PIN again. A new PIN, under **Screen sharing**, doesn't affect saved PCs.
 
 The page reconnects by itself if Wi-Fi drops or sharing restarts. Tap **Stop sharing**, or use **Stop** in the notification, to end sharing.
 
@@ -19,7 +19,7 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
-- The phone app checks when it opens, at most every six hours. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Updating isn't possible while sharing.
+- The phone app checks when it opens, at most every six hours. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
 - The desktop app, when installed with Lumen Setup, checks a few seconds after it starts and then every six hours. It downloads the new setup in the background, checks its SHA-256, and shows **Restart** in the phone list. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
 
 Both ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
@@ -36,27 +36,46 @@ Windows may ask whether Lumen can use the network the first time it starts. Lume
 
 ### Phone sound
 
-Lumen sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. Lumen never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Send phone sound** before going live.
+Lumen sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. Lumen never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Phone sound** under **Screen sharing** in the phone's settings before going live.
 
 The sound is not held back to line up with the picture, because that would delay the picture by a few hundred milliseconds. On a typical Wi-Fi network it plays within about a tenth of a second of the picture.
 
 On the PC, the speaker button in the toolbar mutes the phone (**M**) and the slider sets its volume; when the controls are in a column, point at the button to show the slider. Browsers start a new page silent until you click it; the page shows a button for that.
 
+### Keep the phone and the PC in touch
+
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and in the desktop app's settings. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+
+Notifications need Android's notification access, which the phone app offers to open once a PC is saved.
+
+### Use the phone as the PC's speaker
+
+A linked phone can play what the PC plays. Start it from either side:
+
+- On the PC: click the speaker button next to the phone in the Lumen window, pick **Play this PC's sound on** the phone in the notification-area menu, or turn on **Play this PC's sound on it** in the settings.
+- On the phone: tap **Play** next to the PC's name on Lumen's home screen.
+
+The PC keeps its own default speakers and microphone. Lumen copies the sound Windows plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later.
+
+The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. The sound arrives a little later than on the PC, because the phone holds a short reserve against Wi-Fi hiccups: fine for music, and noticeable in videos and games. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
+
+Starting it from the PC while Lumen isn't open on the phone may need one tap on the phone: Android 12 and later let an app in the background start playing only after the person agrees, so Lumen shows a notification that asks.
+
 ### Show your PC on the phone
 
 In the desktop app, the toolbar has a button with a monitor and a phone. Pick a screen or window and it appears full screen on the phone; Lumen pops up on the phone, or shows a notification to tap. Stop it from the PC, or with **Stop** on the phone. While a whole screen is shown, the phone's picture is hidden in its window, because it would show itself again and again.
 
-This needs a secure page, so a browser can only do it when the viewer is opened as `localhost` (for example through `adb forward`). The PC's sound is not sent.
+This needs a secure page, so a browser can only do it when the viewer is opened as `localhost` (for example through `adb forward`). The PC's sound is not sent with it; to hear it on the phone, use the phone as the PC's speaker.
 
 ### Control the phone from your PC
 
 The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and Recents buttons. This uses an Android accessibility service, so it is off until you turn it on:
 
-1. In Lumen on the phone, tap **Set up** under **Control**. Android's Accessibility settings open.
+1. In Lumen on the phone, open the settings (the gear), then **Control from your PC**, and tap **Set up**. Android's Accessibility settings open.
 2. Choose **Lumen** (on some phones it is under **Installed apps** or **Downloaded apps**) and turn it on.
 3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again.
 
-Lumen's **Allow control from your PC** switch turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
+The **Allow control** switch on the same page turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
 
 In the viewer (the desktop app or a browser), the pointer button in the toolbar turns control on and off for that window. While it is on:
 
@@ -71,7 +90,7 @@ Lumen's accessibility service reads only the text box you type into, and only wh
 
 ### Quality
 
-The **Maximum** preset streams at the phone's native resolution, at the highest frame rate the phone offers, and up to 50 Mbps. **High** (1080p, 60 fps, 16 Mbps) and **Balanced** (720p, 30 fps, 8 Mbps) suit busy networks. The bitrate adapts to the network automatically. Older phones can hit their encoder's limit before the network's: for example, a 2018 Galaxy A7 reaches about 20 to 28 fps during fast scrolling at full resolution.
+Under **Screen sharing** in the phone's settings you choose the resolution, the frame rate and the top quality in Mbps. Native resolution, the highest frame rate and 50 Mbps look best; 1080p at 60 fps and 16 Mbps, or 720p at 30 fps and 8 Mbps, suit busy networks. The bitrate adapts to the network by itself. Older phones can hit their encoder's limit before the network's: for example, a 2018 Galaxy A7 reaches about 20 to 28 fps during fast scrolling at full resolution.
 
 #### 90 and 120 fps
 
@@ -81,47 +100,53 @@ Lumen offers 90 or 120 fps when both the screen and the hardware encoder support
 - Android sends a frame only when the screen changes, so a still screen reads low. Scroll or play a game to see the full rate.
 - The PC shows at most its own monitor's refresh rate. In the browser, open the stats panel: **Received** is what arrives from the phone, **Shown** is what the browser painted, and **Display** is the monitor's refresh rate.
 
-The phone app shows the frame rate and bitrate it is really sending, measured by WebRTC, with a one-minute graph.
+While a PC watches, the phone app shows the frame rate and bitrate it is really sending, with a one-minute graph.
 
 ## Network notes
 
-- Media goes directly from the phone to the PC over UDP (IPv4 or IPv6). If the PC blocks inbound UDP, the browser uses a TCP connection to the phone instead.
+- Media goes directly from the phone to the PC over UDP (IPv4 or IPv6). If the page connects but no picture comes, allow UDP between the two in the PC's firewall or the router.
 - A VPN or "local VPN" ad blocker on the phone (for example AdGuard) can capture Lumen's traffic. If the page never shows video, exclude Lumen in that app, or pause it while sharing.
 - The viewer page needs the PIN. After 5 wrong PINs from one address (or 20 in total), PIN entry is locked for a minute.
 - A saved PC gets a random 256-bit key from the phone and sends it instead of the PIN. The phone stores only a SHA-256 hash of each key, keeps up to 20 saved PCs (dropping the one unseen the longest), and lets saved PCs in even while PIN entry is locked.
-- While live, the phone announces itself on the network over mDNS as `_lumen._tcp`, with its name and a random ID that the desktop app uses to recognise it. The ID is created on the phone and only shared on the local network.
+- While it is live or linked to PCs, the phone announces itself on the network over mDNS as `_lumen._tcp`, with its name and a random ID that the desktop app uses to recognise it. The ID is created on the phone and only shared on the local network.
 
 ## Build
 
-Requirements: JDK 17 and the Android SDK with platform 37.
+### Phone app
+
+The phone app is native Rust too: its screens are drawn with OpenGL ES through egui, Android's own encoder and decoder handle the video, and a few small Java classes cover what Android starts by name, such as services and the activity. Requirements: Rust (stable) with the Android targets, [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), JDK 17, and the Android SDK with platform 37 and NDK 28.2.13676358.
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk --locked
+.\gradlew.bat :phone:testDebugUnitTest :phone:lintDebug :phone:assembleRelease
 ```
 
-The APK is written to `app/build/outputs/apk/release/app-release.apk`. To sign with your own key, create an untracked `keystore.properties` next to `settings.gradle.kts` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without that file, the release build is signed with the local debug key.
+The APK is written to `phone/android/build/outputs/apk/release/phone-release.apk`. `:phone:assembleDebug` builds only for arm64 unless you pass `-Plumen.abis=x86_64` or another list. Most of the logic has no Android in it, so `cargo test -p lumen-phone` tests it on the PC.
+
+ To sign with your own key, create an untracked `keystore.properties` next to `settings.gradle.kts` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without that file, the release build is signed with the local debug key.
 
 ### Desktop app
 
-The desktop app is native Rust: its windows are drawn with Direct3D 11 through [egui](https://github.com/emilk/egui), video is decoded and encoded by Media Foundation on the graphics card, and there is no web view. Requirements: Rust (stable) and Node.js 20 or later, which runs the build script.
+The desktop app's windows are drawn with Direct3D 11 through [egui](https://github.com/emilk/egui), video is decoded and encoded by Media Foundation on the graphics card, and there is no web view. Requirements: Rust (stable) and Node.js 20 or later, which runs the build script.
 
 ```powershell
 cd desktop
 node scripts/build-installer.mjs
 ```
 
-The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `desktop/kit` is what both draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it.
+The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it.
 
 The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `app/build.gradle.kts`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit` and `desktop/installer`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit` and `desktop/installer`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
 
 To cut a release:
 
-1. Raise `versionCode` and set `versionName` in `app/build.gradle.kts`.
-2. Set the same version in `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml` and `desktop/installer/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
+1. Raise `versionCode` and set `versionName` in `phone/android/build.gradle.kts`.
+2. Set the same version in `phone/Cargo.toml`, `link/Cargo.toml`, `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml` and `desktop/installer/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
 3. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
 4. Commit, then tag and push: `git tag v1.1.1 && git push origin main v1.1.1`.
 
@@ -133,16 +158,16 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Libraries
 
-- [WebRTC for Android](https://github.com/webrtc-sdk/android) (`io.github.webrtc-sdk:android`): capture, encoding, transport.
-- [Ktor](https://ktor.io) (CIO engine, WebSockets): the viewer page and signaling.
-- Jetpack Compose and Material 3: the phone UI.
-- [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture.
-- [str0m](https://github.com/algesten/str0m): WebRTC in the desktop app.
+- [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture. The phone app's screens use egui and winit too, with [glutin](https://github.com/rust-windowing/glutin) for OpenGL ES.
+- [str0m](https://github.com/algesten/str0m): WebRTC in both apps.
+- [tokio](https://tokio.rs) and [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite): the network side of both apps.
+- [unsafe-libopus](https://crates.io/crates/unsafe-libopus) and [cpal](https://github.com/RustAudio/cpal): sound.
+- [jni](https://github.com/jni-rs/jni-rs) and [ndk](https://github.com/rust-mobile/ndk): Android from Rust.
 - [mdns-sd](https://crates.io/crates/mdns-sd), [reqwest](https://crates.io/crates/reqwest) and [if-addrs](https://crates.io/crates/if-addrs): finding phones on the network. reqwest and [sha2](https://crates.io/crates/sha2) also fetch and check updates.
 
 ## Font
 
-The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `app/src/main/assets/licenses/geist-ofl.txt`.
+The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `phone/android/src/main/assets/licenses/geist-ofl.txt`.
 
 ## License
 

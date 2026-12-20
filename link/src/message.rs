@@ -14,6 +14,8 @@ pub mod features {
     pub const STATUS: &str = "status";
     /// The phone rings when asked, to be found.
     pub const RING: &str = "ring";
+    /// The phone can play the PC's sound; the PC can send it.
+    pub const SPEAKER: &str = "speaker";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,6 +47,12 @@ pub enum Message {
     Open { key: String },
     /// From the PC: ring the phone at full volume to find it, or stop.
     Ring { on: bool },
+    /// The phone as the PC's speaker. From the PC: its sound follows (`on`), or has stopped. From the phone: it
+    /// asks for the PC's sound, or wants no more of it. The phone answers an `on` it can't follow with an off.
+    Speaker { on: bool },
+    /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz stereo) in base64. Nothing is
+    /// sent while the PC is silent.
+    Sound { data: String },
     Ping,
     Pong,
     /// A message this side does not know.
@@ -182,6 +190,15 @@ mod tests {
         assert_eq!(text, r#"{"type":"notification-removed","key":"k"}"#);
         let text = serde_json::to_string(&Message::Status(Status { battery: Some(80), charging: true, dnd: false })).unwrap();
         assert_eq!(text, r#"{"type":"status","battery":80,"charging":true,"dnd":false}"#);
+    }
+
+    #[test]
+    fn the_speaker_messages_read_as_documented() {
+        let text = serde_json::to_string(&Message::Speaker { on: true }).unwrap();
+        assert_eq!(text, r#"{"type":"speaker","on":true}"#);
+        let message: Message = serde_json::from_str(r#"{"type":"sound","data":"+P/+"}"#).unwrap();
+        let Message::Sound { data } = message else { panic!("not sound") };
+        assert_eq!(base64::decode(&data).as_deref(), Some(&[0xf8, 0xff, 0xfe][..]));
     }
 
     #[test]

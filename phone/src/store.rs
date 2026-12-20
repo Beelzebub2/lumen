@@ -84,6 +84,8 @@ pub struct Settings {
     pub status: bool,
     /// Whether a PC may make this phone ring to find it.
     pub ring: bool,
+    /// Whether this phone may play a linked PC's sound, as its speaker.
+    pub speaker: bool,
 
     /// Whether the Kotlin app's settings were brought over (done once).
     pub imported: bool,
@@ -111,6 +113,7 @@ impl Default for Settings {
             hide_notification_tip: false,
             status: true,
             ring: true,
+            speaker: true,
             imported: false,
         }
     }
@@ -137,6 +140,42 @@ impl Settings {
             changed = true;
         }
         changed
+    }
+}
+
+impl Settings {
+    /// Reads the Kotlin app's preferences. Anything missing or unreadable keeps its value.
+    fn take_over(&mut self, old: &serde_json::Value) {
+        let text = |name: &str| old[name].as_str();
+        if let Some(id) = text("device_id").filter(|id| is_device_id(id)) {
+            self.id = id.into();
+        }
+        if let Some(pin) = text("pin").filter(|pin| is_pin(pin)) {
+            self.pin = pin.into();
+        }
+        match text("resolution") {
+            Some("NATIVE") => self.resolution = Resolution::Native,
+            Some("P1440") => self.resolution = Resolution::P1440,
+            Some("P1080") => self.resolution = Resolution::P1080,
+            Some("P720") => self.resolution = Resolution::P720,
+            _ => {}
+        }
+        let number = |name: &str, prefix: &str| text(name).and_then(|value| value.strip_prefix(prefix)).and_then(|value| value.parse::<u32>().ok());
+        if let Some(fps) = number("fps", "FPS").filter(|fps| FRAME_RATES.contains(fps)) {
+            self.fps = fps;
+        }
+        if let Some(mbps) = number("bitrate", "MBPS").filter(|mbps| BITRATES_MBPS.contains(mbps)) {
+            self.bitrate_mbps = mbps;
+        }
+        if let Some(sound) = old["sound"].as_bool() {
+            self.sound = sound;
+        }
+        if let Some(control) = old["control"].as_bool() {
+            self.control = control;
+        }
+        if let Some(pcs) = text("saved_pcs").map(crate::gate::decode_legacy).filter(|pcs| !pcs.is_empty()) {
+            self.pcs = pcs;
+        }
     }
 }
 
@@ -179,6 +218,22 @@ impl Store {
             store.save(&store.settings.lock().unwrap());
         }
         store
+    }
+
+    /// Takes over what the Kotlin app (Lumen 1.3 and older) kept, the first time this version runs: `old` reads it,
+    /// as a JSON object of its preferences.
+    pub fn import(&self, old: impl FnOnce() -> Option<String>) {
+        if self.settings.lock().unwrap().imported {
+            return;
+        }
+        let old = old();
+        self.update(|settings| {
+            if let Some(old) = old.as_deref().and_then(|old| serde_json::from_str::<serde_json::Value>(old).ok()) {
+                settings.take_over(&old);
+                log::info!("Took over the settings of an older Lumen, {} saved PCs among them", settings.pcs.len());
+            }
+            settings.imported = true;
+        });
     }
 
     pub fn get(&self) -> Settings {
@@ -262,6 +317,41 @@ mod tests {
         store.update(|settings| settings.sound = false);
         assert!(!Store::open(&dir).get().sound);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn takes_over_the_kotlin_apps_settings_once() {
+        let dir = std::env::temp_dir().join(format!("lumen-phone-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = "ab".repeat(32);
+        let old = serde_json::json!({
+            "device_id": "0b1c2d3e-0000-4000-8000-123456789abc",
+            "pin": "135790",
+            "resolution": "P1080",
+            "fps": "FPS120",
+            "bitrate": "MBPS30",
+            "sound": false,
+            "control": false,
+            "saved_pcs": format!("pc-1\t{hash}\t1000\t2000\tDesk"),
+        });
+        let store = Store::open(&dir);
+        store.import(|| Some(old.to_string()));
+        let settings = Store::open(&dir).get();
+        assert_eq!((settings.id.as_str(), settings.pin.as_str()), ("0b1c2d3e-0000-4000-8000-123456789abc", "135790"));
+        assert_eq!((settings.resolution, settings.fps, settings.bitrate_mbps), (Resolution::P1080, 120, 30));
+        assert!(!settings.sound && !settings.control && settings.imported);
+        // Only once: what the person changes afterwards stays.
+        store.update(|settings| settings.pin = "246802".into());
+        store.import(|| panic!("asked again"));
+        assert_eq!(store.get().pin, "246802");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_its_own_values_where_the_old_ones_are_unreadable() {
+        let mut settings = Settings::default();
+        settings.take_over(&serde_json::json!({ "pin": "12", "fps": "FPS75", "resolution": 3, "sound": "yes", "saved_pcs": "" }));
+        assert_eq!(settings, Settings::default());
     }
 
     #[test]

@@ -15,7 +15,6 @@ use crate::sizing;
 
 /// What the encoder was set up with, kept to adapt the bitrate later.
 pub struct Plan {
-    pub fps: u32,
     pub min_bitrate: u32,
     pub max_bitrate: u32,
     pub start_bitrate: u32,
@@ -124,7 +123,7 @@ fn open_encoder(core: &Core) -> Result<(Encoder, Plan, (u32, u32, u32)), String>
         jvm::call_bool("encoderTakes", "(III)Z", &[JValue::Int(w as i32), JValue::Int(h as i32), JValue::Int(check_fps)]).unwrap_or(true)
     });
     let encoder = Encoder::new(capture_width, capture_height, fps, start_bitrate, core.frames.clone())?;
-    Ok((encoder, Plan { fps, min_bitrate, max_bitrate, start_bitrate }, (width, height, dpi)))
+    Ok((encoder, Plan { min_bitrate, max_bitrate, start_bitrate }, (width, height, dpi)))
 }
 
 /// Points the virtual display at the encoder's surface.
@@ -139,12 +138,21 @@ fn show(encoder: &Encoder, dpi: u32) -> bool {
     .unwrap_or(false)
 }
 
-fn describe(core: &Core) {
+/// Brings the notification up to date while sharing.
+pub fn describe(core: &Core) {
+    if !core.sharing() {
+        return;
+    }
     let pin = core.store.get().pin;
-    let text = match core.url() {
+    let mut text = match core.url() {
         Some(url) => format!("Open {url} on your PC · PIN {pin}"),
         None => "Connect to Wi-Fi to watch on your PC".to_string(),
     };
+    match core.state().viewers.len() {
+        0 => {}
+        1 => text.push_str(" · 1 viewer"),
+        count => text.push_str(&format!(" · {count} viewers")),
+    }
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
         let (title, text) = (env.new_string("Sharing your screen")?, env.new_string(text)?);
