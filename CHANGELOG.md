@@ -14,7 +14,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Changed
 
 - The phone app is now a native Rust app, like the desktop app. Kotlin, Jetpack Compose and the bundled copy of Google's WebRTC are gone; the screens are drawn with OpenGL ES, and WebRTC runs inside Lumen's own code. Settings, the PIN and saved PCs carry over, and the update installs over the old app as usual.
-- The phone's settings moved from the home screen to their own pages, behind the gear: screen sharing, link, control from your PC, and saved PCs. The Maximum, High and Balanced presets are gone: pick the resolution, frame rate and top quality there directly.
+- The phone's settings moved from the home screen to their own pages, behind the settings button: screen sharing, link, control from your PC, and saved PCs. The Maximum, High and Balanced presets are gone: pick the resolution, frame rate and top quality there directly.
 
 ### Removed
 
