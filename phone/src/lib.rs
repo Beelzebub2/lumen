@@ -5,16 +5,21 @@
 //! What runs only on the phone sits behind `cfg(target_os = "android")`; the rest is plain Rust and tested on the
 //! PC with `cargo test -p lumen-phone`.
 
+pub mod command;
 pub mod gate;
+pub mod meter;
 pub mod net;
 pub mod privacy;
 pub mod rate;
+pub mod releases;
 pub mod sizing;
 pub mod store;
 pub mod ui;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod control;
 #[cfg(target_os = "android")]
 pub mod core;
 #[cfg(target_os = "android")]
@@ -26,6 +31,8 @@ mod link;
 #[cfg(target_os = "android")]
 mod peer;
 #[cfg(target_os = "android")]
+mod present;
+#[cfg(target_os = "android")]
 mod share;
 #[cfg(target_os = "android")]
 mod server;
@@ -33,6 +40,10 @@ mod server;
 mod signal;
 #[cfg(target_os = "android")]
 mod sound;
+#[cfg(target_os = "android")]
+mod speaker;
+#[cfg(target_os = "android")]
+mod updates;
 
 /// Sends `log` to Android's log, tagged Lumen, and panics with it; once.
 #[cfg(target_os = "android")]

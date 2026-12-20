@@ -6,15 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use jni::objects::{JByteBuffer, JClass};
 use jni::JNIEnv;
+use lumen_kit::sound::{BLOCK_FRAMES, CHANNELS};
 
 use crate::core;
 use crate::jvm;
-
-pub const RATE: u32 = 48_000;
-const CHANNELS: usize = 2;
-const BLOCK_FRAMES: usize = RATE as usize / 50;
-/// Stereo music at what the viewer page asks for.
-const BITRATE: i32 = 128_000;
 
 /// 20 ms of Opus and when it starts, in 48 kHz samples.
 #[derive(Clone, Debug)]
@@ -24,37 +19,20 @@ pub struct Packet {
 }
 
 struct Encoder {
-    state: *mut unsafe_libopus::OpusEncoder,
+    opus: lumen_kit::sound::Encoder,
     time: u64,
 }
 
-// The encoder is only ever used behind the mutex below.
-unsafe impl Send for Encoder {}
-
 impl Encoder {
     fn new() -> Option<Encoder> {
-        let mut error = 0;
-        let state = unsafe { unsafe_libopus::opus_encoder_create(RATE as i32, CHANNELS as i32, unsafe_libopus::OPUS_APPLICATION_AUDIO, &mut error) };
-        if state.is_null() || error != 0 {
-            log::warn!("No Opus encoder: {error}");
-            return None;
-        }
-        unsafe { unsafe_libopus::opus_encoder_ctl!(state, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, BITRATE) };
-        Some(Encoder { state, time: 0 })
+        Some(Encoder { opus: lumen_kit::sound::Encoder::new()?, time: 0 })
     }
 
     fn encode(&mut self, pcm: &[i16]) -> Option<Packet> {
-        let mut out = [0u8; 1500];
-        let size = unsafe { unsafe_libopus::opus_encode(self.state, pcm.as_ptr(), BLOCK_FRAMES as i32, out.as_mut_ptr(), out.len() as i32) };
+        let data = self.opus.encode(pcm);
         let time = self.time;
         self.time += BLOCK_FRAMES as u64;
-        (size > 0).then(|| Packet { data: out[..size as usize].into(), time })
-    }
-}
-
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        unsafe { unsafe_libopus::opus_encoder_destroy(self.state) };
+        data.map(|data| Packet { data: data.into(), time })
     }
 }
 

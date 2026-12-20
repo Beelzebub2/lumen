@@ -2,7 +2,7 @@
 
 Lumen started as a screen viewer: the phone shares, the PC watches. Link adds what a phone companion app should
 do the rest of the time, without the screen being shared: the phone's notifications on the PC, one clipboard for
-both, the phone's battery at a glance, and a way to ring a lost phone. It must feel better than the usual
+both, the phone's battery at a glance, a way to ring a lost phone, and the PC's sound on the phone. It must feel better than the usual
 companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
 phone unless the person turned it on, and what reaches the PC is encrypted end to end.
 
@@ -14,6 +14,7 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | Clipboard | Sends what was copied when Lumen comes to the front (Android 10+ hides the clipboard from apps in the background), and text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard | Watches the clipboard and sends copied text; puts the phone's text on the PC's clipboard |
 | Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's row in the main window and in the notification-area menu |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring phone" in the phone's menu |
+| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what Windows plays on its own speakers, without Lumen's own sound, and sends it; on and off in the phone's menu and settings |
 | Screen | Unchanged: Go live, Show this PC, control | Unchanged |
 
 Later, on the same connection: files both ways, text messages (SMS), calls, photos. The protocol keeps unknown
@@ -43,6 +44,11 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
 
+- The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
+  notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
+  include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
+  playback on the phone can't be captured by other apps.
+
 ## How the phone and the PC talk
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
@@ -68,6 +74,15 @@ phone and that PC know the hash. "key" below means that hash.
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
 it does not know. Each side sends `ping` after 20 seconds of silence and drops the link after 45.
 
+### Sound
+
+Both sides list `speaker` in `hello` when they can do it. `{"type":"speaker","on":true}` starts the sound: the PC sends
+it before its first packet, and a phone that wants the sound sends it and gets the same message back. Either side ends
+it with `"on":false`. Each `{"type":"sound","data":<base64>}` holds one 20 ms Opus packet, 48 kHz stereo at about
+128 kbps. The PC sends nothing once it has been silent for a second, and starts again with the next sound. The phone
+plays from a short reserve that grows when Wi-Fi stutters. When the link drops, both sides remember: the sound goes on
+if the PC is back within 90 seconds.
+
 ### Known limits
 
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
@@ -87,7 +102,9 @@ running behind other apps. Every switch takes effect at once:
   new PIN.
 - Saved PCs: each PC with "Linked now", "Watching now" or when it was last seen; forget one, or all after a
   confirmation. Forgetting a PC, or turning Link off, ends its link at once.
-- Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; and the pages below.
+- Control from your PC: set up Android's accessibility service, then allow control or not.
+- Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
+  pages below.
 - Notifications: notification access (opens Android's switch for Lumen), send notifications, show private
   content, and the list of apps with a switch each.
 - Clipboard: sync the clipboard, and keep sensitive copies on the phone.
@@ -101,7 +118,7 @@ One Settings window, opened from the main window and the notification-area menu:
 
 - General: start Lumen when you sign in, keep it running in the notification area when its window is closed,
   open saved phones when they go live, check for updates.
-- Phones: each saved phone with its battery and link state; link it or not; forget it.
+- Phones: each saved phone with its battery and link state; link it or not; play this PC's sound on it; forget it.
 - Notifications: show phone notifications; hide their text; show nothing while presenting or in focus mode,
   or while showing this PC on the phone; hide text while the PC is locked; play a sound; muted apps; clear the
   list.
@@ -118,6 +135,8 @@ One Settings window, opened from the main window and the notification-area menu:
   feeding the clipboard and notifications modules.
 - `desktop/app/src/settings_window.rs`: the Settings window. `desktop/app/src/tray.rs`: the notification-area
   icon and the window that receives clipboard and session messages.
+- `desktop/app/src/media/pc_sound.rs`: copies what the PC plays. `phone/src/speaker.rs` plays it, and
+  `desktop/kit/src/sound.rs` holds the Opus codec and the playback reserve both apps use.
 - `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
   clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
   `phone/src/ui.rs`: the phone's home and settings screens.

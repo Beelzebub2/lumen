@@ -5,6 +5,7 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,6 +14,7 @@ import java.util.List;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.window.OnBackInvokedDispatcher;
 
 /**
  * Lumen's only activity. NativeActivity hands its window and input to libLumen.so, which draws the whole UI.
@@ -58,12 +60,38 @@ public class LumenActivity extends NativeActivity {
             }
             return view.onApplyWindowInsets(insets);
         });
+        // From Android 13 on, Back comes this way. Before that it is a key like any other, which Rust reads.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, LumenActivity::back);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         shown = this;
+        confirmUpdate();
+    }
+
+    /** Opens Android's confirmation for an update Lumen downloaded, once Lumen is in front. */
+    static void confirmUpdate() {
+        LumenActivity activity = shown;
+        if (activity == null) return;
+        Intent confirm = Updates.takeConfirmation();
+        if (confirm == null) return;
+        try {
+            activity.startActivity(confirm);
+        } catch (RuntimeException e) {
+            Bridge.updateFailed("Android couldn't install the update.");
+        }
+    }
+
+    /** Opens the PC's screen; false when Lumen isn't in front. */
+    static boolean openPresentation() {
+        LumenActivity activity = shown;
+        if (activity == null) return false;
+        activity.startActivity(new Intent(activity, PresentActivity.class));
+        return true;
     }
 
     @Override
@@ -79,16 +107,16 @@ public class LumenActivity extends NativeActivity {
         super.onPause();
     }
 
-    /**
-     * Starts sharing: asks for the notification and audio permissions the first time, then for Android's screen
-     * capture consent. False when Lumen isn't on screen to ask.
-     */
     /** Back on the home screen: Lumen goes behind the other apps and keeps running, as Home would do. */
     static void leave() {
         LumenActivity activity = shown;
         if (activity != null) activity.runOnUiThread(() -> activity.moveTaskToBack(true));
     }
 
+    /**
+     * Starts sharing: asks for the notification and audio permissions the first time, then for Android's screen
+     * capture consent. False when Lumen isn't on screen to ask.
+     */
     static boolean requestCapture(boolean sound) {
         LumenActivity activity = shown;
         if (activity == null) return false;
@@ -120,7 +148,15 @@ public class LumenActivity extends NativeActivity {
 
     private void askCapture() {
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
-        startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE);
+        // Lumen shares the whole screen: skip the single-app choice Android's dialog would start with.
+        Intent consent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            : manager.createScreenCaptureIntent();
+        try {
+            startActivityForResult(consent, CAPTURE);
+        } catch (RuntimeException e) {
+            Bridge.captureFailed("Screen capture is not available on this phone.");
+        }
     }
 
     @Override
@@ -133,6 +169,9 @@ public class LumenActivity extends NativeActivity {
             Bridge.captureFailed(null);
         }
     }
+
+    /** Back was pressed or swiped. */
+    private static native void back();
 
     /** The space the system bars, the display cutout and the keyboard take at each edge, in pixels. */
     private static native void setInsets(int left, int top, int right, int bottom);

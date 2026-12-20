@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics,
     LoadImageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    LR_DEFAULTCOLOR, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_NULL, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
@@ -30,14 +30,19 @@ const WTS_SESSION_UNLOCK: usize = 8;
 const OPEN: usize = 1;
 const SETTINGS: usize = 2;
 const QUIT: usize = 3;
-/// Ring phone `n` of the menu's list is `RING + n`.
+/// Ring phone `n` of the menu's list is `RING + n`; play this PC's sound on it, `SPEAKER + n`.
 const RING: usize = 100;
+const SPEAKER: usize = 200;
+/// The most phones the menu lists.
+const LISTED: usize = 20;
 
 #[derive(Debug)]
 pub enum TrayEvent {
     Open,
     Settings,
     Ring(String),
+    /// Play this PC's sound on that phone, or stop.
+    Speaker(String, bool),
     Quit,
     /// The clipboard's content changed.
     Clipboard,
@@ -45,10 +50,21 @@ pub enum TrayEvent {
     Locked(bool),
 }
 
+/// A linked phone, and what the menu offers for it.
+#[derive(Clone, Debug)]
+pub struct TrayPhone {
+    pub id: String,
+    pub name: String,
+    pub rings: bool,
+    /// It can play this PC's sound.
+    pub plays: bool,
+    /// It plays this PC's sound now.
+    pub speaker: bool,
+}
+
 /// Where the window procedure sends what happened.
 static EVENTS: OnceLock<Box<dyn Fn(TrayEvent) + Send + Sync>> = OnceLock::new();
-/// The linked phones the menu offers to ring: (id, name).
-static PHONES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static PHONES: Mutex<Vec<TrayPhone>> = Mutex::new(Vec::new());
 /// Sent to every top-level window when Explorer restarts; the icon must then be added again.
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -83,8 +99,8 @@ impl Tray {
         self.window
     }
 
-    /// The phones "Ring" is offered for.
-    pub fn set_phones(&self, phones: Vec<(String, String)>) {
+    /// The linked phones the menu lists.
+    pub fn set_phones(&self, phones: Vec<TrayPhone>) {
         *PHONES.lock().unwrap() = phones;
     }
 
@@ -169,10 +185,18 @@ fn menu(window: HWND) {
         if phones.is_empty() {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("No phone is linked"));
         }
-        for (index, (_, name)) in phones.iter().enumerate().take(20) {
+        for (index, phone) in phones.iter().enumerate().take(LISTED) {
             // An ampersand marks a menu shortcut; a real one is written twice.
-            let label = HSTRING::from(format!("Ring {}", name.replace('&', "&&")));
-            let _ = AppendMenuW(menu, MF_STRING, RING + index, &label);
+            let name = phone.name.replace('&', "&&");
+            if phone.plays || phone.speaker {
+                let label = HSTRING::from(format!("Play this PC's sound on {name}"));
+                let check = if phone.speaker { MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(menu, MF_STRING | check, SPEAKER + index, &label);
+            }
+            if phone.rings {
+                let label = HSTRING::from(format!("Ring {name}"));
+                let _ = AppendMenuW(menu, MF_STRING, RING + index, &label);
+            }
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Lumen"));
@@ -187,9 +211,14 @@ fn menu(window: HWND) {
             OPEN => send(TrayEvent::Open),
             SETTINGS => send(TrayEvent::Settings),
             QUIT => send(TrayEvent::Quit),
+            speaker if speaker >= SPEAKER => {
+                if let Some(phone) = phones.get(speaker - SPEAKER) {
+                    send(TrayEvent::Speaker(phone.id.clone(), !phone.speaker));
+                }
+            }
             ring if ring >= RING => {
-                if let Some((id, _)) = phones.get(ring - RING) {
-                    send(TrayEvent::Ring(id.clone()));
+                if let Some(phone) = phones.get(ring - RING) {
+                    send(TrayEvent::Ring(phone.id.clone()));
                 }
             }
             _ => {}

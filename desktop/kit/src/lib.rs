@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 pub mod gfx;
+#[cfg(feature = "sound")]
+pub mod sound;
 #[cfg(windows)]
 pub mod system;
 pub mod ui;

@@ -23,8 +23,8 @@ android {
         applicationId = "dev.lumen.screencast"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 6
-        versionName = "1.3.0"
+        versionCode = 7
+        versionName = "1.4.0"
     }
 
     signingConfigs {
@@ -71,6 +71,10 @@ android {
 // -Plumen.abis asks for (arm64-v8a by default), to keep the edit-build-run loop short.
 val releaseAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 val debugAbis = (findProperty("lumen.abis") as String?)?.split(",")?.map { it.trim() } ?: listOf("arm64-v8a")
+
+dependencies {
+    testImplementation(libs.junit)
+}
 
 fun cargoTask(name: String, release: Boolean, abis: List<String>) = tasks.register<Exec>(name) {
     group = "build"

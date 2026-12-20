@@ -18,7 +18,7 @@ use winit::window::{Fullscreen, Window, WindowLevel};
 
 use crate::discovery::Phone;
 use crate::gfx::video::Frame;
-use crate::media::sound::{Output, Sound};
+use crate::media::sound::{Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
 use crate::shared::Shared;
@@ -76,7 +76,7 @@ enum Message {
 /// Hands the session's video to the decoder thread.
 struct Sink {
     video: std::sync::mpsc::SyncSender<VideoFrame>,
-    sound: Arc<Sound>,
+    sound: Arc<Player>,
 }
 
 impl Media for Sink {
@@ -157,7 +157,7 @@ struct State {
     over_controls: bool,
     display_hz: Option<f32>,
 
-    sound: Arc<Sound>,
+    sound: Arc<Player>,
     /// The speakers, opened when the phone first sends sound.
     output: Option<Output>,
     /// When to try the speakers again after they went away.
@@ -236,7 +236,7 @@ impl Viewer {
             last_activity: Instant::now(),
             over_controls: false,
             display_hz: None,
-            sound: Sound::new(),
+            sound: Player::new(),
             output: None,
             output_retry: None,
             sound_on: false,
@@ -645,7 +645,7 @@ impl State {
 
     fn toggle_control(&mut self) {
         match self.control_phone.as_deref() {
-            Some("setup") => return self.toast("To control the phone, open Lumen on it and tap Set up under Control"),
+            Some("setup") => return self.toast("To control the phone, open Lumen's settings on it and set up Control from your PC"),
             Some("off") => return self.toast("Control is off on the phone. Turn it on under Control in Lumen."),
             _ => {}
         }

@@ -22,6 +22,7 @@ use crate::jvm;
 use crate::privacy::{self, Posted};
 use crate::server::Socket;
 use crate::signal::now_ms;
+use crate::speaker;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long text shared while no PC is linked waits for one.
@@ -65,24 +66,27 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     });
     let name = name.unwrap_or_else(|| "A PC".into());
     let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
-    core.change(|state| state.linked.push(LinkedPc { link: id, pc: pc_id.clone(), name: name.clone() }));
+    core.change(|state| state.linked.push(LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false }));
     log::info!("Linked to {name}");
 
     let mut out = core.link_out.subscribe();
-    let mut link = Link { session: &mut session, ws: &mut ws, pc: pc_id, wants: Wants::default(), icons_sent: BTreeSet::new() };
+    let mut link = Link { id, session: &mut session, ws: &mut ws, pc: pc_id, name: name.clone(), wants: Wants::default(), icons_sent: BTreeSet::new() };
     let result = link.run(core, &mut out).await;
     if let Err(error) = result {
         log::info!("Link to {name} ended: {error}");
     }
     core.change(|state| state.linked.retain(|linked| linked.link != id));
+    speaker::lost(core, id);
     let _ = ws.close(None).await;
 }
 
 struct Link<'a> {
+    id: u64,
     session: &'a mut lumen_link::Session,
     ws: &'a mut Socket,
     /// The saved PC's ID.
     pc: String,
+    name: String,
     wants: Wants,
     /// Apps whose icon this PC has.
     icons_sent: BTreeSet<String>,
@@ -94,6 +98,9 @@ impl Link<'_> {
         let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS];
         if settings.ring {
             can.push(features::RING);
+        }
+        if settings.speaker {
+            can.push(features::SPEAKER);
         }
         let hello = Hello {
             name: core.name.clone(),
@@ -129,7 +136,11 @@ impl Link<'_> {
                     // Link turned off, or this PC forgotten: the link ends now.
                     let settings = core.store.get();
                     if !settings.link || !settings.pcs.iter().any(|saved| saved.id == self.pc) {
+                        speaker::stopped(core, self.id);
                         return Ok(());
+                    }
+                    if !settings.speaker && core.state().speaker.is_some_and(|speaker| speaker.pc == self.pc) {
+                        speaker::stop(core);
                     }
                 }
                 _ = ping.tick() => {
@@ -179,6 +190,25 @@ impl Link<'_> {
             Message::Ring { on } if settings.ring || !on => {
                 jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
             }
+            Message::Hello(hello) => {
+                let (id, plays) = (self.id, hello.can(features::SPEAKER));
+                core.change(|state| {
+                    if let Some(linked) = state.linked.iter_mut().find(|linked| linked.link == id) {
+                        linked.plays = plays;
+                    }
+                });
+            }
+            Message::Speaker { on: true } => {
+                if !speaker::start(core, self.id, &self.pc, &self.name) {
+                    self.send(&Message::Speaker { on: false }).await?;
+                }
+            }
+            Message::Speaker { on: false } => speaker::stopped(core, self.id),
+            Message::Sound { data } => {
+                if let Some(packet) = lumen_link::message::base64::decode(&data) {
+                    speaker::push(self.id, &packet);
+                }
+            }
             Message::Ping => self.send(&Message::Pong).await?,
             _ => {}
         }
@@ -188,8 +218,12 @@ impl Link<'_> {
     /// Something from the phone: sent if this PC wants it and the settings let it go.
     async fn pass(&mut self, out: Out, core: &'static Core) -> Result<(), String> {
         let settings = core.store.get();
-        let Out { message, shared } = out;
+        let Out { message, shared, to } = out;
+        if to.is_some_and(|pc| pc != self.pc) {
+            return Ok(());
+        }
         match message {
+            Message::Speaker { .. } => self.send(&message).await,
             Message::Notification(mut notification) => {
                 if !(self.wants.notifications && settings.notifications) {
                     return Ok(());
@@ -385,6 +419,6 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, 
         core.link_state_mut(|state| state.shared = Some((Instant::now(), text)));
         return 0;
     }
-    let _ = core.link_out.send(Out { message: Message::Clip(Clip { text, sensitive: false }), shared: true });
+    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip { text, sensitive: false })) });
     linked as jint
 }

@@ -9,6 +9,7 @@ use lumen_kit::ui::widgets::{self, IconLook, Kind, Look};
 use lumen_kit::ui::{brand, theme};
 use lumen_link::Status;
 
+use crate::meter::{Meter, HISTORY};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Space the system bars take at each edge, in points: the UI keeps its controls out of them.
@@ -25,6 +26,7 @@ pub enum Screen {
     Home,
     Settings,
     Sharing,
+    Control,
     Pcs,
     Link,
     Notifications,
@@ -38,6 +40,7 @@ impl Screen {
             Screen::Home => "Lumen",
             Screen::Settings => "Settings",
             Screen::Sharing => "Screen sharing",
+            Screen::Control => "Control from your PC",
             Screen::Pcs => "Saved PCs",
             Screen::Link => "Link",
             Screen::Notifications => "Notifications",
@@ -91,6 +94,60 @@ impl Nav {
     }
 }
 
+/// How playing a PC's sound on this phone goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaking {
+    Playing,
+    /// Android wants a tap before Lumen may play in the background.
+    NeedsTap,
+    /// Muted while something else plays, such as a call.
+    Held,
+    /// The link dropped; the PC may come back.
+    Waiting,
+}
+
+impl Speaking {
+    pub fn describe(self, pc: &str) -> String {
+        match self {
+            Speaking::Playing => "This phone is its speaker.".to_string(),
+            Speaking::NeedsTap => "Android needs a tap before this phone may play.".to_string(),
+            Speaking::Held => "Muted while this phone plays something else.".to_string(),
+            Speaking::Waiting => format!("Waiting for {pc} to come back."),
+        }
+    }
+}
+
+/// Whether PCs watching this phone may control it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Control {
+    /// Lumen's accessibility service is off in Android's settings.
+    #[default]
+    Setup,
+    /// The service is on, but the person turned control off in Lumen.
+    Off,
+    On,
+}
+
+/// A newer Lumen, and how installing it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Update {
+    Available { version: String },
+    Downloading { version: String, percent: u8 },
+    /// Handed to Android, which may ask the person before it replaces the app.
+    Installing { version: String },
+    Failed { version: String, message: String },
+}
+
+/// A PC linked now.
+#[derive(Clone, Debug)]
+pub struct Linked {
+    /// The saved PC's ID.
+    pub id: String,
+    pub name: String,
+    /// It can play its sound here.
+    pub plays: bool,
+}
+
 /// What the screens show.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -101,8 +158,16 @@ pub struct View {
     pub viewers: Vec<String>,
     pub problem: Option<String>,
     pub settings: Settings,
-    /// PCs linked now: the saved PC's ID and name.
-    pub linked: Vec<(String, String)>,
+    pub linked: Vec<Linked>,
+    /// The PC whose sound plays here, by name.
+    pub speaker: Option<(String, Speaking)>,
+    /// The PC that shows its screen here, by name.
+    pub presenting: Option<String>,
+    pub update: Option<Update>,
+    pub control: Control,
+    /// Android keeps accessibility off for apps from a file until the person allows restricted settings.
+    pub restricted_settings: bool,
+    pub meter: Meter,
     pub status: Option<Status>,
     /// Whether Android lets Lumen read notifications.
     pub notification_access: bool,
@@ -121,6 +186,20 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
+    /// Copy the address for the PC's browser, or send it with another app.
+    CopyLink,
+    SendLink,
+    /// Ask a linked PC, by its ID, to play its sound here.
+    Play(String),
+    /// Start playing now that the person tapped.
+    PlayNow,
+    StopPlaying,
+    /// View the PC's screen.
+    Present,
+    Update,
+    /// Open Android's Accessibility settings, or its page about Lumen.
+    Accessibility,
+    AppInfo,
 }
 
 fn change(action: &mut Option<Action>, change: impl FnOnce(&mut Settings) + Send + 'static) {
@@ -156,69 +235,207 @@ pub fn draw(ui: &mut Ui, insets: Insets, nav: &mut Nav, view: &View) -> Option<A
 fn home(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now: f64) -> Option<Action> {
     let mut action = None;
     let inner = Rect::from_min_max(area.min + vec2(24.0, 16.0), area.max - vec2(24.0, 24.0)).translate(vec2(shift, 0.0));
-    let painter = ui.painter().clone();
     let mark = Rect::from_min_size(pos2(inner.min.x, inner.min.y + 8.0), vec2(28.0, 28.0));
     brand::brand_mark(ui, mark);
-    painter.text(mark.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Lumen", theme::semibold(18.0), theme::TEXT);
+    ui.painter().text(mark.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Lumen", theme::semibold(18.0), theme::TEXT);
     let gear = Rect::from_min_size(pos2(inner.max.x - 44.0 + 8.0, inner.min.y), vec2(44.0, 44.0));
     if widgets::icon_button(ui, Id::unique("home-settings"), gear, &icons::SETTINGS, IconLook::toolbar(44.0), "Settings").clicked() {
         nav.open(Screen::Settings, now);
     }
 
+    let look = Look::large(if view.sharing { Kind::Danger } else { Kind::Primary });
+    let button = Rect::from_min_size(inner.left_bottom() - vec2(0.0, look.height), vec2(inner.width(), look.height));
+    // What there is to read and answer scrolls between the header and the button, which stay in reach.
+    let body = Rect::from_min_max(pos2(area.min.x, inner.min.y + 52.0), pos2(area.max.x, button.min.y - 12.0));
+    ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+        egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let page = Page { left: inner.min.x, width: inner.width() };
+            ui.add_space(16.0);
+            home_body(ui, &page, view, &mut action);
+            ui.add_space(12.0);
+        });
+    });
+
+    let label = if view.sharing { "Stop sharing" } else { "Go live" };
+    if widgets::button_in(ui, button, label, &look, true).clicked() {
+        action = Some(if view.sharing { Action::Stop } else { Action::Share });
+    }
+    action
+}
+
+fn home_body(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
     let title = if view.sharing { "Sharing your screen" } else { "Ready to share" };
-    let mut y = inner.min.y + 72.0;
-    painter.text(pos2(inner.min.x, y), Align2::LEFT_TOP, title, theme::semibold(30.0), theme::TEXT);
-    y += 52.0;
-    let line = |y: &mut f32, label: &str, value: &str| {
-        painter.text(pos2(inner.min.x, *y), Align2::LEFT_TOP, label, theme::regular(13.5), theme::MUTED);
-        let shown = painter.text(pos2(inner.min.x, *y + 20.0), Align2::LEFT_TOP, value, theme::semibold(20.0), theme::TEXT);
-        *y += 62.0;
-        shown
-    };
-    match &view.url {
-        Some(url) => line(&mut y, "Open on your PC", url),
-        None => line(&mut y, "Open on your PC", "Connect to Wi-Fi first"),
-    };
-    line(&mut y, "PIN", &spaced_pin(&view.settings.pin));
+    let height = widgets::paragraph(ui, pos2(page.left, ui.cursor().min.y), title, theme::semibold(30.0), theme::TEXT, page.width);
+    ui.add_space(height + 18.0);
+
+    if let Some(problem) = &view.problem {
+        let height = widgets::paragraph(ui, pos2(page.left, ui.cursor().min.y), problem, theme::regular(14.0), theme::DANGER, page.width);
+        ui.add_space(height + 18.0);
+    }
+    if let Some(name) = &view.presenting {
+        let title = format!("{name} is showing its screen");
+        if notice(ui, page, "present", &icons::DESKTOP, &title, "See it on this phone, full screen.", Some(("View", Kind::Primary))) {
+            *action = Some(Action::Present);
+        }
+    }
+    if let Some((name, speaking)) = &view.speaker {
+        let title = if *speaking == Speaking::NeedsTap { format!("{name} wants to play its sound here") } else { format!("Playing {name}'s sound") };
+        let detail = speaking.describe(name);
+        let button = if *speaking == Speaking::NeedsTap { ("Play", Kind::Primary) } else { ("Stop", Kind::Ghost) };
+        if notice(ui, page, "speaker", &icons::SPEAKER, &title, &detail, Some(button)) {
+            *action = Some(if *speaking == Speaking::NeedsTap { Action::PlayNow } else { Action::StopPlaying });
+        }
+    }
+    if let Some(update) = &view.update {
+        update_notice(ui, page, update, action);
+    }
+
+    home_line(ui, page, "Open on your PC", view.url.as_deref().unwrap_or("Connect to Wi-Fi first"));
+    if view.url.is_some() {
+        let look = Look::small(Kind::Ghost);
+        let mut left = page.left;
+        // Under the address, not a whole line below it.
+        let top = ui.cursor().min.y - 6.0;
+        for (label, picked) in [("Copy link", Action::CopyLink), ("Send link", Action::SendLink)] {
+            let button = Rect::from_min_size(pos2(left, top), vec2(widgets::button_width(ui, label, &look), 40.0));
+            if widgets::button_in(ui, button, label, &look, true).clicked() {
+                *action = Some(picked);
+            }
+            left = button.max.x + 8.0;
+        }
+        ui.add_space(52.0);
+    }
+    home_line(ui, page, "PIN", &spaced_pin(&settings.pin));
     let watching = match view.viewers.len() {
         0 => "Nobody yet".to_string(),
         1 => view.viewers[0].clone(),
         count => format!("{count} viewers"),
     };
-    line(&mut y, "Watching", &watching);
-    let linked = if !view.settings.link {
+    home_line(ui, page, "Watching", &watching);
+    if view.sharing && view.meter.now().is_some() {
+        meter(ui, page, view);
+    }
+    let linked = if !settings.link {
         "Link is off".to_string()
     } else if view.linked.is_empty() {
-        if view.settings.pcs.is_empty() { "No saved PCs yet".to_string() } else { "Waiting for your PCs".to_string() }
+        if settings.pcs.is_empty() { "No saved PCs yet".to_string() } else { "Waiting for your PCs".to_string() }
     } else {
-        view.linked.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ")
+        view.linked.iter().map(|linked| linked.name.as_str()).collect::<Vec<_>>().join(", ")
     };
-    let shown = line(&mut y, "Linked PCs", &linked);
+    let shown = home_line(ui, page, "Linked PCs", &linked);
     if !view.linked.is_empty() {
         widgets::live_dot(ui, pos2(shown.max.x + 12.0, shown.center().y), 4.0);
     }
-    if let Some(problem) = &view.problem {
-        widgets::paragraph(ui, pos2(inner.min.x, y), problem, theme::regular(14.0), theme::DANGER, inner.width());
-    }
 
-    let look = Look::large(if view.sharing { Kind::Danger } else { Kind::Primary });
-    let button = Rect::from_min_size(inner.left_bottom() - vec2(0.0, look.height), vec2(inner.width(), look.height));
-    let label = if view.sharing { "Stop sharing" } else { "Share screen" };
-    if widgets::button_in(ui, button, label, &look, true).clicked() {
-        action = Some(if view.sharing { Action::Stop } else { Action::Share });
-    }
-
-    let settings = &view.settings;
-    let tip = settings.link && settings.notifications && !view.notification_access && !settings.hide_notification_tip && !settings.pcs.is_empty();
-    if tip {
-        let card = Rect::from_min_max(pos2(inner.min.x, button.min.y - 16.0 - 132.0), pos2(inner.max.x, button.min.y - 16.0));
-        if card.min.y > y + 24.0 {
-            if let Some(picked) = notification_tip(ui, card) {
-                action = Some(picked);
+    if settings.speaker && view.speaker.is_none() {
+        for pc in view.linked.iter().filter(|pc| pc.plays) {
+            let title = format!("Play {}'s sound here", pc.name);
+            if notice(ui, page, &pc.id, &icons::SPEAKER, &title, "This phone becomes its speaker.", Some(("Play", Kind::Ghost))) {
+                *action = Some(Action::Play(pc.id.clone()));
             }
         }
     }
-    action
+    let tip = settings.link && settings.notifications && !view.notification_access && !settings.hide_notification_tip && !settings.pcs.is_empty();
+    if tip {
+        let (card, _) = ui.allocate_exact_size(vec2(ui.available_width(), 132.0), egui::Sense::hover());
+        let card = Rect::from_min_size(pos2(page.left, card.min.y), vec2(page.width, 132.0));
+        if let Some(picked) = notification_tip(ui, card) {
+            *action = Some(picked);
+        }
+    }
+}
+
+/// A label over its value. Returns where the value went; a long one is cut short.
+fn home_line(ui: &mut Ui, page: &Page, label: &str, value: &str) -> Rect {
+    let top = ui.cursor().min.y;
+    ui.painter().text(pos2(page.left, top), Align2::LEFT_TOP, label, theme::regular(13.5), theme::MUTED);
+    let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), theme::semibold(20.0), theme::TEXT);
+    // Leaves room for the dot after it.
+    job.wrap = egui::text::TextWrapping::truncate_at_width(page.width - 20.0);
+    let galley = ui.painter().layout_job(job);
+    let shown = Rect::from_min_size(pos2(page.left, top + 20.0), galley.size());
+    ui.painter().galley(shown.min, galley, theme::TEXT);
+    ui.add_space(62.0);
+    shown
+}
+
+/// A card with something happening now, or something to do. True when its button was pressed.
+fn notice(ui: &mut Ui, page: &Page, id: &str, icon: &icons::Icon, title: &str, detail: &str, button: Option<(&str, Kind)>) -> bool {
+    let mut card = Card::begin(ui, page);
+    let lead = 44.0;
+    let look = button.map(|(label, kind)| (label, Look::small(kind)));
+    let width = look.as_ref().map_or(0.0, |(label, look)| widgets::button_width(ui, label, look));
+    let (title_galley, detail_galley, height) = card.texts(ui, title, detail, lead + if width > 0.0 { width + 16.0 } else { 0.0 }, true);
+    let rect = card.row(ui, (height + 28.0).max(68.0));
+    let glyph = Rect::from_min_size(pos2(rect.min.x + 14.0, rect.center().y - 16.0), vec2(32.0, 32.0));
+    ui.painter().rect_filled(glyph, CornerRadius::same(10), theme::RAISED);
+    icons::paint(ui.painter(), Rect::from_center_size(glyph.center(), vec2(18.0, 18.0)), icon, theme::AMBER, 1.5);
+    let texts = Rect::from_min_max(pos2(rect.min.x + lead, rect.min.y), rect.max);
+    Card::paint_texts(ui, texts, title_galley, detail_galley, height);
+    let mut pressed = false;
+    if let Some((label, look)) = look {
+        let button = Rect::from_min_size(pos2(rect.max.x - 14.0 - width, rect.center().y - 20.0), vec2(width, 40.0));
+        pressed = ui.push_id(("notice", id), |ui| widgets::button_in(ui, button, label, &look, true)).inner.clicked();
+    }
+    card.end(ui);
+    ui.add_space(14.0);
+    pressed
+}
+
+fn update_notice(ui: &mut Ui, page: &Page, update: &Update, action: &mut Option<Action>) {
+    let icon = &icons::DOWNLOAD;
+    let pressed = match update {
+        Update::Available { version } => {
+            let title = format!("Lumen {version} is ready");
+            notice(ui, page, "update", icon, &title, "Downloads from GitHub, then Android installs it.", Some(("Update", Kind::Primary)))
+        }
+        Update::Downloading { version, percent } => {
+            notice(ui, page, "update", icon, &format!("Downloading Lumen {version}"), &format!("{percent}%"), None)
+        }
+        Update::Installing { version } => {
+            notice(ui, page, "update", icon, &format!("Installing Lumen {version}"), "Android may ask you to confirm. Lumen closes when it is done.", None)
+        }
+        Update::Failed { version, message } => {
+            notice(ui, page, "update", icon, &format!("Lumen {version} wasn't installed"), message, Some(("Try again", Kind::Ghost)))
+        }
+    };
+    if pressed {
+        *action = Some(Action::Update);
+    }
+}
+
+/// What goes out now, over the frame rate of the last minute.
+fn meter(ui: &mut Ui, page: &Page, view: &View) {
+    let Some(now) = view.meter.now() else { return };
+    let top = ui.cursor().min.y;
+    let mbps = now.bps as f32 / 1_000_000.0;
+    let value = format!("{:.0} fps · {} Mbps", now.fps, if mbps < 10.0 { format!("{mbps:.1}") } else { format!("{mbps:.0}") });
+    ui.painter().text(pos2(page.left, top), Align2::LEFT_TOP, "Sending", theme::regular(13.5), theme::MUTED);
+    ui.painter().text(pos2(page.left, top + 20.0), Align2::LEFT_TOP, value, theme::semibold(20.0), theme::TEXT);
+    let graph = Rect::from_min_size(pos2(page.left, top + 54.0), vec2(page.width, 40.0));
+    let painter = ui.painter();
+    let ceiling = view.meter.history.iter().copied().fold(view.settings.fps as f32, f32::max).max(1.0);
+    painter.hline(graph.x_range(), graph.max.y, Stroke::new(1.0, theme::HAIRLINE));
+    // The newest second sits at the right edge, so the line grows in from there.
+    let step = graph.width() / (HISTORY - 1) as f32;
+    let first = graph.max.x - step * view.meter.history.len().saturating_sub(1) as f32;
+    let points: Vec<_> = view
+        .meter
+        .history
+        .iter()
+        .enumerate()
+        .map(|(index, fps)| pos2(first + step * index as f32, graph.max.y - fps / ceiling * graph.height()))
+        .collect();
+    if let Some(last) = points.last().copied() {
+        painter.add(egui::Shape::line(points, Stroke::new(2.0, theme::AMBER)));
+        painter.circle_filled(last, 3.5, theme::AMBER);
+    }
+    ui.add_space(54.0 + 40.0 + 10.0);
+    let detail = "Frames a second over the last minute. A still screen sends few.";
+    let height = widgets::paragraph(ui, pos2(page.left, ui.cursor().min.y), detail, theme::regular(12.5), theme::FAINT, page.width);
+    ui.add_space(height + 18.0);
 }
 
 /// The home screen's offer to show notifications on the PC.
@@ -272,11 +489,12 @@ fn settings_screen(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &Vi
             match screen {
                 Screen::Settings => root(ui, &page, nav, view, now),
                 Screen::Sharing => sharing(ui, &page, view, &mut action),
+                Screen::Control => control(ui, &page, view, &mut action),
                 Screen::Pcs => pcs(ui, &page, nav, view, &mut action),
                 Screen::Link => link(ui, &page, nav, view, now, &mut action),
                 Screen::Notifications => notifications(ui, &page, view, &mut action),
                 Screen::Clipboard => clipboard(ui, &page, view, &mut action),
-                Screen::About => about(ui, &page),
+                Screen::About => about(ui, &page, view, &mut action),
                 Screen::Home => {}
             }
             ui.add_space(32.0);
@@ -290,6 +508,9 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     let mut card = Card::begin(ui, page);
     if card.link(ui, "sharing", &icons::PRESENT, "Screen sharing", &sharing_summary(settings)) {
         nav.open(Screen::Sharing, now);
+    }
+    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view.control)) {
+        nav.open(Screen::Control, now);
     }
     if card.link(ui, "pcs", &icons::DESKTOP, "Saved PCs", &pcs_summary(view)) {
         nav.open(Screen::Pcs, now);
@@ -360,6 +581,32 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     card.end(ui);
 }
 
+fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let mut card = Card::begin(ui, page);
+    if view.control == Control::Setup {
+        let detail = "Click, scroll, type and change the volume from the Lumen window on your PC. Turn on Lumen in Android's Accessibility settings first.";
+        if card.button(ui, "setup", "Let your PC control this phone", detail, "Set up", true) {
+            *action = Some(Action::Accessibility);
+        }
+        if view.restricted_settings {
+            let detail = "Open App info, tap the menu at the top and choose Allow restricted settings. Then set up again.";
+            if card.button(ui, "app-info", "Android says the setting is restricted?", detail, "App info", true) {
+                *action = Some(Action::AppInfo);
+            }
+        }
+    } else {
+        let detail = "PCs that watch this phone can click, scroll, type and change the volume.";
+        if let Some(on) = card.switch(ui, "control", "Allow control", detail, view.settings.control, true) {
+            change(action, move |settings| settings.control = on);
+        }
+        if card.button(ui, "accessibility", "Accessibility access", "Lumen is on in Android's Accessibility settings.", "Manage", true) {
+            *action = Some(Action::Accessibility);
+        }
+    }
+    card.end(ui);
+    page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and nothing else.", theme::FAINT);
+}
+
 fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
     let saved = &view.settings.pcs;
     let mut card = Card::begin(ui, page);
@@ -371,7 +618,7 @@ fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option
         );
     }
     for pc in saved {
-        let detail = if view.linked.iter().any(|(id, _)| *id == pc.id) {
+        let detail = if view.linked.iter().any(|linked| linked.id == pc.id) {
             "Linked now".to_string()
         } else if view.viewers.iter().any(|viewer| *viewer == pc.name) {
             "Watching now".to_string()
@@ -417,7 +664,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
         let linked = if view.linked.is_empty() {
             "No PC is linked right now.".to_string()
         } else {
-            format!("Linked now: {}.", view.linked.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", "))
+            format!("Linked now: {}.", view.linked.iter().map(|linked| linked.name.as_str()).collect::<Vec<_>>().join(", "))
         };
         page.note(ui, &linked, theme::MUTED);
     }
@@ -437,6 +684,10 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     let detail = "A linked PC can make this phone ring at full alarm volume for 30 seconds, even on silent.";
     if let Some(on) = card.switch(ui, "ring", "Ring to find this phone", detail, settings.ring, settings.link) {
         change(action, move |settings| settings.ring = on);
+    }
+    let detail = "A linked PC can use this phone as its speaker. A notification shows while it plays.";
+    if let Some(on) = card.switch(ui, "speaker", "Play a PC's sound", detail, settings.speaker, settings.link) {
+        change(action, move |settings| settings.speaker = on);
     }
     card.end(ui);
     page.note(ui, "Links go straight from this phone to your PCs over Wi-Fi, encrypted. Nothing goes through the internet.", theme::FAINT);
@@ -517,7 +768,10 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     );
 }
 
-fn about(ui: &mut Ui, page: &Page) {
+fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    if let Some(update) = &view.update {
+        update_notice(ui, page, update, action);
+    }
     let mut card = Card::begin(ui, page);
     let version = format!("Lumen {}", env!("CARGO_PKG_VERSION"));
     card.text(ui, &version, "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.");
@@ -529,6 +783,14 @@ fn about(ui: &mut Ui, page: &Page) {
 fn sharing_summary(settings: &Settings) -> String {
     let sound = if settings.sound { " · sound" } else { "" };
     format!("{} · {} fps · up to {} Mbps{sound}", settings.resolution.label(), settings.fps, settings.bitrate_mbps)
+}
+
+fn control_summary(control: Control) -> &'static str {
+    match control {
+        Control::Setup => "Not set up",
+        Control::Off => "Off",
+        Control::On => "On",
+    }
 }
 
 fn pcs_summary(view: &View) -> String {

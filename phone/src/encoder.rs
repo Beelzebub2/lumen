@@ -123,10 +123,10 @@ fn format(width: u32, height: u32, fps: u32, bitrate: u32, cbr: bool, high: bool
     // A still screen produces no frames: repeat the last one so viewers keep getting pictures.
     format.set_i64("repeat-previous-frame-after", 100_000);
     format.set_i32("max-bframes", 0);
-    // Real time, as little delay as the encoder can manage, and parameter sets in every key frame.
+    // Real time, and as little delay as the encoder can manage. Not prepend-sps-pps-to-idr-frames: Android's own
+    // software encoder refuses to start with it, and drain() puts the parameter sets in front anyway.
     format.set_i32("priority", 0);
     format.set_i32("latency", 1);
-    format.set_i32("prepend-sps-pps-to-idr-frames", 1);
     if cbr {
         format.set_i32("bitrate-mode", BITRATE_MODE_CBR);
     }

@@ -34,7 +34,8 @@ jobs:
               fail=1
             fi
           }
-          check app/build.gradle.kts "$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)"
+          check phone/android/build.gradle.kts "$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' phone/android/build.gradle.kts)"
+          check phone/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' phone/Cargo.toml | head -n 1)"
           check desktop/app/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/app/Cargo.toml | head -n 1)"
           check desktop/kit/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/kit/Cargo.toml | head -n 1)"
           check desktop/installer/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/installer/Cargo.toml | head -n 1)"
@@ -61,7 +62,7 @@ jobs:
     name: Phone app
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -77,6 +78,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
+
+      # The Rust library, libLumen.so, is built for each kind of phone by Gradle through cargo-ndk.
+      - name: Set up Rust for Android
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          rustup default stable
+          rustc --version
+          cargo install cargo-ndk --locked --version 4.1.2
+          ndk="$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: Test the Rust code
+        run: cargo test --locked -p lumen-phone -p lumen-link
 
       - name: Set up signing
         env:
@@ -99,19 +113,19 @@ jobs:
           } > keystore.properties
 
       - name: Test and build
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew :phone:testDebugUnitTest :phone:assembleRelease
 
       - name: Check signature
         run: |
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
-          certs="$("$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+          certs="$("$apksigner" verify --print-certs phone/android/build/outputs/apk/release/phone-release.apk)"
           echo "$certs" | grep -E 'certificate (DN|SHA-256 digest)'
           if echo "$certs" | grep -q 'CN=Android Debug'; then
             echo "::error::The APK is signed with a debug key"
             exit 1
           fi
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk "out/lumen-$VERSION.apk"
+          cp phone/android/build/outputs/apk/release/phone-release.apk "out/lumen-$VERSION.apk"
 
       - name: Remove signing files
         if: always()

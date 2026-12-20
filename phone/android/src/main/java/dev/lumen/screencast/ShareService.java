@@ -13,7 +13,7 @@ import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
-import android.os.Build;
+import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -28,7 +28,7 @@ import android.view.Surface;
 public class ShareService extends Service {
 
     private static final String TAG = "LumenShare";
-    private static final String CHANNEL = "share";
+    private static final String CHANNEL = "sharing";
     private static final int NOTIFICATION = 1;
     static final String EXTRA_RESULT = "result";
     static final String EXTRA_DATA = "data";
@@ -40,6 +40,7 @@ public class ShareService extends Service {
     private MediaProjection projection;
     private VirtualDisplay display;
     private DisplayManager.DisplayListener rotation;
+    private WifiManager.WifiLock wifi;
     private String title = "Sharing your screen";
     private String text = "";
     private boolean stopped;
@@ -102,6 +103,8 @@ public class ShareService extends Service {
             }
         };
         getSystemService(DisplayManager.class).registerDisplayListener(rotation, main);
+        wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "lumen:stream");
+        wifi.acquire();
         Bridge.captureStarted();
         return START_NOT_STICKY;
     }
@@ -150,12 +153,16 @@ public class ShareService extends Service {
     private void stopSharing() {
         if (stopped) return;
         stopped = true;
-        Log.i(TAG, "Stopping", new Throwable());
+        Log.i(TAG, "Stopping");
         SoundCapture.stop();
         if (running == this) running = null;
         if (rotation != null) {
             getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);
             rotation = null;
+        }
+        if (wifi != null) {
+            wifi.release();
+            wifi = null;
         }
         if (display != null) {
             display.release();
@@ -195,13 +202,14 @@ public class ShareService extends Service {
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build())
+            .addAction(new Notification.Action.Builder(null, getString(R.string.action_stop_sharing), stop).build())
             .build();
     }
 
     static void ensureChannel(Context context) {
-        NotificationChannel channel = new NotificationChannel(CHANNEL, "Screen sharing", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Shown while your screen is shared with your PC");
+        NotificationChannel channel = new NotificationChannel(CHANNEL,
+            context.getString(R.string.notification_channel_name), NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription(context.getString(R.string.notification_channel_description));
         channel.setShowBadge(false);
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }

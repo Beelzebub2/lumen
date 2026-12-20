@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,9 +32,22 @@ jobs:
         with:
           cache-provider: basic
 
+      # The Rust library, libLumen.so, is built for each kind of phone by Gradle through cargo-ndk.
+      - name: Set up Rust for Android
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          rustup default stable
+          rustc --version
+          cargo install cargo-ndk --locked --version 4.1.2
+          ndk="$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+
+      - name: Test the Rust code
+        run: cargo test --locked -p lumen-phone -p lumen-link
+
       # The release build runs R8, which is where missing keep rules show up.
       - name: Test, lint and build
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+        run: ./gradlew :phone:testDebugUnitTest :phone:lintRelease :phone:assembleRelease
 
   desktop:
     runs-on: windows-latest

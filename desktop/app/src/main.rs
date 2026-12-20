@@ -30,6 +30,7 @@ use winit::window::WindowId;
 
 use discovery::Discovery;
 use gfx::Gpu;
+use lumen_link::message::features;
 use main_window::{MainWindow, Request};
 use settings_window::{Section, SettingsWindow, View};
 use shared::Shared;
@@ -37,7 +38,7 @@ use store::Store;
 use sync::link::{LinkEvent, Links};
 use sync::toast::ToastEvent;
 use sync::Hub;
-use tray::{Tray, TrayEvent};
+use tray::{Tray, TrayEvent, TrayPhone};
 use update::Updater;
 use viewer::Viewer;
 
@@ -136,6 +137,7 @@ impl App {
                         hub.ring(&phone);
                     }
                 }
+                settings_window::Request::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
                 settings_window::Request::ForgetEverything => {
                     let _ = system::set_start_at_sign_in(false);
                     self.shared.store.forget_everything();
@@ -173,19 +175,26 @@ impl App {
         let Some(tray) = &mut self.tray else { return };
         let settings = self.shared.store.get();
         let linked = self.shared.links.linked();
-        let phones: Vec<(String, String)> = linked
+        let phones: Vec<TrayPhone> = linked
             .iter()
-            .filter(|(_, link)| link.hello.as_ref().is_some_and(|hello| hello.can(lumen_link::message::features::RING)))
             .map(|(id, link)| {
                 let name = link.hello.as_ref().map(|hello| hello.name.clone()).filter(|name| !name.is_empty());
-                (id.clone(), name.or_else(|| settings.phones.get(id).map(|saved| saved.name.clone())).unwrap_or_else(|| "phone".into()))
+                TrayPhone {
+                    id: id.clone(),
+                    name: name.or_else(|| settings.phones.get(id).map(|saved| saved.name.clone())).unwrap_or_else(|| "phone".into()),
+                    rings: link.can(features::RING),
+                    plays: link.can(features::SPEAKER),
+                    speaker: link.speaker,
+                }
             })
             .collect();
+        let speakers = phones.iter().filter(|phone| phone.speaker).count();
         tray.set_phones(phones);
-        let tip = match linked.len() {
-            0 => "Lumen".to_string(),
-            1 => "Lumen · 1 phone linked".to_string(),
-            count => format!("Lumen · {count} phones linked"),
+        let tip = match (linked.len(), speakers) {
+            (0, _) => "Lumen".to_string(),
+            (_, 1..) => "Lumen · this PC's sound plays on your phone".to_string(),
+            (1, _) => "Lumen · 1 phone linked".to_string(),
+            (count, _) => format!("Lumen · {count} phones linked"),
         };
         tray.set_tip(&tip);
     }
@@ -231,6 +240,7 @@ impl App {
                 Request::Open(phone) => self.open_phone(event_loop, &phone),
                 Request::Close => self.close_main(event_loop),
                 Request::Settings => self.open_settings(event_loop, None),
+                Request::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
                 Request::InstallUpdate => match self.shared.updater.install() {
                     Ok(()) => event_loop.exit(),
                     Err(error) => log::error!("{error}"),
@@ -338,6 +348,7 @@ impl ApplicationHandler<UserEvent> for App {
                         hub.ring(&phone);
                     }
                 }
+                TrayEvent::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
                 TrayEvent::Clipboard => {
                     if let Some(hub) = &mut self.hub {
                         hub.on_clipboard();

@@ -13,7 +13,6 @@ use jni::sys::{jint, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
 
 static VM: OnceLock<JavaVM> = OnceLock::new();
-static CONTEXT: OnceLock<GlobalRef> = OnceLock::new();
 static BRIDGE: OnceLock<GlobalRef> = OnceLock::new();
 
 #[no_mangle]
@@ -22,12 +21,11 @@ extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
     JNI_VERSION_1_6
 }
 
-/// `Bridge.start(Context)`, from the Application's onCreate: keeps the context and starts the core.
+/// `Bridge.start(Context)`, from the Application's onCreate: starts the core.
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_start(env: JNIEnv, class: JClass, context: JObject) {
+extern "system" fn Java_dev_lumen_screencast_Bridge_start(env: JNIEnv, class: JClass, _context: JObject) {
     crate::logging();
-    if let (Ok(context), Ok(bridge)) = (env.new_global_ref(&context), env.new_global_ref(&class)) {
-        let _ = CONTEXT.set(context);
+    if let Ok(bridge) = env.new_global_ref(&class) {
         let _ = BRIDGE.set(bridge);
     }
     let files = call_string("filesDir", "()Ljava/lang/String;", &[]).unwrap_or_default();
@@ -56,11 +54,6 @@ pub fn with_env<T>(work: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<T>) -> 
 /// The Bridge class, for calls that pass objects.
 pub fn bridge<'a>(_env: &mut JNIEnv) -> jni::errors::Result<&'a JClass<'static>> {
     Ok(<&JClass>::from(BRIDGE.get().ok_or(jni::errors::Error::NullPtr("Bridge"))?.as_obj()))
-}
-
-/// The app's context, for Bridge methods that take one.
-pub fn context() -> Option<&'static GlobalRef> {
-    CONTEXT.get()
 }
 
 /// Calls a static method of Bridge that returns nothing.
@@ -101,9 +94,4 @@ pub fn call_string(method: &str, signature: &str, args: &[JValue]) -> Option<Str
         Ok(Some(text))
     })
     .flatten()
-}
-
-/// A Java string argument; kept alive by the caller for the length of the call.
-pub fn string<'local>(env: &mut JNIEnv<'local>, text: &str) -> jni::errors::Result<JString<'local>> {
-    env.new_string(text)
 }

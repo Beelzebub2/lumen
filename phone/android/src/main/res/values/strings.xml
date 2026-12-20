@@ -4,31 +4,33 @@
 
     <string name="notification_channel_name">Screen sharing</string>
     <string name="notification_channel_description">Shown while your screen is shared with your PC</string>
-    <string name="notification_starting">Starting screen sharing…</string>
-    <string name="notification_starting_text">Preparing the stream</string>
-    <string name="notification_live">Sharing your screen</string>
-    <string name="notification_open">Open %1$s on your PC</string>
-    <string name="notification_no_network">Connect to Wi‑Fi to watch on your PC</string>
-    <string name="notification_pin">PIN %1$s</string>
     <string name="action_stop_sharing">Stop sharing</string>
     <string name="present_channel_name">PC screen</string>
     <string name="present_channel_description">Shown when a PC sends its screen to this phone</string>
     <string name="present_title">%1$s is showing its screen</string>
     <string name="present_text">Tap to view it on this phone.</string>
+    <string name="present_close">Close</string>
+    <string name="present_stop">Stop</string>
 
     <string name="control_service_label">Lumen</string>
     <string name="control_service_description">Lets the PC that shows this phone in Lumen tap, swipe, type and press the volume and navigation buttons. It works only while you share your screen and allow control in the Lumen app. To type, it reads the text box you type into. It reads nothing else and keeps nothing.</string>
 
-    <plurals name="viewers">
-        <item quantity="one">%d viewer</item>
-        <item quantity="other">%d viewers</item>
-    </plurals>
+    <string name="open_accessibility">Open Settings, then Accessibility, and turn on Lumen.</string>
+    <string name="open_app_info">Open Settings, then Apps, then Lumen.</string>
 
-    <string name="error_foreground">Android did not allow screen sharing to start. Please try again.</string>
-    <string name="error_permission">The screen capture permission expired. Please start again.</string>
-    <string name="error_server">Could not start the local web server.</string>
-    <string name="error_unsupported_device">This device is not supported.</string>
-    <string name="error_generic">Could not start sharing: %1$s</string>
+    <string name="link_copied">Link copied</string>
+    <string name="link_send">Send link to your PC</string>
+    <string name="link_subject">Watch my phone screen</string>
+    <string name="link_text">Open %1$s in your browser and enter PIN %2$s</string>
+
+    <string name="speaker_channel_name">PC sound</string>
+    <string name="speaker_channel_description">Shown while this phone plays a PC\'s sound</string>
+    <string name="speaker_ask_channel_name">PC sound requests</string>
+    <string name="speaker_ask_channel_description">Asks before this phone plays a PC\'s sound, when Android needs a tap to allow it</string>
+    <string name="speaker_title">Playing %1$s\'s sound</string>
+    <string name="speaker_stop">Stop</string>
+    <string name="speaker_ask_title">%1$s wants to play its sound here</string>
+    <string name="speaker_ask_text">Tap to use this phone as its speaker.</string>
 
     <string name="share_label">Send to PC</string>
     <string name="share_nothing">There is no text to send.</string>

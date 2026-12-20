@@ -17,6 +17,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
+    <!-- Playing a PC's sound, as its speaker, with the screen off too. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Installing a newer Lumen the person asked for, from this project's releases on GitHub. Android asks too. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Being found by PCs on the local network. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
@@ -26,6 +33,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:ignore="DataExtractionRules"
+        android:enableOnBackInvokedCallback="true"
         android:hasCode="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -44,16 +52,58 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="lumen" />
+        </activity>
+
+        <!-- What launchers open. Lumen 1.3 and older had a MainActivity: keeping its name keeps the icon where the
+             person put it. -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:exported="true"
+            android:targetActivity=".LumenActivity">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="lumen" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <!-- The screen a PC sends to this phone, full screen. -->
+        <activity
+            android:name=".PresentActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:exported="false" />
+
+        <!-- The package installer reports back here on updates Lumen started. -->
+        <receiver
+            android:name=".Updates$Receiver"
+            android:exported="false" />
+
+        <!-- Control from the PC: taps, swipes, keys and typing. Off until the person turns it on in Android's
+             Accessibility settings; only the system can bind it. -->
+        <service
+            android:name=".control.ControlService"
+            android:exported="false"
+            android:label="@string/control_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/control_service" />
+        </service>
 
         <service
             android:name=".ShareService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection|microphone" />
+
+        <service
+            android:name=".SpeakerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- "Send to PC" in the share sheet: shared text goes to the linked PCs. -->
         <activity

@@ -1,48 +1,76 @@
 //! The activity's side: Android's native window, an OpenGL ES context on it, and egui drawn into it.
 //!
-//! Android takes the window away when the activity goes to the background (`suspended`) and gives a new one when
-//! it comes back (`resumed`): the GL surface follows the window, while the context and the painter's textures stay.
+//! Android takes the window away when the activity goes to the background (`TerminateWindow`) and gives a new one
+//! when it comes back (`InitWindow`): the GL surface follows the window, while the context and the painter's
+//! textures stay. The activity itself can end while Lumen keeps sharing or stays linked, for example when the person
+//! swipes it away in Recents. Then `android_main` returns, and Android calls it again for the next activity. That is
+//! why there is no winit here: it ignores the activity's end, which hangs the app, and starts only once per process.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
+use android_activity::{AndroidApp, AndroidAppWaker, InputStatus, MainEvent, PollEvent};
 use glutin::config::{Config, ConfigTemplateBuilder};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentContext, PossiblyCurrentContext, Version};
-use glutin::display::{GetGlDisplay, GlDisplay};
+use glutin::display::{Display, DisplayApiPreference, GetGlDisplay, GlDisplay};
 use glutin::prelude::{NotCurrentGlContext, PossiblyCurrentGlContext};
-use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
-use glutin_winit::{DisplayBuilder, GlWindow};
-use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::platform::android::activity::AndroidApp;
-use winit::platform::android::EventLoopBuilderExtAndroid;
-use winit::raw_window_handle::HasWindowHandle;
-use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use ndk::native_window::NativeWindow;
+use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::jvm;
-use crate::ui::{self, Action, Insets, Nav, View};
+use crate::ui::{self, Action, Insets, Linked, Nav, View};
 
-/// How long the answer to whether Android lets Lumen read notifications is trusted. It changes only in Android's
-/// settings, so it is asked again whenever Lumen comes back to the front, and at most this often while drawing.
-const ACCESS_CHECK: Duration = Duration::from_secs(2);
+/// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
+/// Lumen comes back to the front, and at most this often while drawing.
+const ANDROID_CHECK: Duration = Duration::from_secs(2);
 
-/// Something outside the event loop changed what the window shows.
-#[derive(Debug)]
-pub enum Wake {
-    Redraw,
+/// What Android says about itself and Lumen.
+#[derive(Clone, Copy)]
+struct Said {
+    at: Instant,
+    /// Whether Lumen may read notifications.
+    notification_access: bool,
+    /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
+    max_fps: u32,
+    restricted_settings: bool,
 }
 
-static WAKE: OnceLock<Mutex<EventLoopProxy<Wake>>> = OnceLock::new();
+impl Said {
+    fn now() -> Said {
+        Said {
+            at: Instant::now(),
+            notification_access: jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false),
+            max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
+            restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
+        }
+    }
+}
+
+/// Wakes the loop of the activity that started last.
+static WAKER: Mutex<Option<AndroidAppWaker>> = Mutex::new(None);
 
 /// Asks the window to draw again, from any thread.
 pub fn redraw() {
-    if let Some(proxy) = WAKE.get() {
-        let _ = proxy.lock().unwrap().send_event(Wake::Redraw);
+    if let Some(waker) = &*WAKER.lock().unwrap() {
+        waker.wake();
     }
+}
+
+/// Back was pressed or swiped, and the loop has yet to act on it.
+static BACK: AtomicBool = AtomicBool::new(false);
+
+/// The first Android version that reports Back to the activity. It may send the key as well.
+const REPORTS_BACK: i32 = 33;
+
+/// Android reports Back, pressed or swiped.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_LumenActivity_back(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    BACK.store(true, Ordering::Relaxed);
+    redraw();
 }
 
 /// The space the system bars, cutout and keyboard take at each edge, in pixels: left, top, right, bottom.
@@ -63,37 +91,32 @@ extern "system" fn Java_dev_lumen_screencast_LumenActivity_setInsets(
     redraw();
 }
 
-/// Android calls this on the activity's own thread once the library is loaded.
+/// Runs for as long as one activity lives, on a thread of its own.
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     crate::logging();
     log::info!("Lumen {} starting", env!("CARGO_PKG_VERSION"));
-    let event_loop = match EventLoop::<Wake>::with_user_event().with_android_app(app.clone()).build() {
-        Ok(event_loop) => event_loop,
-        Err(error) => {
-            log::error!("No event loop: {error}");
-            return;
-        }
-    };
-    let _ = WAKE.set(Mutex::new(event_loop.create_proxy()));
+    *WAKER.lock().unwrap() = Some(app.create_waker());
+    static LISTEN: Once = Once::new();
     if let Some(core) = crate::core::get() {
-        core.on_change(redraw);
+        LISTEN.call_once(|| core.on_change(redraw));
     }
     // Android's "Remove animations" sets the animator scale to 0: transitions then finish at once.
     lumen_kit::ui::theme::set_animations_on(jvm::call_bool("animationsOn", "()Z", &[]).unwrap_or(true));
-    let max_fps = jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32;
     let mut phone = Phone {
-        app,
         gl: None,
         view: None,
         egui: egui::Context::default(),
         nav: Nav::default(),
-        access: None,
-        max_fps,
+        said: None,
+        started: Instant::now(),
+        events: Vec::new(),
+        touch: None,
+        focused: false,
+        draw_at: None,
     };
-    if let Err(error) = event_loop.run_app(&mut phone) {
-        log::error!("Event loop ended: {error}");
-    }
+    phone.run(&app);
+    log::info!("The window is closed for good");
 }
 
 /// What lasts while the activity is alive: the GL config and context.
@@ -106,63 +129,209 @@ struct Gl {
 }
 
 /// What lasts while the activity is in front: its window and the surface drawn on it.
-struct Surface_ {
-    window: Arc<Window>,
+struct Front {
+    window: NativeWindow,
     surface: Surface<WindowSurface>,
-    input: egui_winit::State,
 }
 
 struct Phone {
-    #[allow(dead_code)]
-    app: AndroidApp,
     gl: Option<Gl>,
-    view: Option<Surface_>,
+    view: Option<Front>,
     egui: egui::Context,
     nav: Nav,
-    /// Whether Android lets Lumen read notifications, and when that was last asked.
-    access: Option<(Instant, bool)>,
-    max_fps: u32,
+    said: Option<Said>,
+    started: Instant,
+    /// Input since the last drawing.
+    events: Vec<egui::Event>,
+    /// The finger that acts as egui's pointer.
+    touch: Option<i32>,
+    focused: bool,
+    /// When to draw next; not at all while nothing changes.
+    draw_at: Option<Instant>,
 }
 
 impl Phone {
-    fn open_view(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let attributes = Window::default_attributes().with_title("Lumen");
-        let (window, config) = match &self.gl {
-            Some(gl) => {
-                let window = glutin_winit::finalize_window(event_loop, attributes, &gl.config).map_err(|error| error.to_string())?;
-                (window, gl.config.clone())
+    /// Handles Android's events and draws, until the activity ends.
+    fn run(&mut self, app: &AndroidApp) {
+        let mut ended = false;
+        while !ended {
+            let wait = match (self.draw_at, &self.view) {
+                (Some(at), Some(_)) => Some(at.saturating_duration_since(Instant::now())),
+                _ => None,
+            };
+            app.poll_events(wait, |event| match event {
+                PollEvent::Wake => self.draw_soon(),
+                PollEvent::Main(MainEvent::Destroy) => ended = true,
+                PollEvent::Main(event) => self.on_main(app, event),
+                _ => {}
+            });
+            if ended {
+                break;
             }
-            None => {
-                let template = ConfigTemplateBuilder::new().with_alpha_size(8);
-                let (window, config) = DisplayBuilder::new()
-                    .with_window_attributes(Some(attributes))
-                    .build(event_loop, template, |mut configs| configs.next().expect("an EGL config"))
-                    .map_err(|error| error.to_string())?;
-                (window.ok_or("no window")?, config)
+            let scale = scale(app);
+            self.read_input(app, scale);
+            if BACK.swap(false, Ordering::Relaxed) {
+                self.back();
             }
-        };
-        let window = Arc::new(window);
+            if self.draw_at.is_some_and(|at| at <= Instant::now()) {
+                self.draw_at = None;
+                self.draw(scale);
+            }
+        }
+        self.close();
+    }
+
+    fn on_main(&mut self, app: &AndroidApp, event: MainEvent) {
+        match event {
+            MainEvent::InitWindow { .. } => {
+                let Some(window) = app.native_window() else { return };
+                if let Err(error) = self.open_view(window) {
+                    log::error!("Could not open the window: {error}");
+                }
+                if let Some(core) = crate::core::get() {
+                    crate::updates::check(core);
+                }
+                self.draw_soon();
+            }
+            MainEvent::TerminateWindow { .. } => self.close_view(),
+            // Coming back, perhaps from Android's settings.
+            MainEvent::Resume { .. } => {
+                self.said = None;
+                self.draw_soon();
+            }
+            MainEvent::GainedFocus => self.focus(true),
+            MainEvent::LostFocus => self.focus(false),
+            MainEvent::WindowResized { .. }
+            | MainEvent::RedrawNeeded { .. }
+            | MainEvent::ContentRectChanged { .. }
+            | MainEvent::ConfigChanged { .. } => self.draw_soon(),
+            _ => {}
+        }
+    }
+
+    fn draw_soon(&mut self) {
+        self.draw_at = Some(Instant::now());
+    }
+
+    fn focus(&mut self, focused: bool) {
+        self.focused = focused;
+        self.events.push(egui::Event::WindowFocused(focused));
+        self.draw_soon();
+    }
+
+    /// Goes up a screen. On the home screen it leaves, keeping Lumen running.
+    fn back(&mut self) {
+        if !self.nav.back(self.started.elapsed().as_secs_f64()) {
+            jvm::call("leave", "()V", &[]);
+        }
+        self.draw_soon();
+    }
+
+    fn read_input(&mut self, app: &AndroidApp, scale: f32) {
+        let Ok(mut inputs) = app.input_events_iter() else { return };
+        let (mut back, mut any) = (false, false);
+        while inputs.next(|event| {
+            any = true;
+            match event {
+                InputEvent::MotionEvent(motion) => {
+                    let phase = match motion.action() {
+                        MotionAction::Down | MotionAction::PointerDown => egui::TouchPhase::Start,
+                        MotionAction::Move => egui::TouchPhase::Move,
+                        MotionAction::Up | MotionAction::PointerUp => egui::TouchPhase::End,
+                        MotionAction::Cancel => egui::TouchPhase::Cancel,
+                        _ => return InputStatus::Unhandled,
+                    };
+                    let lone = matches!(phase, egui::TouchPhase::Start | egui::TouchPhase::End).then(|| motion.pointer_index());
+                    for pointer in motion.pointers().filter(|pointer| lone.is_none_or(|index| pointer.pointer_index() == index)) {
+                        self.on_touch(pointer.pointer_id(), phase, egui::pos2(pointer.x() / scale, pointer.y() / scale));
+                    }
+                    InputStatus::Handled
+                }
+                InputEvent::KeyEvent(key) if key.key_code() == Keycode::Back => {
+                    back |= AndroidApp::sdk_version() < REPORTS_BACK && key.action() == KeyAction::Down && key.repeat_count() == 0;
+                    InputStatus::Handled
+                }
+                // The volume keys, for one, are Android's.
+                _ => InputStatus::Unhandled,
+            }
+        }) {}
+        if any {
+            self.draw_soon();
+        }
+        if back {
+            self.back();
+        }
+    }
+
+    /// Tells egui about a finger, and lets the first one down act as its pointer.
+    fn on_touch(&mut self, finger: i32, phase: egui::TouchPhase, pos: egui::Pos2) {
+        self.events.push(egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId::from(finger as u64),
+            phase,
+            pos,
+            force: None,
+        });
+        if self.touch.is_some_and(|touch| touch != finger) {
+            return;
+        }
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        match phase {
+            egui::TouchPhase::Start => {
+                self.touch = Some(finger);
+                self.events.extend([egui::Event::PointerMoved(pos), press(true)]);
+            }
+            egui::TouchPhase::Move => self.events.push(egui::Event::PointerMoved(pos)),
+            egui::TouchPhase::End => {
+                self.touch = None;
+                self.events.extend([press(false), egui::Event::PointerGone]);
+            }
+            egui::TouchPhase::Cancel => {
+                self.touch = None;
+                self.events.push(egui::Event::PointerGone);
+            }
+        }
+    }
+
+    fn open_view(&mut self, window: NativeWindow) -> Result<(), String> {
+        let text = |error: glutin::error::Error| error.to_string();
+        let raw = RawWindowHandle::AndroidNdk(AndroidNdkWindowHandle::new(window.ptr().cast()));
         if self.gl.is_none() {
-            let raw = window.window_handle().ok().map(|handle| handle.as_raw());
-            let attributes = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(raw);
-            let context = unsafe { config.display().create_context(&config, &attributes) }.map_err(|error| error.to_string())?;
-            self.gl = Some(Gl { config: config.clone(), context: None, idle: Some(context), painter: None });
+            let display = RawDisplayHandle::Android(AndroidDisplayHandle::new());
+            let display = unsafe { Display::new(display, DisplayApiPreference::Egl) }.map_err(text)?;
+            let template = ConfigTemplateBuilder::new().with_alpha_size(8).compatible_with_native_window(raw).build();
+            let config = unsafe { display.find_configs(template) }.map_err(text)?.next().ok_or("no EGL config")?;
+            let attributes = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw));
+            let context = unsafe { display.create_context(&config, &attributes) }.map_err(text)?;
+            self.gl = Some(Gl { config, context: None, idle: Some(context), painter: None });
             lumen_kit::ui::theme::install(&self.egui);
             lumen_kit::ui::brand::install(&self.egui);
         }
         let gl = self.gl.as_mut().unwrap();
-        let attributes = window.build_surface_attributes(Default::default()).map_err(|error| error.to_string())?;
-        let surface = unsafe { config.display().create_window_surface(&config, &attributes) }.map_err(|error| error.to_string())?;
-        let context = gl.idle.take().ok_or("context in use")?.make_current(&surface).map_err(|error| error.to_string())?;
-        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::new(1).unwrap()));
+        let display = gl.config.display();
+        let [width, height] = size(&window).ok_or("the window has no size")?;
+        let attributes = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw, width, height);
+        let surface = unsafe { display.create_window_surface(&gl.config, &attributes) }.map_err(text)?;
+        let context = gl.idle.take().ok_or("context in use")?.make_current(&surface).map_err(text)?;
+        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
         if gl.painter.is_none() {
-            let glow = unsafe { egui_glow::glow::Context::from_loader_function_cstr(|name| config.display().get_proc_address(name)) };
+            let glow = unsafe { egui_glow::glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) };
             gl.painter = Some(egui_glow::Painter::new(Arc::new(glow), "", None, false).map_err(|error| error.to_string())?);
         }
         gl.context = Some(context);
-        let input = egui_winit::State::new(self.egui.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None);
-        self.view = Some(Surface_ { window, surface, input });
+        self.view = Some(Front { window, surface });
         Ok(())
+    }
+
+    /// Frees what was drawn with, as the activity ends.
+    fn close(&mut self) {
+        self.close_view();
+        let Some(Gl { idle: Some(context), painter: Some(mut painter), .. }) = self.gl.take() else { return };
+        // The textures go with the context; the painter wants to hear it first, which takes a current context.
+        let NotCurrentContext::Egl(context) = context;
+        if let Ok(_current) = context.make_current_surfaceless() {
+            painter.destroy();
+        }
     }
 
     fn close_view(&mut self) {
@@ -174,24 +343,29 @@ impl Phone {
         }
     }
 
-    fn draw(&mut self) {
-        let Some(view) = &mut self.view else { return };
+    fn draw(&mut self, scale: f32) {
+        let Some(view) = &self.view else { return };
         let Some(gl) = &mut self.gl else { return };
         let (Some(context), Some(painter)) = (&gl.context, &mut gl.painter) else { return };
-        let scale = view.window.scale_factor() as f32;
+        let Some([width, height]) = size(&view.window) else { return };
+        view.surface.resize(context, width, height);
+        let pixels = [width.get(), height.get()];
         let [left, top, right, bottom] = INSETS.each_ref().map(|slot| slot.load(Ordering::Relaxed) as f32 / scale);
         let insets = Insets { left, top, right, bottom };
-        let input = view.input.take_egui_input(&view.window);
-        let core = crate::core::get();
-        let access = match self.access {
-            Some((asked, access)) if asked.elapsed() < ACCESS_CHECK => access,
-            _ => {
-                let access = jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false);
-                self.access = Some((Instant::now(), access));
-                access
-            }
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(pixels[0] as f32, pixels[1] as f32) / scale)),
+            time: Some(self.started.elapsed().as_secs_f64()),
+            focused: self.focused,
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
         };
-        let shown = screen_view(access, self.max_fps);
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        let core = crate::core::get();
+        let said = match self.said {
+            Some(said) if said.at.elapsed() < ANDROID_CHECK => said,
+            _ => *self.said.insert(Said::now()),
+        };
+        let shown = screen_view(said);
         let nav = &mut self.nav;
         let mut action = None;
         let output = self.egui.run_ui(input, |ui| action = ui::draw(ui, insets, nav, &shown));
@@ -205,30 +379,74 @@ impl Phone {
             (Some(Action::Change(change)), Some(core)) => core.change_settings(change),
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
-                self.access = None;
+                self.said = None;
                 jvm::call("openNotificationAccess", "()V", &[]);
+            }
+            (Some(Action::CopyLink), Some(core)) => {
+                if let Some(url) = core.url() {
+                    call_with_texts("copyLink", &[&url]);
+                }
+            }
+            (Some(Action::SendLink), Some(core)) => {
+                if let Some(url) = core.url() {
+                    call_with_texts("sendLink", &[&url, &core.store.get().pin]);
+                }
+            }
+            (Some(Action::Play(pc)), Some(core)) => crate::speaker::tell(core, &pc, true),
+            (Some(Action::PlayNow), Some(_)) => crate::speaker::play_now(),
+            (Some(Action::StopPlaying), Some(core)) => crate::speaker::stop(core),
+            (Some(Action::Present), _) => {
+                jvm::call("openPresentation", "()V", &[]);
+            }
+            (Some(Action::Update), Some(core)) => crate::updates::install(core),
+            (Some(Action::Accessibility), _) => {
+                jvm::call("openAccessibility", "()V", &[]);
+            }
+            (Some(Action::AppInfo), _) => {
+                jvm::call("openAppInfo", "()V", &[]);
             }
             _ => {}
         }
-        view.input.handle_platform_output(&view.window, output.platform_output);
-        let size = view.window.inner_size();
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
         let mut textures = output.textures_delta;
         let background = lumen_kit::ui::theme::BG.to_normalized_gamma_f32();
-        painter.clear([size.width, size.height], background);
-        painter.paint_and_update_textures([size.width, size.height], output.pixels_per_point, &primitives, &mut textures);
+        painter.clear(pixels, background);
+        painter.paint_and_update_textures(pixels, output.pixels_per_point, &primitives, &mut textures);
         if let Err(error) = view.surface.swap_buffers(context) {
             log::warn!("Swap failed: {error}");
         }
-        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
-        if repaint.is_some_and(|delay| delay.is_zero()) {
-            view.window.request_redraw();
+        // An animation asks for the next picture at once, a slower change for one a little later.
+        let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        if let Some(at) = Instant::now().checked_add(delay) {
+            self.draw_at = Some(self.draw_at.map_or(at, |sooner| sooner.min(at)));
         }
     }
 }
 
+/// How many pixels one of egui's points takes: Android's density, where 160 dots an inch is 1.
+fn scale(app: &AndroidApp) -> f32 {
+    app.config().density().map_or(1.0, |density| density as f32 / 160.0).max(0.5)
+}
+
+/// The window's size in pixels.
+fn size(window: &NativeWindow) -> Option<[NonZeroU32; 2]> {
+    let side = |pixels: i32| u32::try_from(pixels).ok().and_then(NonZeroU32::new);
+    Some([side(window.width())?, side(window.height())?])
+}
+
+/// Calls a method of Bridge that takes only texts.
+fn call_with_texts(method: &str, texts: &[&str]) {
+    jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
+        let args: Vec<_> = texts.iter().map(|text| jni::objects::JValue::Object(text)).collect();
+        env.call_static_method(class, method, format!("({})V", "Ljava/lang/String;".repeat(args.len())), &args)?;
+        Ok(())
+    });
+}
+
 /// What the screens show, read from the core.
-fn screen_view(notification_access: bool, max_fps: u32) -> View {
+fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
         return View { problem: Some("Lumen did not start.".into()), ..View::default() };
     };
@@ -239,71 +457,16 @@ fn screen_view(notification_access: bool, max_fps: u32) -> View {
         viewers: state.viewers.iter().map(|viewer| viewer.pc.clone().unwrap_or_else(|| viewer.address.to_string())).collect(),
         problem: state.problem,
         settings: core.store.get(),
-        linked: state.linked.iter().map(|linked| (linked.pc.clone(), linked.name.clone())).collect(),
+        linked: state.linked.iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays }).collect(),
+        speaker: state.speaker.map(|speaker| (speaker.name, speaker.speaking)),
+        presenting: state.presenting,
+        update: state.update,
+        control: *core.control.borrow(),
+        restricted_settings: said.restricted_settings,
+        meter: state.meter,
         status: core.link_state().status,
-        notification_access,
-        max_fps,
+        notification_access: said.notification_access,
+        max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
-    }
-}
-
-impl ApplicationHandler<Wake> for Phone {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(ControlFlow::Wait);
-        if let Err(error) = self.open_view(event_loop) {
-            log::error!("Could not open the window: {error}");
-            return;
-        }
-        // Coming back, perhaps from Android's notification access page.
-        self.access = None;
-        if let Some(view) = &self.view {
-            view.window.request_redraw();
-        }
-    }
-
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.close_view();
-    }
-
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Wake) {
-        match event {
-            Wake::Redraw => {
-                if let Some(view) = &self.view {
-                    view.window.request_redraw();
-                }
-            }
-        }
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(view) = &mut self.view else { return };
-        let response = view.input.on_window_event(&view.window, &event);
-        match event {
-            WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::Resized(size) => {
-                if let (Some(gl), Some(width), Some(height)) = (&self.gl, NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
-                    if let Some(context) = &gl.context {
-                        view.surface.resize(context, width, height);
-                    }
-                }
-                view.window.request_redraw();
-            }
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !event.repeat && event.logical_key == Key::Named(NamedKey::BrowserBack) =>
-            {
-                // Back goes up a screen; on the home screen it leaves, keeping Lumen running.
-                let now = self.egui.input(|input| input.time);
-                if !self.nav.back(now) {
-                    jvm::call("leave", "()V", &[]);
-                }
-                view.window.request_redraw();
-            }
-            _ => {
-                if response.repaint {
-                    view.window.request_redraw();
-                }
-            }
-        }
     }
 }
