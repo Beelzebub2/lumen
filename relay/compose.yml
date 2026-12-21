@@ -1,0 +1,30 @@
+services:
+  lumen-relay:
+    image: lumen-relay:phase1
+    container_name: lumen-relay
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 32
+    ulimits:
+      core: 0
+    env_file: /etc/lumen-relay/relay.env
+    volumes:
+      - /var/lib/lumen-relay:/var/lib/lumen-relay
+    ports:
+      - "127.0.0.1:18210:18210"
+      - "127.0.0.1:18211:18211"
+    networks: [edge]
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "3"
+networks:
+  edge:
+    external: true
+    name: ${RELAY_NETWORK:?Set the private reverse proxy network}

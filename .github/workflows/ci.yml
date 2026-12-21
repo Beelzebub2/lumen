@@ -43,7 +43,10 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
       - name: Test the Rust code
-        run: cargo test --locked -p lumen-phone -p lumen-link
+        run: |
+          cargo test --locked -p lumen-phone -p lumen-link -p lumen-relay
+          cargo build --locked -p lumen-relay
+          LUMEN_TEST_RELAY="$PWD/target/debug/lumen-relay" cargo test --locked -p lumen-link --test relay -- --ignored
 
       # The release build runs R8, which is where missing keep rules show up.
       - name: Test, lint and build

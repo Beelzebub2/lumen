@@ -186,6 +186,7 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
+    Enroll(String),
     /// Copy the address for the PC's browser, or send it with another app.
     CopyLink,
     SendLink,
@@ -629,8 +630,22 @@ fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option
             let id = pc.id.clone();
             change(action, move |settings| settings.pcs.retain(|saved| saved.id != id));
         }
+        let remote_id = format!("remote-{}", pc.id);
+        if let Some(device) = view.settings.relays.get(&pc.id) {
+            if let Some(enabled) = card.switch(ui, &remote_id, "Remote Link", &device.server, device.enabled, view.settings.link) {
+                let id = pc.id.clone();
+                change(action, move |s| {
+                    if let Some(device) = s.relays.get_mut(&id) { device.enabled = enabled; }
+                });
+            }
+        } else if card.button(ui, &remote_id, "Remote Link", "Stay linked away from home with a private relay.", "Enroll", view.settings.link) {
+            *action = Some(Action::Enroll(pc.id.clone()));
+        }
     }
     card.end(ui);
+    if !view.settings.pending_forget.is_empty() {
+        page.note(ui, "Relay revocation pending. Keep Lumen online to finish or revoke access on the server.", theme::MUTED);
+    }
     if saved.is_empty() {
         return;
     }
@@ -655,7 +670,7 @@ fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option
 fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "Saved PCs on this Wi-Fi stay in touch with this phone while Lumen runs, even when you aren't sharing.";
+    let detail = "Stay in touch with saved PCs while Lumen runs, even when screen sharing is off.";
     if let Some(on) = card.switch(ui, "link", "Stay linked", detail, settings.link, true) {
         change(action, move |settings| settings.link = on);
     }
@@ -668,6 +683,9 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
         };
         page.note(ui, &linked, theme::MUTED);
     }
+    page.space(ui, 22.0);
+    page.subheading(ui, "Remote sync");
+    page.note(ui, "Open Saved PCs to enroll each device with your relay. Wi-Fi stays first. Screen sharing stays local.", theme::MUTED);
     page.space(ui, 22.0);
     page.subheading(ui, "What linked PCs get");
     let mut card = Card::begin(ui, page);
@@ -690,7 +708,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
         change(action, move |settings| settings.speaker = on);
     }
     card.end(ui);
-    page.note(ui, "Links go straight from this phone to your PCs over Wi-Fi, encrypted. Nothing goes through the internet.", theme::FAINT);
+    page.note(ui, "Link uses Wi-Fi first. Enrolled devices can also exchange encrypted messages over the internet.", theme::FAINT);
 }
 
 fn notifications(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
@@ -775,7 +793,7 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     let version = format!("Lumen {}", env!("CARGO_PKG_VERSION"));
     card.text(ui, &version, "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.");
-    card.text(ui, "Private by design", "No account and no servers. Your PCs connect to this phone directly over Wi-Fi, and links are encrypted.");
+    card.text(ui, "Private by design", "No account required. Link works directly over Wi-Fi and supports an optional relay with end-to-end encryption.");
     card.text(ui, "Open source", "Free software under the GPL-3.0 license.");
     card.end(ui);
 }

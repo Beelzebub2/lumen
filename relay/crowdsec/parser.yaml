@@ -1,0 +1,15 @@
+name: local/lumen-relay
+description: Parse rejected relay enrollment and device proof attempts
+filter: "evt.Line.Labels.type == 'lumen-relay'"
+onsuccess: next_stage
+nodes:
+  - grok:
+      pattern: '^\{"event":"(?P<event>invalid_signature|invalid_token)","source_ip":"%{IP:remote_addr}"\}$'
+      apply_on: message
+    statics:
+      - meta: service
+        value: lumen-relay
+      - meta: source_ip
+        expression: evt.Parsed.remote_addr
+      - meta: log_type
+        value: lumen_auth_failure

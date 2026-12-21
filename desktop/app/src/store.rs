@@ -1,5 +1,5 @@
 //! What Lumen keeps between runs: this PC's id, the phones that saved it, typed addresses and a few choices.
-//! One JSON file under %LOCALAPPDATA%\dev.lumen.desktop, written whole to a temporary file and moved into place,
+//! One DPAPI-protected file under %LOCALAPPDATA%\dev.lumen.desktop, replaced atomically,
 //! so a crash never leaves half a file.
 
 use std::collections::BTreeMap;
@@ -14,6 +14,7 @@ const MAX_ADDRESSES: usize = 8;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SavedPhone {
+    pub relay: Option<lumen_link::remote::Device>,
     /// The key the phone gave this PC (64 hex digits); it connects without a PIN.
     pub key: String,
     /// The phone's name when last seen.
@@ -24,13 +25,13 @@ pub struct SavedPhone {
 
 impl Default for SavedPhone {
     fn default() -> Self {
-        SavedPhone { key: String::new(), name: String::new(), link: true }
+        SavedPhone { relay: None, key: String::new(), name: String::new(), link: true }
     }
 }
 
 impl SavedPhone {
     fn new(key: &str, name: &str) -> SavedPhone {
-        SavedPhone { key: key.to_string(), name: clip(name, 60), link: true }
+        SavedPhone { relay: None, key: key.to_string(), name: clip(name, 60), link: true }
     }
 }
 
@@ -135,12 +136,14 @@ pub struct Store {
 impl Store {
     pub fn open() -> Store {
         let path = data_dir().map(|dir| dir.join("settings.json"));
-        let mut settings: Settings = path
-            .as_ref()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let mut changed = false;
+        let (mut settings, mut changed) = match path.as_ref().map(std::fs::read) {
+            Some(Ok(bytes)) => match decode(&bytes) {
+                Some(settings) => (settings, !bytes.starts_with(MAGIC)),
+                None => return Self::locked(),
+            },
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Self::locked(),
+            _ => (Settings::default(), false),
+        };
         if !is_pc_id(&settings.pc_id) {
             settings.pc_id = random_hex(16);
             changed = true;
@@ -153,6 +156,11 @@ impl Store {
             store.save();
         }
         store
+    }
+
+    fn locked() -> Self {
+        log::error!("Settings unavailable. Leaving the original file intact.");
+        Self { path: None, settings: Mutex::new(Settings { pc_id: random_hex(16), imported: true, ..Default::default() }) }
     }
 
     pub fn get(&self) -> Settings {
@@ -172,6 +180,7 @@ impl Store {
         self.update(|settings| match (settings.phones.get_mut(phone), key) {
             (Some(saved), key) => {
                 if let Some(key) = key.filter(|key| is_hex(key, 64)) {
+                    if key != saved.key { saved.relay = None; }
                     saved.key = key.to_string();
                 }
                 saved.name = clip(name, 60);
@@ -206,10 +215,16 @@ impl Store {
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        let json = match serde_json::to_vec_pretty(&*self.settings.lock().unwrap()) {
+        let settings = self.settings.lock().unwrap();
+        let json = match serde_json::to_vec(&*settings) {
             Ok(json) => json,
             Err(_) => return,
         };
+        let Some(json) = protect(&json, true) else {
+            log::error!("Could not protect settings");
+            return;
+        };
+        let json = [MAGIC, &json].concat();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -218,6 +233,49 @@ impl Store {
             let _ = std::fs::remove_file(&temporary);
         }
     }
+}
+
+const MAGIC: &[u8] = b"LUMEN-DPAPI-1\0";
+
+fn decode(bytes: &[u8]) -> Option<Settings> {
+    match bytes.strip_prefix(MAGIC) {
+        Some(ciphertext) => serde_json::from_slice(&protect(ciphertext, false)?).ok(),
+        None => serde_json::from_slice(bytes).ok(),
+    }
+}
+
+#[cfg(windows)]
+fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::*;
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into().ok()?, pbData: bytes.as_ptr().cast_mut() };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: DPAPI borrows the input only during the call. Copy its output before LocalFree.
+    unsafe {
+        if encrypt {
+            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output).ok()?;
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output).ok()?;
+        }
+        let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Some(data)
+    }
+}
+
+#[cfg(not(windows))]
+fn protect(_: &[u8], _: bool) -> Option<Vec<u8>> { None }
+
+#[cfg(all(test, windows))]
+#[test]
+fn dpapi_migrates_plaintext_and_rejects_corruption() {
+    let old = br#"{"pcId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+    let settings = decode(old).unwrap();
+    let mut sealed = [MAGIC, &protect(old, true).unwrap()].concat();
+    assert!(!sealed.windows(32).any(|w| w == settings.pc_id.as_bytes()));
+    assert_eq!(decode(&sealed).unwrap().pc_id, settings.pc_id);
+    *sealed.last_mut().unwrap() ^= 1;
+    assert!(decode(&sealed).is_none());
 }
 
 /// Lumen's folder in the user's local application data; the same one the Tauri builds used. LUMEN_DATA_DIR

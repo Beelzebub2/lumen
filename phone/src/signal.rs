@@ -73,6 +73,7 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     let new_key = if save {
         let pc_id = text("pc");
         let (pc, key) = core.store.update(|settings| gate::add(&mut settings.pcs, &text("name"), Some(&pc_id).filter(|id| !id.is_empty()).map(String::as_str), now_ms()));
+        core.settings_updated();
         viewer.pc = Some(pc.name);
         core.change(|state| {
             if let Some(entry) = state.viewers.iter_mut().find(|entry| entry.id == id) {

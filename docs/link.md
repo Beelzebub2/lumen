@@ -6,6 +6,8 @@ both, the phone's battery at a glance, a way to ring a lost phone, and the PC's 
 companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
 phone unless the person turned it on, and what reaches the PC is encrypted end to end.
 
+The handshake below describes direct Link v1. [Remote Link](remote-link.md) uses a separate v2 handshake for paired devices and is off by default.
+
 ## What it does
 
 | Feature | Phone | PC |

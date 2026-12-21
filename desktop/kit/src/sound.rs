@@ -98,6 +98,13 @@ impl Player {
         Player::with(true)
     }
 
+    /// Give a remote speaker two additional packets before playback starts.
+    pub fn remote_speaker() -> Arc<Player> {
+        let player = Self::patient();
+        player.queue.lock().unwrap().start_ms = START_MS + 40;
+        player
+    }
+
     fn with(patient: bool) -> Arc<Player> {
         let room = (LONGEST_START_MS + MOST_MS) * PER_MS * CHANNELS * 2;
         Arc::new(Player {

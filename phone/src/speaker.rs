@@ -68,7 +68,11 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
             link,
             pc: pc.into(),
             name: name.into(),
-            player: Player::patient(),
+            player: if core.state().linked.iter().any(|p| p.link == link && p.remote) {
+                Player::remote_speaker()
+            } else {
+                Player::patient()
+            },
             output: None,
             resting: false,
             last_packet: Instant::now(),

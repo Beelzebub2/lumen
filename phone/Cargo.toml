@@ -32,6 +32,6 @@ raw-window-handle = "0.6"
 jni = "0.21"
 ndk = { version = "0.9", features = ["audio", "media", "nativewindow", "api-level-29"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

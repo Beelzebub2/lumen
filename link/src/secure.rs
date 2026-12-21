@@ -14,6 +14,8 @@ use sha2::Sha256;
 use crate::message::Message;
 use crate::{from_hex, to_hex, MAX_MESSAGE, VERSION};
 
+pub mod v2;
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Why a phone refused a PC, sent in `Hand::Error`.

@@ -43,6 +43,8 @@ pub struct Core {
     link_state: Mutex<LinkState>,
     /// Counts changes the person made to the settings, so running links and viewers can react.
     settings_changed: watch::Sender<u64>,
+    pub network: watch::Sender<u64>,
+    pub lan_changed: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -91,6 +93,7 @@ pub struct LinkedPc {
     pub name: String,
     /// It can send its sound.
     pub plays: bool,
+    pub remote: bool,
 }
 
 /// Something for linked PCs.
@@ -159,6 +162,8 @@ pub fn start(files: PathBuf, name: String) {
         link_out: broadcast::channel(64).0,
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
+        network: watch::channel(0).0,
+        lan_changed: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -167,6 +172,8 @@ pub fn start(files: PathBuf, name: String) {
     }
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
+    core.runtime.spawn(crate::remote::supervise(core));
+    core.runtime.spawn(crate::remote::revocations(core));
     log::info!("Core started for {}", core.name);
 }
 
@@ -230,6 +237,10 @@ impl Core {
     /// Changes the settings for the person, then tells whoever watches them.
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
         self.store.update(change);
+        self.settings_updated();
+    }
+
+    pub fn settings_updated(&self) {
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
         self.notify();

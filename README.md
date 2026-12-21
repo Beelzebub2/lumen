@@ -46,6 +46,8 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and in the desktop app's settings. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
+**Remote Link** is optional. Pair on trusted Wi-Fi first, then [set up a self-hosted relay](docs/remote-link.md) and enroll both devices. Notifications, replies, shared text, clipboard, battery, Do Not Disturb, ring and PC speaker audio can then work away from home. Screen sharing and remote control still require the local network.
+
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved.
 
 ### Use the phone as the PC's speaker

@@ -1,4 +1,4 @@
-//! What the phone keeps between runs: its settings, its PIN and discovery ID, and the PCs it saved. One JSON file
+//! What the phone keeps between runs: its settings, its PIN and discovery ID, and the PCs it saved. One Keystore-protected file
 //! in the app's private files folder, written whole to a temporary file and then renamed over the old one.
 
 use std::collections::BTreeMap;
@@ -49,6 +49,8 @@ pub const BITRATES_MBPS: [u32; 5] = [8, 16, 30, 50, 80];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub relays: BTreeMap<String, lumen_link::remote::Device>,
+    pub pending_forget: Vec<lumen_link::remote::Device>,
     /// A random ID that lets PCs recognise this phone when its address changes. It identifies the install, not the
     /// person, and never leaves the local network.
     pub id: String,
@@ -94,6 +96,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
+            relays: BTreeMap::new(),
+            pending_forget: Vec::new(),
             id: String::new(),
             pin: String::new(),
             resolution: Resolution::Native,
@@ -123,6 +127,13 @@ impl Settings {
     /// Fills in what a fresh or damaged file lacks: an ID and a valid PIN.
     fn complete(&mut self) -> bool {
         let mut changed = false;
+        self.relays.retain(|id, device| {
+            let current = self.pcs.iter().find(|pc| pc.id == *id).and_then(|pc| pc.link_key());
+            if current.is_some_and(|key| lumen_link::relay::mailbox(&key) == device.mailbox) { return true; }
+            self.pending_forget.push(device.clone());
+            changed = true;
+            false
+        });
         if !is_device_id(&self.id) {
             self.id = new_device_id();
             changed = true;
@@ -203,6 +214,7 @@ impl Settings {
 
 pub struct Store {
     path: PathBuf,
+    locked: bool,
     settings: Mutex<Settings>,
 }
 
@@ -210,10 +222,21 @@ impl Store {
     /// Opens the settings in `dir`, creating them on first use.
     pub fn open(dir: &Path) -> Store {
         let path = dir.join("settings.json");
-        let mut settings: Settings =
-            std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        let changed = settings.complete();
-        let store = Store { path, settings: Mutex::new(settings) };
+        let (loaded, legacy) = match std::fs::read(&path) {
+            Ok(bytes) => match bytes.strip_prefix(MAGIC) {
+                Some(encrypted) => (protect(encrypted, false).and_then(|data| serde_json::from_slice(&data).ok()), false),
+                None => (serde_json::from_slice(&bytes).ok(), true),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Some(Settings::default()), false),
+            Err(_) => (None, false),
+        };
+        let locked = loaded.is_none();
+        let mut settings = loaded.unwrap_or_else(|| {
+            log::error!("Settings unavailable. Leaving the original file intact.");
+            Settings { imported: true, ..Default::default() }
+        });
+        let changed = settings.complete() || legacy;
+        let store = Store { path, locked, settings: Mutex::new(settings) };
         if changed {
             store.save(&store.settings.lock().unwrap());
         }
@@ -253,7 +276,13 @@ impl Store {
     }
 
     fn save(&self, settings: &Settings) {
-        let Ok(json) = serde_json::to_vec_pretty(settings) else { return };
+        if self.locked { return; }
+        let Ok(plain) = serde_json::to_vec(settings) else { return };
+        let Some(sealed) = protect(&plain, true) else {
+            log::error!("Could not protect settings");
+            return;
+        };
+        let json = [MAGIC, &sealed].concat();
         let temporary = self.path.with_extension("json.new");
         let written = std::fs::write(&temporary, json).and_then(|_| std::fs::rename(&temporary, &self.path));
         if let Err(error) = written {
@@ -261,6 +290,25 @@ impl Store {
         }
     }
 }
+
+const MAGIC: &[u8] = b"LUMEN-KEYSTORE-1\0";
+
+#[cfg(target_os = "android")]
+fn protect(input: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+    use jni::objects::{JByteArray, JValue};
+    crate::jvm::with_env(|env| {
+        let class = crate::jvm::bridge(env)?;
+        let bytes = env.byte_array_from_slice(input)?;
+        let result = env.call_static_method(class, "protect", "([BZ)[B", &[JValue::Object(&bytes), JValue::Bool(encrypt as u8)])?.l()?;
+        env.convert_byte_array(JByteArray::from(result))
+    })
+}
+
+// The host runs the store's migration tests without an Android VM.
+#[cfg(all(test, not(target_os = "android")))]
+fn protect(input: &[u8], _: bool) -> Option<Vec<u8>> { Some(input.to_vec()) }
+#[cfg(all(not(test), not(target_os = "android")))]
+fn protect(_: &[u8], _: bool) -> Option<Vec<u8>> { None }
 
 pub fn is_pin(text: &str) -> bool {
     text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_digit())

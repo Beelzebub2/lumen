@@ -81,6 +81,14 @@ struct State {
     confirm_forget: bool,
     /// A setting Windows would not take, such as starting at sign-in.
     problem: Option<String>,
+    remote: BTreeMap<String, RemoteForm>,
+}
+
+#[derive(Default)]
+struct RemoteForm {
+    url: String,
+    token: String,
+    result: Arc<std::sync::Mutex<Option<&'static str>>>,
 }
 
 /// The window's starting height. A debug build takes LUMEN_SETTINGS_HEIGHT, to see a long section whole.
@@ -99,7 +107,7 @@ impl SettingsWindow {
             .with_inner_size(winit::dpi::LogicalSize::new(800.0, start_height()))
             .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 460.0));
         let shell = Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())?;
-        let state = State { shared, section, since: Instant::now(), confirm_forget: false, problem: None };
+        let state = State { shared, section, since: Instant::now(), confirm_forget: false, problem: None, remote: BTreeMap::new() };
         Ok(SettingsWindow { shell, state })
     }
 
@@ -283,13 +291,13 @@ impl State {
 
     fn phones(&mut self, ui: &mut Ui, page: &mut Page, view: &View, requests: &mut Vec<Request>) {
         let settings = self.shared.store.get();
-        page.heading(ui, "Phones", "Saved phones stay linked to this PC whenever both are on the same network, even when nothing is shared.");
+        page.heading(ui, "Phones", "Lumen prefers Wi-Fi. Set up a private relay to stay linked away from home.");
         let mut card = Card::begin(ui, page);
         if let Some(on) = card.switch(
             ui,
             "link",
             "Link saved phones",
-            "Their notifications, clipboard and battery reach this PC. Everything stays on your network, encrypted.",
+            "Their notifications, clipboard and battery reach this PC. Link messages are end-to-end encrypted.",
             settings.link,
             true,
         ) {
@@ -347,6 +355,55 @@ impl State {
                 requests.push(Request::Speaker(id.clone(), on));
             }
             card.end(ui);
+            page.space(ui, 12.0);
+            let mut card = Card::begin(ui, page);
+            if let Some(device) = &saved.relay {
+                if let Some(enabled) = card.switch(ui, &format!("remote-{id}"), "Remote Link", &device.server, device.enabled, settings.link && saved.link) {
+                    self.change(requests, |settings| {
+                        if let Some(device) = settings.phones.get_mut(id).and_then(|p| p.relay.as_mut()) {
+                            device.enabled = enabled;
+                        }
+                    });
+                }
+                card.end(ui);
+            } else {
+                let form = self.remote.entry(id.clone()).or_default();
+                let result = *form.result.lock().unwrap();
+                let pending = result == Some("Enrolling…");
+                let enroll = card.button(ui, &format!("enroll-{id}"), "Remote Link", "Optional. Use a separate token for each device.", "Enroll", !pending && !form.token.is_empty() && !form.url.is_empty());
+                card.end(ui);
+                ui.push_id(id, |ui| {
+                    for (field, hint, secret) in [(&mut form.url, "Relay server URL (https://…)", false), (&mut form.token, "Single-use token", true)] {
+                        ui.add_space(6.0);
+                        let rect = Rect::from_min_size(pos2(page.left, ui.cursor().min.y), vec2(page.width, 32.0));
+                        ui.put(rect, egui::TextEdit::singleline(field).id_salt(hint).hint_text(hint).password(secret).char_limit(512));
+                    }
+                });
+                if let Some(message) = result { page.note(ui, message, MUTED); }
+                if pending { ui.ctx().request_repaint_after(std::time::Duration::from_millis(250)); }
+                if enroll {
+                    let Some(key) = lumen_link::link_key(&saved.key) else { continue };
+                    let (url, token) = (form.url.clone(), std::mem::take(&mut form.token));
+                    let (target, result) = (id.clone(), form.result.clone());
+                    let store = self.shared.store.clone();
+                    *result.lock().unwrap() = Some("Enrolling…");
+                    ui.ctx().request_repaint();
+                    self.shared.runtime.spawn(async move {
+                        let outcome = lumen_link::remote::Device::enroll(&url, &token, lumen_link::relay::Role::Pc, &key).await;
+                        match outcome {
+                            Ok(device) => {
+                                store.update(|settings| {
+                                    if let Some(phone) = settings.phones.get_mut(&target).filter(|p| lumen_link::link_key(&p.key) == Some(key)) {
+                                        phone.relay = Some(device);
+                                    }
+                                });
+                                *result.lock().unwrap() = None;
+                            }
+                            Err(e) => *result.lock().unwrap() = Some(e),
+                        }
+                    });
+                }
+            }
             page.space(ui, 12.0);
         }
     }
@@ -526,7 +583,7 @@ impl State {
         page.heading(ui, "Privacy", "What Lumen keeps, where, and who can see it.");
         let folder = store::data_dir().map(|dir| dir.display().to_string()).unwrap_or_else(|| "Lumen's folder".into());
         let mut card = Card::begin(ui, page);
-        card.text(ui, "No account, no cloud", "Your phone and this PC talk directly, on your own network. Nothing goes through Lumen's servers; there are none.");
+        card.text(ui, "Private by default", "Link uses Wi-Fi first. If you enroll both devices, your relay can forward encrypted Link traffic over the internet.");
         card.text(
             ui,
             "Encrypted between your devices",
@@ -594,7 +651,7 @@ fn phone_status(on: bool, link: Option<&PhoneLink>) -> String {
     let Some(link) = link else { return "Waiting for it on the network".into() };
     match &link.state {
         LinkState::Linked => {
-            let mut parts = vec!["Linked".to_string()];
+            let mut parts = vec![if link.remote { "Linked remotely" } else { "Linked" }.to_string()];
             if let Some(status) = &link.status {
                 if let Some(battery) = status.battery {
                     parts.push(if status.charging { format!("{battery}%, charging") } else { format!("{battery}%") });
@@ -668,7 +725,7 @@ mod tests {
     #[test]
     fn phone_status_says_what_is_going_on() {
         assert_eq!(phone_status(false, None), "Not linked");
-        let mut link = PhoneLink { state: LinkState::Linked, hello: None, status: Some(Status { battery: Some(81), charging: true, dnd: true }), speaker: false };
+        let mut link = PhoneLink { state: LinkState::Linked, remote: false, hello: None, status: Some(Status { battery: Some(81), charging: true, dnd: true }), speaker: false };
         assert_eq!(phone_status(true, Some(&link)), "Linked · 81%, charging · Do Not Disturb");
         link.speaker = true;
         assert!(phone_status(true, Some(&link)).ends_with("plays this PC's sound"));

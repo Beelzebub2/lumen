@@ -4,6 +4,8 @@
 
 pub mod message;
 pub mod secure;
+pub mod relay;
+pub mod remote;
 
 pub use message::{Action, Hello, Message, Notification, Status};
 pub use secure::{Hand, LinkError, PcHandshake, PhoneHandshake, Session};

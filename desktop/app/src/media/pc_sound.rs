@@ -36,8 +36,8 @@ const RESTARTS: u32 = 5;
 /// What a listener gets.
 #[derive(Clone, Debug)]
 pub enum Heard {
-    /// 20 ms of sound: one Opus packet, in base64 as the link carries it.
-    Sound(Arc<str>),
+    /// 20 ms of sound: one raw Opus packet.
+    Sound(Arc<[u8]>),
     /// This PC's sound can't be captured.
     Failed,
 }
@@ -120,7 +120,7 @@ impl PcSound {
             stream.wait();
             while let Some(()) = stream.read(|frames| {
                 blocks.push(frames, |packet| {
-                    let data: Arc<str> = lumen_link::message::base64::encode(&packet).into();
+                    let data: Arc<[u8]> = packet.into();
                     let _ = self.packets.send(Heard::Sound(data));
                 })
             })? {}
@@ -342,7 +342,7 @@ mod tests {
         while Instant::now() < end {
             while let Ok(item) = heard.try_recv() {
                 let Heard::Sound(data) = item else { panic!("capture failed") };
-                player.push(&lumen_link::message::base64::decode(&data).unwrap());
+                player.push(&data);
                 count += 1;
                 let mut out = [0f32; BLOCK_FRAMES * CHANNELS];
                 player.fill(&mut out, CHANNELS, &mut ramp);

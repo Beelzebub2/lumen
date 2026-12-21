@@ -46,6 +46,26 @@ public final class Bridge {
 
     private static native void start(Context context);
 
+    static native void networkChanged();
+    static native boolean remoteEnabled();
+    static native void enroll(String pc, String url, String token);
+
+    static void remoteDialog(String pc) {
+        main.post(() -> LumenActivity.remoteDialog(pc));
+    }
+
+    static void remoteResult(String message) {
+        main.post(() -> android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show());
+    }
+
+    static void remoteService(boolean enabled) {
+        main.post(() -> RemoteLinkService.update(context, enabled));
+    }
+
+    static byte[] protect(byte[] input, boolean encrypt) throws java.security.GeneralSecurityException, java.io.IOException {
+        return SecretStore.transform(input, encrypt);
+    }
+
     static String filesDir() {
         return context.getFilesDir().getAbsolutePath();
     }

@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const JSON: u8 = 1;
+pub const OPUS: u8 = 2;
+pub const SIGNAL: u8 = 3;
+pub const FILE_CHUNK: u8 = 4;
+
 /// What a side can do, listed in its `hello`.
 pub mod features {
     /// The phone sends its notifications; the PC shows them and can act on them.
@@ -53,6 +58,9 @@ pub enum Message {
     /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz stereo) in base64. Nothing is
     /// sent while the PC is silent.
     Sound { data: String },
+    /// A Link v2 packet. Never serialised as JSON.
+    #[serde(skip)]
+    Opus(Vec<u8>),
     Ping,
     Pong,
     /// A message this side does not know.

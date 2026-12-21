@@ -377,6 +377,14 @@ impl Phone {
             }
             (Some(Action::Stop), Some(_)) => crate::share::stop(),
             (Some(Action::Change(change)), Some(core)) => core.change_settings(change),
+            (Some(Action::Enroll(pc)), _) => {
+                jvm::with_env(|env| {
+                    let class = jvm::bridge(env)?;
+                    let pc = env.new_string(pc)?;
+                    env.call_static_method(class, "remoteDialog", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&pc)])?;
+                    Ok(())
+                });
+            }
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
                 self.said = None;

@@ -15,6 +15,7 @@ use lumen_link::message::{features, Wants};
 use lumen_link::message::Clip;
 use lumen_link::{Action, Hand, Hello, Message, PhoneHandshake, Status};
 use tokio::sync::broadcast;
+use lumen_link::secure::v2::Transport;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::core::{self, Core, LinkedPc, Out};
@@ -47,7 +48,7 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     };
     let Some(hello) = hello else { return };
     let key_for = |pc: &str| settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key());
-    let (pc_id, ok, mut session) = match handshake.finish(&hello, key_for) {
+    let (pc_id, ok, session) = match handshake.finish(&hello, key_for) {
         Ok(done) => done,
         Err(refusal) => {
             log::info!("Link from {} refused: {refusal:?}", remote.ip());
@@ -59,30 +60,55 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     if send_hand(&mut ws, &ok).await.is_err() {
         return;
     }
+    let Some(key) = key_for(&pc_id) else { return };
+    exchange(ws, core, pc_id, key, Transport::Lan(session)).await;
+}
+
+pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String, key: [u8;32], mut session: Transport) {
+    let remote = session.remote();
+    let mut network = core.network.subscribe();
+    let mut lan = core.lan_changed.subscribe();
+    let changes = core.watch_settings();
+    if remote && core.state().linked.iter().any(|p| p.pc == pc_id && !p.remote) { return; }
     let name = core.store.update(|settings| {
+        if !settings.link || (remote && !settings.relays.get(&pc_id).is_some_and(|r| r.enabled)) { return None; }
         let saved = settings.pcs.iter_mut().find(|saved| saved.id == pc_id)?;
+        if saved.link_key() != Some(key) { return None; }
         saved.last_seen_at = now_ms();
         Some(saved.name.clone())
     });
-    let name = name.unwrap_or_else(|| "A PC".into());
+    let Some(name) = name else { return };
     let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
-    core.change(|state| state.linked.push(LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false }));
+    core.change(|state| state.linked.push(LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false, remote }));
+    if !remote { core.lan_changed.send_modify(|n| *n += 1); }
     log::info!("Linked to {name}");
 
     let mut out = core.link_out.subscribe();
     let mut link = Link { id, session: &mut session, ws: &mut ws, pc: pc_id, name: name.clone(), wants: Wants::default(), icons_sent: BTreeSet::new() };
-    let result = link.run(core, &mut out).await;
+    let peer = link.pc.clone();
+    let promoted = async {
+        while lan.changed().await.is_ok() {
+            if core.state().linked.iter().any(|p| p.pc == peer && !p.remote) { break; }
+        }
+    };
+    let result = tokio::select! {
+        result = link.run(core, &mut out, key, changes) => result,
+        _ = network.changed() => Ok(()),
+        _ = promoted, if remote => Ok(()),
+        _ = tokio::time::sleep(lumen_link::secure::v2::LIFETIME), if remote => Ok(()),
+    };
     if let Err(error) = result {
         log::info!("Link to {name} ended: {error}");
     }
     core.change(|state| state.linked.retain(|linked| linked.link != id));
     speaker::lost(core, id);
-    let _ = ws.close(None).await;
+    if !remote { core.lan_changed.send_modify(|n| *n += 1); }
+    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
 }
 
 struct Link<'a> {
     id: u64,
-    session: &'a mut lumen_link::Session,
+    session: &'a mut Transport,
     ws: &'a mut Socket,
     /// The saved PC's ID.
     pc: String,
@@ -93,7 +119,7 @@ struct Link<'a> {
 }
 
 impl Link<'_> {
-    async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>) -> Result<(), String> {
+    async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>, key: [u8;32], mut changes: tokio::sync::watch::Receiver<u64>) -> Result<(), String> {
         let settings = core.store.get();
         let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS];
         if settings.ring {
@@ -110,11 +136,12 @@ impl Link<'_> {
             features: can.into_iter().map(String::from).collect(),
         };
         self.send(&Message::Hello(hello)).await?;
-        let mut changes = core.watch_settings();
         let mut heard = Instant::now();
-        let mut ping = tokio::time::interval(lumen_link::PING_AFTER);
-        ping.tick().await;
+        let remote = self.session.remote();
+        let mut last_ping = Instant::now();
         loop {
+            let idle = remote && !core.link_state_mut(|s| s.status.is_some_and(|s| s.charging)) && core.state().speaker.is_none();
+            let interval = if idle { Duration::from_secs(50) } else { lumen_link::PING_AFTER };
             tokio::select! {
                 frame = self.ws.next() => {
                     heard = Instant::now();
@@ -135,7 +162,8 @@ impl Link<'_> {
                 Ok(()) = changes.changed() => {
                     // Link turned off, or this PC forgotten: the link ends now.
                     let settings = core.store.get();
-                    if !settings.link || !settings.pcs.iter().any(|saved| saved.id == self.pc) {
+                    if !settings.link || !settings.pcs.iter().any(|saved| saved.id == self.pc && saved.link_key() == Some(key))
+                        || (remote && !settings.relays.get(&self.pc).is_some_and(|d| d.enabled)) {
                         speaker::stopped(core, self.id);
                         return Ok(());
                     }
@@ -143,8 +171,10 @@ impl Link<'_> {
                         speaker::stop(core);
                     }
                 }
-                _ = ping.tick() => {
-                    if heard.elapsed() > lumen_link::SILENT_FOR {
+                _ = tokio::time::sleep_until((last_ping + interval).into()) => {
+                    last_ping = Instant::now();
+                    let limit = if remote { Duration::from_secs(115) } else { lumen_link::SILENT_FOR };
+                    if heard.elapsed() > limit {
                         return Err("the PC went quiet".into());
                     }
                     if !core.store.get().link {
@@ -204,6 +234,7 @@ impl Link<'_> {
                 }
             }
             Message::Speaker { on: false } => speaker::stopped(core, self.id),
+            Message::Opus(packet) => speaker::push(self.id, &packet),
             Message::Sound { data } => {
                 if let Some(packet) = lumen_link::message::base64::decode(&data) {
                     speaker::push(self.id, &packet);
@@ -241,8 +272,9 @@ impl Link<'_> {
     }
 
     async fn send(&mut self, message: &Message) -> Result<(), String> {
-        let frame = self.session.seal(message);
-        self.ws.send(Frame::binary(frame)).await.map_err(|error| error.to_string())
+        let frame = self.session.seal(message).map_err(|error| error.to_string())?;
+        tokio::time::timeout(Duration::from_secs(10), self.ws.send(Frame::binary(frame)))
+            .await.map_err(|_| "Link send timed out".to_string())?.map_err(|error| error.to_string())
     }
 }
 

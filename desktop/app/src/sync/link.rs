@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::features;
-use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Session, Status};
+use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Status};
+use lumen_link::remote::{Connected, Device};
+use lumen_link::secure::v2::Transport;
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -18,7 +20,7 @@ use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCAL_PROBE: Duration = Duration::from_millis(800);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A phone that takes no data for this long is gone, however the connection looks.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -52,6 +54,7 @@ pub enum State {
 #[derive(Clone, Debug)]
 pub struct PhoneLink {
     pub state: State,
+    pub remote: bool,
     pub hello: Option<Hello>,
     pub status: Option<Status>,
     /// The phone is this PC's speaker. Stays on while the phone is away, so it goes on once the phone is back.
@@ -68,6 +71,7 @@ impl PhoneLink {
 struct Slot {
     link: PhoneLink,
     key: String,
+    relay: Option<Device>,
     outbox: Option<UnboundedSender<Message>>,
     /// Counts connection attempts, so a finished attempt does not overwrite a newer one.
     attempt: u64,
@@ -119,7 +123,7 @@ impl Links {
     }
 
     /// Starts links that should be up and stops those that should not.
-    fn tick(self: &Arc<Self>, store: &Store, discovery: &Discovery) {
+    fn tick(self: &Arc<Self>, store: &Store, discovery: &Arc<Discovery>) {
         let settings = store.get();
         let mut changed = false;
         let mut slots = self.slots.lock().unwrap();
@@ -137,8 +141,9 @@ impl Links {
             let slot = slots.entry(id.clone()).or_insert_with(|| {
                 changed = true;
                 Slot {
-                    link: PhoneLink { state: State::Waiting, hello: None, status: None, speaker: false },
+                    link: PhoneLink { state: State::Waiting, remote: false, hello: None, status: None, speaker: false },
                     key: key.clone(),
+                    relay: None,
                     outbox: None,
                     attempt: 0,
                     running: false,
@@ -146,7 +151,9 @@ impl Links {
                     retry_at: now,
                 }
             });
-            if slot.key != *key {
+            let relay = settings.phones[id].relay.clone().filter(|r| r.enabled);
+            if slot.key != *key || slot.relay != relay {
+                slot.relay = relay.clone();
                 // Saved again with a new key: start over with it.
                 slot.key = key.clone();
                 slot.outbox = None;
@@ -160,7 +167,7 @@ impl Links {
             if slot.running || now < slot.retry_at {
                 continue;
             }
-            let Some(phone) = discovery.phone(id).filter(|phone| phone.link) else {
+            if relay.is_none() && !discovery.phone(id).is_some_and(|phone| phone.link) {
                 if !matches!(slot.link.state, State::Waiting | State::Refused) {
                     slot.link.state = State::Waiting;
                     changed = true;
@@ -179,8 +186,9 @@ impl Links {
             let attempt = slot.attempt;
             let links = Arc::clone(self);
             let id = id.clone();
+            let discovery = discovery.clone();
             tokio::spawn(async move {
-                let result = links.run(&id, &phone.address, key, receiver).await;
+                let result = links.run(&id, &discovery, relay, key, receiver).await;
                 links.finished(&id, attempt, result);
             });
         }
@@ -232,15 +240,15 @@ impl Links {
         (self.events)(LinkEvent::Changed);
     }
 
-    async fn run(&self, phone: &str, address: &str, key: [u8; 32], mut outbox: UnboundedReceiver<Message>) -> Result<(), String> {
+    async fn lan(&self, phone: &str, address: &str, key: [u8; 32]) -> Result<Connected, String> {
         let url = format!("ws://{address}{}", lumen_link::PATH);
         // No Nagle: sound goes out in small packets that must not wait for each other.
-        let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
+        let (mut ws, _) = tokio::time::timeout(HANDSHAKE_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
             .await
             .map_err(|_| "the phone did not answer".to_string())?
             .map_err(|error| format!("could not connect: {error}"))?;
 
-        let mut session = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let session = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
             let challenge: Hand = read_hand(ws.next().await)?;
             let (handshake, hello) = PcHandshake::answer(&challenge, phone, &self.pc_id, key).map_err(|error| error.to_string())?;
             ws.send(Frame::text(serde_json::to_string(&hello).expect("hands serialise"))).await.map_err(|error| error.to_string())?;
@@ -256,9 +264,58 @@ impl Links {
         .await
         .map_err(|_| "the phone did not finish the handshake".to_string())??;
 
-        log::info!("Linked phone {phone} at {address}");
+        Ok((ws, Transport::Lan(session)))
+    }
+
+    async fn probe(&self, phone: &str, discovery: &Discovery, key: [u8; 32]) -> Result<Connected, String> {
+        let local = discovery.phone(phone).filter(|p| p.link).ok_or("Waiting for Wi-Fi")?;
+        tokio::time::timeout(LOCAL_PROBE, self.lan(phone, &local.address, key))
+            .await.map_err(|_| "Wi-Fi timed out".to_string())?
+    }
+
+    async fn rediscover(&self, phone: &str, discovery: &Discovery, key: [u8; 32]) -> Connected {
+        loop {
+            tokio::time::sleep(TICK).await;
+            if let Ok(connected) = self.probe(phone, discovery, key).await {
+                return connected;
+            }
+        }
+    }
+
+    async fn run(&self, phone: &str, discovery: &Discovery, relay: Option<Device>, key: [u8; 32], mut outbox: UnboundedReceiver<Message>) -> Result<(), String> {
+        let connection = async {
+            match self.probe(phone, discovery, key).await {
+                Ok(lan) => Ok(lan),
+                Err(e) if relay.is_none() => Err(e),
+                Err(_) => tokio::select! {
+                    lan = self.rediscover(phone, discovery, key) => Ok(lan),
+                    result = relay.as_ref().unwrap().connect(lumen_link::relay::Role::Pc, &key) => result.map_err(String::from),
+                }
+            }
+        };
+        // A dropped outbox cancels a connection even while waiting for the peer.
+        let connected = tokio::select! {
+            result = connection => result?,
+            _ = outbox.recv() => return Ok(()),
+        };
+        if connected.1.remote() {
+            tokio::select! {
+                result = self.exchange(phone, connected, &mut outbox) => return result,
+                lan = self.rediscover(phone, discovery, key) => {
+                    // The authenticated LAN session is ready. Dropping exchange closes WSS.
+                    return self.exchange(phone, lan, &mut outbox).await;
+                }
+            }
+        }
+        self.exchange(phone, connected, &mut outbox).await
+    }
+
+    async fn exchange(&self, phone: &str, (mut ws, mut session): Connected, outbox: &mut UnboundedReceiver<Message>) -> Result<(), String> {
+        let remote = session.remote();
+        let started = Instant::now();
         self.update(phone, |link| {
             link.state = State::Linked;
+            link.remote = remote;
         });
         let wants = *self.wants.lock().unwrap();
         for message in [Message::Hello(self.hello.clone()), Message::Wants(wants)] {
@@ -270,9 +327,11 @@ impl Links {
         let mut last_sent = Instant::now();
         let mut last_heard = Instant::now();
         loop {
-            let ping_at = last_sent + lumen_link::PING_AFTER;
-            let silent_at = last_heard + lumen_link::SILENT_FOR;
+            let idle = remote && listening.is_none() && !self.get(phone).is_some_and(|p| p.status.is_some_and(|s| s.charging));
+            let ping_at = last_sent + if idle { Duration::from_secs(50) } else { lumen_link::PING_AFTER };
+            let silent_at = last_heard + if remote { Duration::from_secs(115) } else { lumen_link::SILENT_FOR };
             tokio::select! {
+                _ = tokio::time::sleep_until((started + lumen_link::secure::v2::LIFETIME).into()), if remote => return Ok(()),
                 frame = ws.next() => {
                     last_heard = Instant::now();
                     match frame {
@@ -302,7 +361,7 @@ impl Links {
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
                             Ok(message) => (self.events)(LinkEvent::Message { phone: phone.to_string(), message }),
-                            Err(LinkError::Malformed) => log::debug!("Skipped a link message from {phone} that could not be read"),
+                            Err(LinkError::Malformed) if !remote => log::debug!("Skipped a link message from {phone} that could not be read"),
                             Err(error) => return Err(error.to_string()),
                         },
                         Some(Ok(Frame::Close(_))) | None => return Ok(()),
@@ -324,7 +383,7 @@ impl Links {
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
                     Ok(Heard::Sound(data)) => {
-                        send(&mut ws, &mut session, &Message::Sound { data: data.to_string() }).await?;
+                        send(&mut ws, &mut session, &Message::Opus(data.to_vec())).await?;
                         last_sent = Instant::now();
                     }
                     Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {
@@ -394,8 +453,8 @@ impl Links {
 /// The error text `run` ends with when the phone refused this PC.
 const REFUSED: &str = "refused";
 
-async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut Session, message: &Message) -> Result<(), String> {
-    match tokio::time::timeout(SEND_TIMEOUT, ws.send(Frame::binary(session.seal(message)))).await {
+async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut Transport, message: &Message) -> Result<(), String> {
+    match tokio::time::timeout(SEND_TIMEOUT, ws.send(Frame::binary(session.seal(message).map_err(|e| e.to_string())?))).await {
         Ok(result) => result.map_err(|error| error.to_string()),
         Err(_) => Err("the phone takes no more data".into()),
     }
