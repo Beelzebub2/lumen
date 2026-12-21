@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use lumen_link::message::Look;
 use serde::{Deserialize, Serialize};
 
 /// How many typed addresses are kept and looked for again.
@@ -20,17 +21,21 @@ pub struct SavedPhone {
     pub name: String,
     /// Keep in touch with this phone while it is reachable: notifications, clipboard and battery.
     pub link: bool,
+    /// The phone's model and its look when it last linked, to draw it while it is away too.
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
 }
 
 impl Default for SavedPhone {
     fn default() -> Self {
-        SavedPhone { key: String::new(), name: String::new(), link: true }
+        SavedPhone { key: String::new(), name: String::new(), link: true, model: String::new(), look: None }
     }
 }
 
 impl SavedPhone {
     fn new(key: &str, name: &str) -> SavedPhone {
-        SavedPhone { key: key.to_string(), name: clip(name, 60), link: true }
+        SavedPhone { key: key.to_string(), name: clip(name, 60), ..SavedPhone::default() }
     }
 }
 
@@ -59,7 +64,7 @@ pub struct Settings {
 
     /// Lumen starts, out of sight, when the person signs in to Windows.
     pub start_at_sign_in: bool,
-    /// Closing the main window keeps Lumen running in the notification area, so phones stay linked.
+    /// Closing Lumen's window keeps Lumen running in the notification area, so phones stay linked.
     pub background: bool,
 
     /// Keep in touch with saved phones at all; each saved phone can also be left out.
@@ -181,6 +186,24 @@ impl Store {
             }
             _ => {}
         });
+    }
+
+    /// Keeps what a saved phone says about its model and look.
+    pub fn phone_looks(&self, phone: &str, model: &str, look: Option<&Look>) {
+        let model = clip(model, 60);
+        let look = look.cloned().map(|mut look| {
+            look.cutouts.truncate(4);
+            look.colors.truncate(3);
+            look
+        });
+        let known = self.settings.lock().unwrap().phones.get(phone).is_none_or(|saved| saved.model == model && saved.look == look);
+        if !known {
+            self.update(|settings| {
+                if let Some(saved) = settings.phones.get_mut(phone) {
+                    (saved.model, saved.look) = (model, look);
+                }
+            });
+        }
     }
 
     pub fn forget_phone(&self, phone: &str) {

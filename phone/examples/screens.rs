@@ -1,0 +1,201 @@
+//! Draws the phone's screens into pictures on the PC, with made-up PCs and settings, to see a change without a
+//! phone. Each screen is one PNG, named after it.
+//!
+//! cargo run -p lumen-phone --example screens -- <folder> [width x height in points, 411x891] [only these screens]
+
+use std::collections::HashMap;
+
+use egui::epaint::{ImageData, Primitive};
+use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
+use lumen::gate::SavedPc;
+use lumen::meter::Sent;
+use lumen::ui::{self, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
+use lumen_link::message::Look;
+
+/// Pixels a point takes, as on a sharp phone.
+const SCALE: f32 = 2.0;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let folder = args.first().expect("a folder for the pictures");
+    let size = args.get(1).map_or("411x891", String::as_str);
+    let (width, height) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).expect("a size such as 411x891");
+    std::fs::create_dir_all(folder).expect("the folder");
+    lumen_kit::ui::theme::set_animations_on(true);
+    for (name, path, view) in screens() {
+        if args.len() > 2 && !args[2..].iter().any(|only| name.starts_with(only.as_str())) {
+            continue;
+        }
+        let image = draw(vec2(width, height), &path, &view);
+        save(&format!("{folder}/{name}.png"), &image);
+        println!("{name}");
+    }
+}
+
+/// Every picture: its name, the screens opened to get there, and what they show.
+fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
+    let now = 1_700_000_000_000;
+    let pc = |id: &str, name: &str, ago: u64| SavedPc { id: id.into(), name: name.into(), key_hash: String::new(), added_at: 1, last_seen_at: now - ago };
+    let look = Look { width: 1440, height: 3120, corner: Some(60), cutouts: vec![[665, 0, 775, 126]], colors: vec![0x6a7fb5, 0xc98a7a, 0x2b2440] };
+    let mut fresh = View { url: Some("http://192.168.1.42:8080".into()), look: Some(look), max_fps: 120, now_ms: now, ..View::default() };
+    fresh.settings.pin = "482913".into();
+
+    let mut home = View { notification_access: true, control: Control::On, ..fresh.clone() };
+    home.settings.clipboard = true;
+    home.settings.pcs = vec![pc("a", "Desk PC", 0), pc("b", "Living room", 7_200_000), pc("c", "Work laptop with a rather long name", 260_000_000)];
+    home.settings.notification_apps = [("a", "Calendar"), ("b", "Mail"), ("c", "Messages"), ("d", "My Bank")].map(|(app, name)| (app.to_string(), name.to_string())).into();
+    home.settings.muted_apps = [("d".to_string(), "My Bank".to_string())].into();
+    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true }];
+
+    let mut live = View { sharing: true, viewers: vec!["Desk PC".into()], ..home.clone() };
+    for second in 0..60 {
+        let fps = 60.0 - (second as f32 * 0.37).sin().abs() * 9.0 - if second % 17 == 5 { 22.0 } else { 0.0 };
+        live.meter.record(1, Sent { fps, bps: 18_400_000 });
+    }
+    let waiting = View { sharing: true, viewers: Vec::new(), ..fresh.clone() };
+    let playing = View { speaker: Some(Speaker { id: "a".into(), name: "Desk PC".into(), speaking: Speaking::Playing }), ..home.clone() };
+    let mut busy = View {
+        presenting: Some("Living room".into()),
+        speaker: Some(Speaker { id: "a".into(), name: "Desk PC".into(), speaking: Speaking::NeedsTap }),
+        update: Some(Update::Available { version: "1.6.0".into() }),
+        ..home.clone()
+    };
+    busy.notification_access = false;
+    let offline = View { url: None, problem: Some("Android stopped sharing the screen.".into()), ..home.clone() };
+    let mut unlinked = View { control: Control::Setup, restricted_settings: true, ..fresh.clone() };
+    unlinked.settings.link = false;
+    let mut away = View { linked: Vec::new(), ..home.clone() };
+    away.settings.link = false;
+    away.settings.pcs.push(pc("d", "Office", 900_000_000));
+    let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
+
+    use Screen::{About, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
+    vec![
+        ("home-new", vec![], fresh.clone()),
+        ("home", vec![], home.clone()),
+        ("home-live", vec![], live),
+        ("home-live-waiting", vec![], waiting),
+        ("home-playing", vec![], playing),
+        ("home-busy", vec![], busy),
+        ("home-offline", vec![], offline),
+        ("home-away", vec![], away),
+        ("home-updating", vec![], updating.clone()),
+        ("settings", vec![Settings], home.clone()),
+        ("sharing", vec![Settings, Sharing], home.clone()),
+        ("control", vec![Settings, Screen::Control], home.clone()),
+        ("control-setup", vec![Settings, Screen::Control], unlinked.clone()),
+        ("pcs", vec![Settings, Pcs], home.clone()),
+        ("pcs-none", vec![Settings, Pcs], fresh),
+        ("link", vec![Settings, Link], home.clone()),
+        ("link-off", vec![Settings, Link], unlinked),
+        ("notifications", vec![Settings, Notifications], home.clone()),
+        ("clipboard", vec![Settings, Clipboard], home.clone()),
+        ("about", vec![Settings, About], updating),
+    ]
+}
+
+/// Runs the screen until its animations are over, and draws the last picture.
+fn draw(size: egui::Vec2, path: &[Screen], view: &View) -> ColorImage {
+    let ctx = egui::Context::default();
+    lumen_kit::ui::theme::install(&ctx);
+    lumen_kit::ui::brand::install(&ctx);
+    let mut nav = Nav::default();
+    let mut textures = HashMap::new();
+    let mut picture = ColorImage::filled([(size.x * SCALE) as usize, (size.y * SCALE) as usize], Color32::BLACK);
+    for frame in 0..24 {
+        if let Some(screen) = path.get(frame) {
+            nav.open(*screen, frame as f64 * 0.1);
+        }
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(frame as f64 * 0.1), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
+        let insets = Insets { top: 32.0, bottom: 24.0, left: 0.0, right: 0.0 };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui::draw(ui, insets, &mut nav, view);
+        });
+        for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
+            for delta in deltas {
+                let ImageData::Color(image) = &delta.image;
+                let Some([left, top]) = delta.pos else {
+                    textures.insert(id, (**image).clone());
+                    continue;
+                };
+                let whole: &mut ColorImage = textures.get_mut(&id).expect("a texture to change");
+                for y in 0..image.resolution()[1] {
+                    for x in 0..image.resolution()[0] {
+                        whole[(left + x, top + y)] = image[(x, y)];
+                    }
+                }
+            }
+        }
+        if frame == 23 {
+            for clipped in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                if let Primitive::Mesh(mesh) = clipped.primitive {
+                    paint(&mut picture, &mesh, clipped.clip_rect, &textures);
+                }
+            }
+        }
+    }
+    picture
+}
+
+/// Fills the mesh's triangles, blending like the phone's graphics chip.
+fn paint(picture: &mut ColorImage, mesh: &egui::Mesh, clip: Rect, textures: &HashMap<TextureId, ColorImage>) {
+    let texture = &textures[&mesh.texture_id];
+    let [width, height] = picture.resolution();
+    let clip = Rect::from_min_max((clip.min.to_vec2() * SCALE).to_pos2(), (clip.max.to_vec2() * SCALE).to_pos2());
+    for triangle in mesh.indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|corner| mesh.vertices[triangle[corner] as usize]);
+        let [pa, pb, pc] = [a, b, c].map(|vertex| vertex.pos.to_vec2() * SCALE);
+        let area = (pb - pa).x * (pc - pa).y - (pb - pa).y * (pc - pa).x;
+        if area == 0.0 {
+            continue;
+        }
+        let bounds = Rect::from_points(&[pa.to_pos2(), pb.to_pos2(), pc.to_pos2()]).intersect(clip);
+        for y in bounds.min.y.floor().max(0.0) as usize..(bounds.max.y.ceil().max(0.0) as usize).min(height) {
+            for x in bounds.min.x.floor().max(0.0) as usize..(bounds.max.x.ceil().max(0.0) as usize).min(width) {
+                let at = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                if !clip.contains(at.to_pos2()) {
+                    continue;
+                }
+                let edge = |from: egui::Vec2, to: egui::Vec2| ((to - from).x * (at - from).y - (to - from).y * (at - from).x) / area;
+                let (wa, wb, wc) = (edge(pb, pc), edge(pc, pa), edge(pa, pb));
+                if wa < 0.0 || wb < 0.0 || wc < 0.0 {
+                    continue;
+                }
+                let uv = a.uv.to_vec2() * wa + b.uv.to_vec2() * wb + c.uv.to_vec2() * wc;
+                let texel = sample(texture, uv.to_pos2());
+                let channel = |index: usize| {
+                    let tint = a.color.to_array()[index] as f32 * wa + b.color.to_array()[index] as f32 * wb + c.color.to_array()[index] as f32 * wc;
+                    tint * texel[index] / 255.0
+                };
+                let (alpha, under) = (channel(3), picture[(x, y)].to_array());
+                let mixed = |index: usize| (channel(index) + under[index] as f32 * (1.0 - alpha / 255.0)).round().clamp(0.0, 255.0) as u8;
+                picture[(x, y)] = Color32::from_rgb(mixed(0), mixed(1), mixed(2));
+            }
+        }
+    }
+}
+
+/// The texture's colour at `uv`, blended from the four texels around it.
+fn sample(texture: &ColorImage, uv: Pos2) -> [f32; 4] {
+    let at = pos2(uv.x * texture.resolution()[0] as f32 - 0.5, uv.y * texture.resolution()[1] as f32 - 0.5);
+    let (left, top) = (at.x.floor(), at.y.floor());
+    let mut mixed = [0.0; 4];
+    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let weight = (1.0 - (at.x - left - dx).abs()) * (1.0 - (at.y - top - dy).abs());
+        let x = (left + dx).clamp(0.0, texture.resolution()[0] as f32 - 1.0) as usize;
+        let y = (top + dy).clamp(0.0, texture.resolution()[1] as f32 - 1.0) as usize;
+        for (sum, value) in mixed.iter_mut().zip(texture[(x, y)].to_array()) {
+            *sum += value as f32 * weight;
+        }
+    }
+    mixed
+}
+
+fn save(path: &str, image: &ColorImage) {
+    let file = std::fs::File::create(path).expect("the picture");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), image.resolution()[0] as u32, image.resolution()[1] as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    let pixels: Vec<u8> = image.pixels().iter().flat_map(|color| [color.r(), color.g(), color.b()]).collect();
+    encoder.write_header().and_then(|mut writer| writer.write_image_data(&pixels)).expect("the picture");
+}

@@ -12,9 +12,10 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | --- | --- | --- |
 | Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as Windows notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
 | Clipboard | Sends what was copied when Lumen comes to the front (Android 10+ hides the clipboard from apps in the background), and text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard | Watches the clipboard and sends copied text; puts the phone's text on the PC's clipboard |
-| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's row in the main window and in the notification-area menu |
-| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring phone" in the phone's menu |
-| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what Windows plays on its own speakers, without Lumen's own sound, and sends it; on and off in the phone's menu and settings |
+| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's card in Lumen's window and in the notification-area menu |
+| Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
+| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's card, and in the notification-area menu |
+| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what Windows plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Screen | Unchanged: Go live, Show this PC, control | Unchanged |
 
 Later, on the same connection: files both ways, text messages (SMS), calls, photos. The protocol keeps unknown
@@ -44,6 +45,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
 
+- The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
+  saved phone, and forgets it with the phone.
 - The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
   notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
   include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
@@ -110,22 +113,27 @@ running behind other apps. Every switch takes effect at once:
 - Clipboard: sync the clipboard, and keep sensitive copies on the phone.
 - About: version and what Lumen does with the data.
 
-The home screen also offers notification access once a PC is saved, with "Not now" to hide the offer.
+The home screen shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and
+the phone's picture on that PC while it watches. Under it are the saved PCs, busy ones first, with buttons to play a
+PC's sound or see its screen, and the address and PIN for a new PC. It offers notification access once a PC is saved,
+with "Not now" to hide the offer, and says so when Link is off.
 
-## Settings on the PC
+## The window on the PC
 
-One Settings window, opened from the main window and the notification-area menu:
+Everything but a phone's screen is in one window, with its pages at the side:
 
-- General: start Lumen when you sign in, keep it running in the notification area when its window is closed,
-  open saved phones when they go live, check for updates.
-- Phones: each saved phone with its battery and link state; link it or not; play this PC's sound on it; forget it.
+- Phones: a card for each phone, live or saved, with its battery and state; open its screen, use it as the PC's
+  speaker, ring it. Its options hold its address, whether it links, and forgetting it. Below the phones: open saved
+  phones when they go live, and link saved phones at all.
 - Notifications: show phone notifications; hide their text; show nothing while presenting or in focus mode,
   or while showing this PC on the phone; hide text while the PC is locked; play a sound; muted apps; clear the
   list.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
-- Screen and sound: control by default, statistics, volume.
-- Privacy: what is stored and where, and a button that forgets every phone and setting.
-- About: version, updates, licences.
+- Screen and sound: control by default, statistics, the phone's sound and its volume.
+- Settings: start Lumen when you sign in, keep it running in the notification area when its window is closed, the
+  version and licences, what is stored and where, and a button that forgets every phone and setting.
+
+A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 
 ## Code
 
@@ -133,13 +141,14 @@ One Settings window, opened from the main window and the notification-area menu:
   Android app (Rust) and the Windows app share it.
 - `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
   feeding the clipboard and notifications modules.
-- `desktop/app/src/settings_window.rs`: the Settings window. `desktop/app/src/tray.rs`: the notification-area
-  icon and the window that receives clipboard and session messages.
+- `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
+  the window that receives clipboard and session messages.
 - `desktop/app/src/media/pc_sound.rs`: copies what the PC plays. `phone/src/speaker.rs` plays it, and
   `desktop/kit/src/sound.rs` holds the Opus codec and the playback reserve both apps use.
 - `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
   clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
-  `phone/src/ui.rs`: the phone's home and settings screens.
-- `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw.
+  `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on
+  the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
+- `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.
 - `link/examples/fake_phone.rs`: a pretend phone for testing the PC without a device.
 - `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the Windows app.

@@ -1,6 +1,6 @@
 [package]
 name = "lumen-phone"
-version = "1.4.0"
+version = "1.5.0"
 description = "Lumen for Android: shares the phone's screen and sound, and keeps it linked to saved PCs"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -35,3 +35,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 tokio-tungstenite = "0.30"
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+# For `examples/screens.rs`, which draws the screens into pictures.
+[dev-dependencies]
+png = "0.18"

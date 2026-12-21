@@ -77,6 +77,7 @@ struct Slot {
 }
 
 pub struct Links {
+    store: Arc<Store>,
     slots: Mutex<HashMap<String, Slot>>,
     wants: Mutex<Wants>,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
@@ -99,19 +100,21 @@ impl Links {
             system: "Windows".into(),
             app: env!("CARGO_PKG_VERSION").into(),
             features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+            look: None,
         };
         let links = Arc::new(Links {
             slots: Mutex::new(HashMap::new()),
             wants: Mutex::new(Wants::default()),
             events,
             pc_id: store.get().pc_id,
+            store,
             hello,
             sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
         runtime.spawn(async move {
             loop {
-                supervisor.tick(&store, &discovery);
+                supervisor.tick(&discovery);
                 tokio::time::sleep(TICK).await;
             }
         });
@@ -119,8 +122,8 @@ impl Links {
     }
 
     /// Starts links that should be up and stops those that should not.
-    fn tick(self: &Arc<Self>, store: &Store, discovery: &Discovery) {
-        let settings = store.get();
+    fn tick(self: &Arc<Self>, discovery: &Discovery) {
+        let settings = self.store.get();
         let mut changed = false;
         let mut slots = self.slots.lock().unwrap();
         let wanted: HashMap<&String, &String> = settings
@@ -285,6 +288,7 @@ impl Links {
                             Ok(Message::Hello(hello)) => {
                                 // The phone was this PC's speaker before the link dropped: it is again.
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
+                                self.store.phone_looks(phone, &hello.model, hello.look.as_ref());
                                 self.update(phone, |link| link.hello = Some(hello));
                                 if resume {
                                     self.send(phone, Message::Speaker { on: true });

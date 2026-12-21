@@ -4,6 +4,21 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
+### Changed
+
+- The phone app has a new look. Its home screen shows the phone as it looks and the PC it is linked to, with the phone's screen on it while the PC watches. Below that are the saved PCs with what each is doing and buttons for its sound and screen, and the address and PIN a new PC needs, with the PIN in large digits. While you share, a card shows the frame rate and speed.
+- The phone's settings are larger and easier to tap, each page says what it is for, and phones held sideways and tablets get a layout of their own.
+- The desktop app is one window. The Settings window is gone: its pages (Notifications, Clipboard, Screen and sound, Settings) sit next to Phones at the side of Lumen's window, and shrink to icons when the window is narrow. A phone's screen still opens in a window of its own.
+- Each phone has one card with everything it can do: open its screen, use it as the PC's speaker, ring it, link it and forget it. Before, these were spread over the phone list and the settings.
+- Phones are drawn as they look instead of all alike. A linked phone tells the PC the shape of its screen, its corners, its camera and the main colours of its wallpaper, and the PC remembers them while the phone is away. The wallpaper itself stays on the phone. This needs the phone app of this version; until then Lumen goes by the phone's model.
+
+### Fixed
+
+- Starting Lumen while it already ran in the notification area opened a second copy, with a second icon, and could keep an update from installing. Now it brings up the window of the one that runs.
+- The desktop app's settings said it plays the phone's calls. Lumen never captures calls.
+
 ## [1.4.0] - 2026-12-20
 
 ### Added
@@ -79,7 +94,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...v1.2.1
