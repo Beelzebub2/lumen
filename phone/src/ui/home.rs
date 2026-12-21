@@ -250,6 +250,11 @@ struct Pc<'a> {
     plays: bool,
 }
 
+/// The notification's sentence as a status, without its full stop.
+fn speaker_status(speaking: Speaking, name: &str) -> String {
+    speaking.describe(name).trim_end_matches('.').to_string()
+}
+
 /// How many PCs that are away the home screen names.
 const AWAY: usize = 2;
 
@@ -264,7 +269,7 @@ fn pcs_shown(view: &View) -> (Vec<Pc<'_>>, usize) {
         let presenting = presents(&saved.name);
         let status = match (presenting, speaking, watching, linked.is_some()) {
             (true, ..) => "Wants to show its screen here".to_string(),
-            (_, Some(speaking), ..) => speaking.describe(&saved.name),
+            (_, Some(speaking), ..) => speaker_status(speaking, &saved.name),
             (_, _, true, true) => "Linked, and watching this phone".to_string(),
             (_, _, true, false) => "Watching this phone".to_string(),
             (_, _, _, true) => "Linked".to_string(),
@@ -281,7 +286,7 @@ fn pcs_shown(view: &View) -> (Vec<Pc<'_>>, usize) {
     }
     // One that was forgotten may still be playing.
     if let Some(Speaker { id, name, speaking }) = view.speaker.as_ref().filter(|speaker| !pcs.iter().any(|pc| pc.id == speaker.id)) {
-        pcs.push(Pc { id, name, status: speaking.describe(name), active: true, presenting: false, speaking: Some(*speaking), plays: false });
+        pcs.push(Pc { id, name, status: speaker_status(*speaking, name), active: true, presenting: false, speaking: Some(*speaking), plays: false });
     }
     pcs.sort_by_key(|pc| (!pc.presenting, pc.speaking.is_none(), !pc.active));
     let active = pcs.iter().filter(|pc| pc.active).count();
