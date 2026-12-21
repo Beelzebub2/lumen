@@ -1,0 +1,12 @@
+# Writes ../src/bindings.rs: the Windows calls the panel uses, and no others. Only needed when that list changes:
+#   cargo run --manifest-path desktop/start/bindings/Cargo.toml
+[package]
+name = "lumen-start-bindings"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+windows-bindgen = "0.104"
+
+[workspace]

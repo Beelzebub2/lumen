@@ -496,7 +496,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
 }
 
 /// The phone as it said it looks when it last linked, or as its name suggests.
-fn looks(saved: Option<&SavedPhone>, name: &str) -> Device {
+pub fn looks(saved: Option<&SavedPhone>, name: &str) -> Device {
     let look = saved.and_then(|saved| saved.look.as_ref());
     let seen = look.map(|look| Seen { width: look.width, height: look.height, corner: look.corner, cutouts: &look.cutouts, colors: &look.colors });
     Device::new(seen, saved.map_or("", |saved| &saved.model), name)

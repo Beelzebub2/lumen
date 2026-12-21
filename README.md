@@ -50,6 +50,12 @@ A phone and a saved PC stay linked while both run Lumen on the same network, eve
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved.
 
+### Your phone in the Start menu
+
+On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and Lumen's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows Lumen's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
+
+Windows offers no official way to do this. Lumen loads a small module of its own into the Start menu's process while it runs, which changes no Windows file or setting, and takes the panel out again when you turn it off or quit Lumen. A Windows update may change Start so that the panel stops working. If Start keeps closing with the panel in it, Lumen turns the panel off by itself. Some antivirus programs may object to one program loading code into another; leave the panel off if yours does. If nothing shows, check that **Show mobile device in Start** is on in Windows under **Settings > Personalization > Start**.
+
 ### Use the phone as the PC's speaker
 
 A linked phone can play what the PC plays. Start it from either side:
@@ -137,18 +143,18 @@ cd desktop
 node scripts/build-installer.mjs
 ```
 
-The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it.
+The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `desktop/start` is the panel in the Start menu, which the app carries, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the panel, the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it; run `node scripts/build-start.mjs` first to have the Start menu panel in it.
 
 The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit` and `desktop/installer`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
 
 To cut a release:
 
 1. Raise `versionCode` and set `versionName` in `phone/android/build.gradle.kts`.
-2. Set the same version in `phone/Cargo.toml`, `link/Cargo.toml`, `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml` and `desktop/installer/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
+2. Set the same version in `phone/Cargo.toml`, `link/Cargo.toml`, `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml`, `desktop/installer/Cargo.toml` and `desktop/start/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
 3. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
 4. Commit, then tag and push: `git tag v1.1.1 && git push origin main v1.1.1`.
 

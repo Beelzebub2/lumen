@@ -4,6 +4,8 @@
 mod phones;
 mod settings;
 
+pub use phones::looks;
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,6 +16,7 @@ use winit::window::Window;
 
 use crate::discovery::Phone;
 use crate::shared::Shared;
+use crate::start::Status;
 use crate::sync::link::PhoneLink;
 use crate::ui::form::{Page, Sizes};
 use crate::ui::icons::{self, Icon};
@@ -74,6 +77,8 @@ pub struct View {
     /// How many notifications are listed this session.
     pub history: usize,
     pub update: UpdateState,
+    /// How the panel in the Start menu is doing. `None` where Windows has no place for it.
+    pub start: Option<Status>,
 }
 
 pub struct MainWindow {

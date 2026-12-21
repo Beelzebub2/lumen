@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Rect, Ui};
+use egui::{pos2, vec2, Align2, Color32, Rect, Ui};
 
 use super::{Request, View};
 use crate::shared::Shared;
+use crate::start::Status;
 use crate::store::{self, Settings};
 use crate::system;
 use crate::ui::form::{Card, Page};
@@ -246,9 +247,18 @@ impl Pages {
         ) {
             self.change(requests, |settings| settings.background = on);
         }
+        if view.start.is_some() {
+            let detail = "Lumen's panel stands in for Phone Link's beside Start while Lumen runs. Windows has no official way to do this, so a Windows update may stop it.";
+            if let Some(on) = card.switch(ui, "start-panel", "Show your phone in the Start menu", detail, settings.start_panel, true) {
+                self.change(requests, |settings| settings.start_panel = on);
+            }
+        }
         card.end(ui);
         if let Some(problem) = &self.problem {
             page.note(ui, problem, DANGER);
+        }
+        if let Some((note, color)) = view.start.as_ref().and_then(start_note) {
+            page.note(ui, &note, color);
         }
 
         page.space(ui, 22.0);
@@ -290,6 +300,20 @@ impl Pages {
             self.confirm_forget = true;
         }
         card.end(ui);
+    }
+}
+
+/// What there is to know about the panel in the Start menu, when it does not simply show.
+fn start_note(status: &Status) -> Option<(String, Color32)> {
+    match status {
+        Status::Off | Status::Shown => None,
+        Status::Waiting => Some(("Your phone shows up the next time you open Start.".into(), MUTED)),
+        Status::NoRoom => {
+            let note = "Start has its side panel turned off. In Windows Settings, open Personalization > Start and turn on Show mobile device in Start.";
+            Some((note.into(), MUTED))
+        }
+        Status::Failed(error) => Some((format!("The panel in the Start menu did not work; Lumen tries again soon. ({error})"), DANGER)),
+        Status::GaveUp => Some(("The Start menu kept closing with Lumen's panel in it, so Lumen turned the panel off.".into(), DANGER)),
     }
 }
 

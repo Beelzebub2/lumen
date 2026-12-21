@@ -72,7 +72,7 @@ jobs:
           rustc --version
 
       - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop
+        run: cargo test --locked -p lumen-kit -p lumen-desktop -p lumen-start
 
       # Builds the app and Lumen Setup the way a release does, then tests the setup, which carries the app.
       - name: Build Lumen Setup
