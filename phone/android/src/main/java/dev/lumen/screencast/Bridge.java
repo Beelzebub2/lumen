@@ -1,11 +1,16 @@
 package dev.lumen.screencast;
 
 import android.app.NotificationManager;
+import android.app.WallpaperColors;
+import android.app.WallpaperManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Resources;
+import android.graphics.Color;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.net.Uri;
@@ -16,9 +21,13 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Display;
+import android.view.DisplayCutout;
+import android.view.RoundedCorner;
 import android.view.WindowManager;
 import android.widget.Toast;
 import dev.lumen.screencast.control.ControlService;
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -329,6 +338,60 @@ public final class Bridge {
             model = Character.toUpperCase(maker.charAt(0)) + maker.substring(1) + " " + model;
         }
         return model;
+    }
+
+    /**
+     * The screen's size, corners and camera cutouts as the screen is turned now, with that turn, and the wallpaper's
+     * main colours. As JSON; null when Android does not say.
+     */
+    static String look() {
+        Display display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        if (display == null) {
+            return null;
+        }
+        DisplayMetrics size = new DisplayMetrics();
+        display.getRealMetrics(size);
+        JSONArray cutouts = new JSONArray();
+        DisplayCutout cutout = display.getCutout();
+        if (cutout != null) {
+            for (Rect hole : cutout.getBoundingRects()) {
+                cutouts.put(new JSONArray().put(hole.left).put(hole.top).put(hole.right).put(hole.bottom));
+            }
+        }
+        JSONArray colors = new JSONArray();
+        // The colours need no permission; the wallpaper itself is not for apps to read.
+        WallpaperColors wallpaper = WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+        if (wallpaper != null) {
+            for (Color color : new Color[] {wallpaper.getPrimaryColor(), wallpaper.getSecondaryColor(), wallpaper.getTertiaryColor()}) {
+                if (color != null) {
+                    colors.put(color.toArgb() & 0xffffff);
+                }
+            }
+        }
+        try {
+            return new JSONObject()
+                    .put("width", size.widthPixels)
+                    .put("height", size.heightPixels)
+                    .put("turn", display.getRotation())
+                    .putOpt("corner", cornerRadius(display))
+                    .put("cutouts", cutouts)
+                    .put("colors", colors)
+                    .toString();
+        } catch (JSONException impossible) {
+            return null;
+        }
+    }
+
+    /** The radius of the screen's corners in pixels, or null when the phone does not say. */
+    private static Integer cornerRadius(Display display) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            RoundedCorner corner = display.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+            return corner == null ? 0 : corner.getRadius();
+        }
+        Resources system = Resources.getSystem();
+        int id = system.getIdentifier("rounded_corner_radius", "dimen", "android");
+        int radius = id == 0 ? 0 : system.getDimensionPixelSize(id);
+        return radius > 0 ? radius : null;
     }
 
     static String system() {

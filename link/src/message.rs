@@ -73,6 +73,24 @@ pub struct Hello {
     pub app: String,
     /// What this side can do: see `features`.
     pub features: Vec<String>,
+    /// What the phone looks like; phones before Lumen 1.5 do not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+}
+
+/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: no pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Look {
+    /// The screen held upright, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// How round the screen's corners are, in pixels, when the phone knows it.
+    pub corner: Option<u32>,
+    /// Where cameras cut into the screen: left, top, right and bottom, in pixels.
+    pub cutouts: Vec<[u32; 4]>,
+    /// The wallpaper's main colours as 0xRRGGBB, the strongest first.
+    pub colors: Vec<u32>,
 }
 
 impl Hello {

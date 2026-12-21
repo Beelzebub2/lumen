@@ -1,26 +1,99 @@
 //! Settings pages: a column of headings, notes and rounded cards of rows (switches, buttons, choices, links to
-//! other pages). The Windows settings window and the phone's settings both use them, so they look alike.
+//! other pages). Lumen's window on the PC and the phone's settings both use them, so they look alike.
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo};
 
 use super::icons;
 use super::theme::{self, *};
 use super::widgets::{self, mix, Kind, Look};
 
+/// How large the rows and their controls are.
+#[derive(Clone, Copy, Debug)]
+pub struct Sizes {
+    heading: f32,
+    lede: f32,
+    subheading: f32,
+    note: f32,
+    title: f32,
+    detail: f32,
+    /// Between a card's edge and what is in it, at the sides, and above and below a row's text together.
+    pub side: f32,
+    pub above_below: f32,
+    pub radius: u8,
+    /// The square behind a row's icon, and the icon in it.
+    tile: f32,
+    icon: f32,
+    /// A switch's width and height.
+    switch: (f32, f32),
+    button: f32,
+    segments: f32,
+    segment: f32,
+}
+
+impl Sizes {
+    /// For a mouse, on a PC.
+    pub const MOUSE: Sizes = Sizes {
+        heading: 26.0,
+        lede: 13.5,
+        subheading: 13.0,
+        note: 12.5,
+        title: 14.5,
+        detail: 12.5,
+        side: 16.0,
+        above_below: 28.0,
+        radius: 16,
+        tile: 32.0,
+        icon: 18.0,
+        switch: (36.0, 20.0),
+        button: 36.0,
+        segments: 40.0,
+        segment: 13.5,
+    };
+
+    /// For a thumb, on a phone.
+    pub const TOUCH: Sizes = Sizes {
+        heading: 32.0,
+        lede: 15.0,
+        subheading: 14.0,
+        note: 13.0,
+        title: 16.0,
+        detail: 13.5,
+        side: 18.0,
+        above_below: 34.0,
+        radius: 24,
+        tile: 42.0,
+        icon: 22.0,
+        switch: (50.0, 30.0),
+        button: 42.0,
+        segments: 48.0,
+        segment: 14.5,
+    };
+
+    /// A small button as tall as these rows want it.
+    pub fn small(&self, kind: Kind) -> Look {
+        let look = Look::small(kind);
+        if self.button <= look.height {
+            return look;
+        }
+        Look { height: self.button, radius: 14, font: FontId { size: 14.5, ..look.font }, ..look }
+    }
+}
+
 /// Where the section's content goes.
 pub struct Page {
     pub left: f32,
     pub width: f32,
+    pub sizes: Sizes,
 }
 
 impl Page {
     pub fn heading(&self, ui: &mut Ui, title: &str, lede: &str) {
         let painter = ui.painter();
         let top = ui.cursor().min.y;
-        let title_galley = painter.layout_no_wrap(title.to_string(), theme::semibold(26.0), TEXT);
-        let lede_galley = painter.layout(lede.to_string(), theme::regular(13.5), MUTED, self.width);
+        let title_galley = painter.layout_no_wrap(title.to_string(), theme::semibold(self.sizes.heading), TEXT);
+        let lede_galley = painter.layout(lede.to_string(), theme::regular(self.sizes.lede), MUTED, self.width);
         let height = title_galley.size().y + 6.0 + lede_galley.size().y;
         let title_height = title_galley.size().y;
         painter.galley(pos2(self.left, top), title_galley, TEXT);
@@ -30,13 +103,13 @@ impl Page {
 
     pub fn subheading(&self, ui: &mut Ui, text: &str) {
         let top = ui.cursor().min.y;
-        ui.painter().text(pos2(self.left + 4.0, top), Align2::LEFT_TOP, text, theme::semibold(13.0), FAINT);
+        ui.painter().text(pos2(self.left + 4.0, top), Align2::LEFT_TOP, text, theme::semibold(self.sizes.subheading), FAINT);
         ui.allocate_exact_size(vec2(ui.available_width(), 18.0 + 10.0), Sense::hover());
     }
 
     pub fn note(&self, ui: &mut Ui, text: &str, color: Color32) {
         ui.add_space(10.0);
-        let galley = ui.painter().layout(text.to_string(), theme::regular(12.5), color, self.width - 8.0);
+        let galley = ui.painter().layout(text.to_string(), theme::regular(self.sizes.note), color, self.width - 8.0);
         let height = galley.size().y;
         ui.painter().galley(pos2(self.left + 4.0, ui.cursor().min.y), galley, color);
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -47,6 +120,30 @@ impl Page {
     }
 }
 
+/// Shows `content` while `open`, unrolling it downwards as it opens and rolling it up as it closes.
+pub fn reveal(ui: &mut Ui, id: Id, open: bool, content: impl FnOnce(&mut Ui)) {
+    let t = theme::ease(ui.ctx().animate_bool_with_time(id, open, theme::motion(0.24)));
+    if t <= 0.0 {
+        return;
+    }
+    let height_id = id.with("height");
+    let known: Option<f32> = ui.data(|data| data.get_temp(height_id));
+    let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), f32::INFINITY));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    if t < 1.0 || known.is_none() {
+        let shown = Rect::from_min_size(area.min, vec2(area.width(), known.unwrap_or(0.0) * t));
+        inner.set_clip_rect(shown.intersect(ui.clip_rect()));
+        inner.multiply_opacity(t);
+    }
+    content(&mut inner);
+    let height = inner.min_rect().height();
+    if known != Some(height) {
+        ui.data_mut(|data| data.insert_temp(height_id, height));
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_exact_size(vec2(area.width(), height * t), Sense::hover());
+}
+
 /// A rounded card of rows, drawn behind the rows once they are laid out.
 pub struct Card {
     background: egui::layers::ShapeIdx,
@@ -54,23 +151,39 @@ pub struct Card {
     width: f32,
     top: f32,
     rows: usize,
+    sizes: Sizes,
+    /// The icon the next row starts with, and whether it is lit.
+    icon: Option<(&'static icons::Icon, bool)>,
 }
 
 impl Card {
     pub fn begin(ui: &mut Ui, page: &Page) -> Card {
         let background = ui.painter().add(Shape::Noop);
-        Card { background, left: page.left, width: page.width, top: ui.cursor().min.y, rows: 0 }
+        Card { background, left: page.left, width: page.width, top: ui.cursor().min.y, rows: 0, sizes: page.sizes, icon: None }
     }
 
-    pub fn end(self, ui: &mut Ui) {
+    /// Draws the card behind its rows. Returns where it is.
+    pub fn end(self, ui: &mut Ui) -> Rect {
         let rect = Rect::from_min_max(pos2(self.left, self.top), pos2(self.left + self.width, ui.cursor().min.y));
         ui.painter().set(
             self.background,
             Shape::Vec(vec![
-                Shape::rect_filled(rect, CornerRadius::same(16), SURFACE),
-                Shape::rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside),
+                Shape::rect_filled(rect, CornerRadius::same(self.sizes.radius), SURFACE),
+                Shape::rect_stroke(rect, CornerRadius::same(self.sizes.radius), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside),
             ]),
         );
+        rect
+    }
+
+    /// Starts the next row with an icon on a square; `lit` when something is going on there.
+    pub fn icon(&mut self, icon: &'static icons::Icon, lit: bool) -> &mut Card {
+        self.icon = Some((icon, lit));
+        self
+    }
+
+    /// The room the next row's icon takes before its text.
+    fn lead(&self) -> f32 {
+        if self.icon.is_some() { self.sizes.tile + 12.0 } else { 0.0 }
     }
 
     /// Lays out a row of `height` and draws the line between it and the row above.
@@ -79,7 +192,8 @@ impl Card {
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let rect = Rect::from_min_size(pos2(self.left, top), vec2(self.width, height));
         if self.rows > 0 {
-            ui.painter().hline(pos2(rect.min.x + 16.0, 0.0).x..=rect.max.x - 16.0, rect.min.y, Stroke::new(1.0, HAIRLINE));
+            let side = self.sizes.side;
+            ui.painter().hline(rect.min.x + side..=rect.max.x - side, rect.min.y, Stroke::new(1.0, HAIRLINE));
         }
         self.rows += 1;
         rect
@@ -87,42 +201,54 @@ impl Card {
 
     /// Lays out a title and detail to the left of `room` pixels kept for a control. Returns the galleys' height.
     pub fn texts(&self, ui: &Ui, title: &str, detail: &str, room: f32, enabled: bool) -> (Arc<egui::Galley>, Arc<egui::Galley>, f32) {
-        let width = (self.width - 32.0 - room).max(120.0);
+        let width = (self.width - 2.0 * self.sizes.side - self.lead() - room).max(110.0);
         let fade = if enabled { 1.0 } else { 0.45 };
-        let title = ui.painter().layout(title.to_string(), theme::semibold(14.5), TEXT.gamma_multiply(fade), width);
-        let detail = ui.painter().layout(detail.to_string(), theme::regular(12.5), FAINT.gamma_multiply(fade), width);
+        let title = ui.painter().layout(title.to_string(), theme::semibold(self.sizes.title), TEXT.gamma_multiply(fade), width);
+        let detail = ui.painter().layout(detail.to_string(), theme::regular(self.sizes.detail), FAINT.gamma_multiply(fade), width);
         let height = title.size().y + if detail.text().is_empty() { 0.0 } else { 3.0 + detail.size().y };
         (title, detail, height)
     }
 
-    pub fn paint_texts(ui: &Ui, rect: Rect, title: Arc<egui::Galley>, detail: Arc<egui::Galley>, height: f32) {
+    /// Paints what [`Card::texts`] laid out in the middle of `rect`, after the row's icon.
+    pub fn paint_texts(&mut self, ui: &Ui, rect: Rect, title: Arc<egui::Galley>, detail: Arc<egui::Galley>, height: f32) {
         let top = rect.center().y - height / 2.0;
         let title_height = title.size().y;
-        ui.painter().galley(pos2(rect.min.x + 16.0, top), title, TEXT);
+        let left = rect.min.x + self.sizes.side + self.lead();
+        if let Some((icon, lit)) = self.icon.take() {
+            let side = self.sizes.tile;
+            let tile = Rect::from_min_size(pos2(rect.min.x + self.sizes.side - 2.0, rect.center().y - side / 2.0), vec2(side, side));
+            let fill = if lit { mix(SURFACE, AMBER, 0.2) } else { RAISED };
+            ui.painter().rect_filled(tile, CornerRadius::same((side * 0.31) as u8), fill);
+            icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, AMBER, 1.5);
+        }
+        ui.painter().galley(pos2(left, top), title, TEXT);
         if !detail.text().is_empty() {
-            ui.painter().galley(pos2(rect.min.x + 16.0, top + title_height + 3.0), detail, FAINT);
+            ui.painter().galley(pos2(left, top + title_height + 3.0), detail, FAINT);
         }
     }
 
     /// A row with a switch on the right; the whole row toggles it. Returns the new value when it changed.
     pub fn switch(&mut self, ui: &mut Ui, id: &str, title: &str, detail: &str, on: bool, enabled: bool) -> Option<bool> {
-        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 36.0 + 24.0, enabled);
-        let rect = self.row(ui, (height + 28.0).max(58.0));
+        let (wide, tall) = self.sizes.switch;
+        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, wide + 20.0, enabled);
+        let rect = self.row(ui, (height + self.sizes.above_below).max(self.sizes.tile + 26.0));
         let id = Id::unique(("setting", id));
         let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, title));
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.15));
         if hover > 0.0 {
-            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(15), mix(SURFACE, RAISED, 0.55 * hover));
+            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(self.sizes.radius - 1), mix(SURFACE, RAISED, 0.55 * hover));
         }
-        Card::paint_texts(ui, rect, title_galley, detail_galley, height);
+        self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let t = theme::ease(ui.ctx().animate_bool_with_time(id.with("on"), on, theme::motion(0.25)));
-        let track = Rect::from_min_size(pos2(rect.max.x - 16.0 - 36.0, rect.center().y - 10.0), vec2(36.0, 20.0));
+        let track = Rect::from_min_size(pos2(rect.max.x - self.sizes.side - wide, rect.center().y - tall / 2.0), vec2(wide, tall));
         let fade = if enabled { 1.0 } else { 0.4 };
         let painter = ui.painter();
-        painter.rect_filled(track, CornerRadius::same(10), mix(HIGH, AMBER, t).gamma_multiply(fade));
-        painter.circle_filled(pos2(track.min.x + 10.0 + 16.0 * t, track.center().y), 7.0, mix(MUTED, ON_AMBER, t).gamma_multiply(fade));
-        widgets::focus_ring(ui, &response, track, 10);
+        let round = (tall / 2.0) as u8;
+        painter.rect_filled(track, CornerRadius::same(round), mix(HIGH, AMBER, t).gamma_multiply(fade));
+        let knob = pos2(track.min.x + tall / 2.0 + (wide - tall) * t, track.center().y);
+        painter.circle_filled(knob, tall * 0.35, mix(MUTED, ON_AMBER, t).gamma_multiply(fade));
+        widgets::focus_ring(ui, &response, track, round);
         let clicked = enabled && response.clicked();
         if enabled {
             response.on_hover_cursor(CursorIcon::PointingHand);
@@ -133,35 +259,36 @@ impl Card {
     /// A row of plain text.
     pub fn text(&mut self, ui: &mut Ui, title: &str, detail: &str) {
         let (title, detail, height) = self.texts(ui, title, detail, 0.0, true);
-        let rect = self.row(ui, height + 28.0);
-        Card::paint_texts(ui, rect, title, detail, height);
+        let rect = self.row(ui, height + self.sizes.above_below);
+        self.paint_texts(ui, rect, title, detail, height);
     }
 
     /// A row with a small button on the right. Returns true when it was pressed.
     pub fn button(&mut self, ui: &mut Ui, id: &str, title: &str, detail: &str, label: &str, enabled: bool) -> bool {
-        let look = Look::small(Kind::Ghost);
+        let look = self.sizes.small(Kind::Ghost);
         let width = widgets::button_width(ui, label, &look);
-        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, width + 24.0, true);
-        let rect = self.row(ui, (height + 28.0).max(62.0));
-        Card::paint_texts(ui, rect, title_galley, detail_galley, height);
-        let button = Rect::from_min_size(pos2(rect.max.x - 14.0 - width, rect.center().y - 18.0), vec2(width, 36.0));
+        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, width + 20.0, true);
+        let rect = self.row(ui, (height + self.sizes.above_below).max(look.height + 26.0));
+        self.paint_texts(ui, rect, title_galley, detail_galley, height);
+        let button = Rect::from_min_size(pos2(rect.max.x - self.sizes.side + 2.0 - width, rect.center().y - look.height / 2.0), vec2(width, look.height));
         ui.push_id(id, |ui| widgets::button_in(ui, button, label, &look, enabled)).inner.clicked()
     }
 
     /// A question with Cancel and a red button labelled `yes`. Some(true) when confirmed, Some(false) when cancelled.
     pub fn confirm(&mut self, ui: &mut Ui, title: &str, detail: &str, yes: &str) -> Option<bool> {
         let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 0.0, true);
-        let rect = self.row(ui, height + 28.0 + 50.0);
-        let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + 28.0));
-        Card::paint_texts(ui, text, title_galley, detail_galley, height);
-        let danger = Look::small(Kind::Danger);
-        let ghost = Look::small(Kind::Ghost);
+        let danger = self.sizes.small(Kind::Danger);
+        let ghost = self.sizes.small(Kind::Ghost);
+        let tall = danger.height;
+        let rect = self.row(ui, height + self.sizes.above_below + tall + 14.0);
+        let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + self.sizes.above_below));
+        self.paint_texts(ui, text, title_galley, detail_galley, height);
         let no = "Cancel";
         let yes_width = widgets::button_width(ui, yes, &danger);
         let no_width = widgets::button_width(ui, no, &ghost);
-        let y = rect.max.y - 16.0 - 36.0;
-        let yes_rect = Rect::from_min_size(pos2(rect.max.x - 16.0 - yes_width, y), vec2(yes_width, 36.0));
-        let no_rect = Rect::from_min_size(pos2(yes_rect.min.x - 8.0 - no_width, y), vec2(no_width, 36.0));
+        let y = rect.max.y - self.sizes.side - tall;
+        let yes_rect = Rect::from_min_size(pos2(rect.max.x - self.sizes.side - yes_width, y), vec2(yes_width, tall));
+        let no_rect = Rect::from_min_size(pos2(yes_rect.min.x - 8.0 - no_width, y), vec2(no_width, tall));
         if widgets::button_in(ui, no_rect, no, &ghost, true).clicked() {
             return Some(false);
         }
@@ -193,53 +320,50 @@ impl Card {
 
 impl Card {
     /// A row that opens another page: an icon, a title and detail, and a chevron. Returns true when tapped.
-    pub fn link(&mut self, ui: &mut Ui, id: &str, icon: &icons::Icon, title: &str, detail: &str) -> bool {
-        let lead = 44.0;
-        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, lead + 28.0, true);
-        let rect = self.row(ui, (height + 28.0).max(64.0));
+    pub fn link(&mut self, ui: &mut Ui, id: &str, icon: &'static icons::Icon, title: &str, detail: &str) -> bool {
+        self.icon = Some((icon, false));
+        let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 28.0, true);
+        let rect = self.row(ui, (height + self.sizes.above_below).max(self.sizes.tile + 32.0));
         let id = Id::unique(("setting", id));
         let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Link, true, title));
         let pressed = ui.ctx().animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on() || response.hovered(), theme::motion(0.12));
         if pressed > 0.0 {
-            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(15), mix(SURFACE, RAISED, 0.7 * pressed));
+            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(self.sizes.radius - 1), mix(SURFACE, RAISED, 0.7 * pressed));
         }
-        let glyph = Rect::from_min_size(pos2(rect.min.x + 14.0, rect.center().y - 16.0), vec2(32.0, 32.0));
-        ui.painter().rect_filled(glyph, CornerRadius::same(10), RAISED);
-        icons::paint(ui.painter(), Rect::from_center_size(glyph.center(), vec2(18.0, 18.0)), icon, AMBER, 1.5);
-        let shifted = Rect::from_min_max(pos2(rect.min.x + lead, rect.min.y), rect.max);
-        Card::paint_texts(ui, shifted, title_galley, detail_galley, height);
+        self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let chevron = Rect::from_center_size(pos2(rect.max.x - 22.0, rect.center().y), vec2(16.0, 16.0));
         icons::paint(ui.painter(), chevron, &icons::CHEVRON, FAINT, 1.5);
-        widgets::focus_ring(ui, &response, rect.shrink(2.0), 14);
+        widgets::focus_ring(ui, &response, rect.shrink(2.0), self.sizes.radius - 2);
         response.clicked()
     }
 
     /// A row with a title and detail over a segmented choice. Returns the index picked, when it changed.
     pub fn choice(&mut self, ui: &mut Ui, id: &str, title: &str, detail: &str, options: &[&str], current: usize, enabled: bool) -> Option<usize> {
         let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 0.0, enabled);
-        let segments = 40.0;
-        let rect = self.row(ui, height + 28.0 + segments + 14.0);
-        let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + 28.0));
-        Card::paint_texts(ui, text, title_galley, detail_galley, height);
-        let bar = Rect::from_min_max(pos2(rect.min.x + 14.0, text.max.y - 6.0), pos2(rect.max.x - 14.0, text.max.y - 6.0 + segments));
+        let segments = self.sizes.segments;
+        let rect = self.row(ui, height + self.sizes.above_below + segments + 14.0);
+        let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + self.sizes.above_below));
+        self.paint_texts(ui, text, title_galley, detail_galley, height);
+        let bar = Rect::from_min_max(pos2(rect.min.x + self.sizes.side - 2.0, text.max.y - 6.0), pos2(rect.max.x - self.sizes.side + 2.0, text.max.y - 6.0 + segments));
         let fade = if enabled { 1.0 } else { 0.45 };
-        ui.painter().rect_filled(bar, CornerRadius::same(12), WELL);
-        ui.painter().rect_stroke(bar, CornerRadius::same(12), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+        let round = (segments * 0.3) as u8;
+        ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
+        ui.painter().rect_stroke(bar, CornerRadius::same(round), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
         let count = options.len().max(1) as f32;
         let width = (bar.width() - 6.0) / count;
         let base = Id::unique(("choice", id));
         // The highlight slides to the picked option.
         let at = ui.ctx().animate_value_with_time(base.with("at"), current as f32, theme::motion(0.22));
         let pill = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * at, bar.min.y + 3.0), vec2(width, segments - 6.0));
-        ui.painter().rect_filled(pill, CornerRadius::same(9), HIGH.gamma_multiply(fade));
+        ui.painter().rect_filled(pill, CornerRadius::same(round - 3), HIGH.gamma_multiply(fade));
         let mut picked = None;
         for (index, option) in options.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * index as f32, bar.min.y + 3.0), vec2(width, segments - 6.0));
             let response = ui.interact(cell, base.with(index), if enabled { Sense::click() } else { Sense::hover() });
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, index == current, *option));
             let color = if index == current { TEXT } else { MUTED };
-            let font = if index == current { theme::semibold(13.5) } else { theme::medium(13.5) };
+            let font = if index == current { theme::semibold(self.sizes.segment) } else { theme::medium(self.sizes.segment) };
             ui.painter().text(cell.center(), Align2::CENTER_CENTER, *option, font, color.gamma_multiply(fade));
             widgets::focus_ring(ui, &response, cell, 9);
             if enabled && response.clicked() && index != current {

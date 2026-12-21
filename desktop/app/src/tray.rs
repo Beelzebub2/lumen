@@ -21,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The icon's callback message.
 const CALLBACK: u32 = WM_APP + 1;
+/// Sent by a Lumen that was started while this one runs.
+pub const SHOW: u32 = WM_APP + 2;
 /// With NOTIFYICON_VERSION_4, a click or Enter on the icon.
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
@@ -82,7 +84,8 @@ impl Tray {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("LumenTray"), ..Default::default() };
             RegisterClassW(&class);
-            let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LumenTray"), w!("Lumen"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
+            let title = HSTRING::from(crate::instance::name());
+            let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LumenTray"), &title, WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
             let tray = Tray { window, tip: "Lumen".into() };
             tray.add_icon();
             if let Err(error) = AddClipboardFormatListener(window) {
@@ -234,6 +237,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 WM_CONTEXTMENU => menu(window),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        SHOW => {
+            send(TrayEvent::Open);
             LRESULT(0)
         }
         WM_CLIPBOARDUPDATE => {

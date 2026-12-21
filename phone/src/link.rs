@@ -11,8 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
-use lumen_link::message::{features, Wants};
-use lumen_link::message::Clip;
+use lumen_link::message::{features, Clip, Look, Wants};
 use lumen_link::{Action, Hand, Hello, Message, PhoneHandshake, Status};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as Frame;
@@ -92,6 +91,37 @@ struct Link<'a> {
     icons_sent: BTreeSet<String>,
 }
 
+/// What Android says about the screen, as it is turned now.
+#[derive(serde::Deserialize)]
+struct Turned {
+    /// Quarter turns from how the device is held upright, as `Display.getRotation` counts them.
+    turn: u32,
+    #[serde(flatten)]
+    look: Look,
+}
+
+/// What this phone looks like, as Android tells it.
+pub fn look() -> Option<Look> {
+    jvm::call_string("look", "()Ljava/lang/String;", &[]).and_then(|look| upright(&look))
+}
+
+/// The phone's look as the PC draws it: turned back upright.
+fn upright(json: &str) -> Option<Look> {
+    let Turned { turn, mut look } = serde_json::from_str(json).ok()?;
+    let (across, down) = (look.width, look.height);
+    let back = |[left, top, right, bottom]: [u32; 4]| match turn {
+        1 => [down.saturating_sub(bottom), left, down.saturating_sub(top), right],
+        2 => [across.saturating_sub(right), down.saturating_sub(bottom), across.saturating_sub(left), down.saturating_sub(top)],
+        3 => [top, across.saturating_sub(right), bottom, across.saturating_sub(left)],
+        _ => [left, top, right, bottom],
+    };
+    look.cutouts = look.cutouts.iter().copied().map(back).collect();
+    if turn % 2 == 1 {
+        (look.width, look.height) = (down, across);
+    }
+    Some(look)
+}
+
 impl Link<'_> {
     async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>) -> Result<(), String> {
         let settings = core.store.get();
@@ -108,6 +138,7 @@ impl Link<'_> {
             system: jvm::call_string("system", "()Ljava/lang/String;", &[]).unwrap_or_default(),
             app: env!("CARGO_PKG_VERSION").into(),
             features: can.into_iter().map(String::from).collect(),
+            look: look(),
         };
         self.send(&Message::Hello(hello)).await?;
         let mut changes = core.watch_settings();
@@ -421,4 +452,28 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, 
     }
     let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip { text, sensitive: false })) });
     linked as jint
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_phone_still_looks_upright() {
+        // A 1080 by 2400 screen with its camera 100 from the left and 30 from the top, 60 wide and 80 tall.
+        let expected = Look { width: 1080, height: 2400, corner: Some(90), cutouts: vec![[100, 30, 160, 110]], colors: vec![0xffb547] };
+        for (turn, width, height, camera) in
+            [(0, 1080, 2400, "100,30,160,110"), (1, 2400, 1080, "30,920,110,980"), (2, 1080, 2400, "920,2290,980,2370"), (3, 2400, 1080, "2290,100,2370,160")]
+        {
+            let json = format!(r#"{{"width":{width},"height":{height},"turn":{turn},"corner":90,"cutouts":[[{camera}]],"colors":[16758087]}}"#);
+            assert_eq!(upright(&json), Some(expected.clone()), "turned {turn} times");
+        }
+    }
+
+    #[test]
+    fn a_phone_may_not_know_its_corners() {
+        let look = upright(r#"{"width":1080,"height":2220,"turn":0,"cutouts":[],"colors":[]}"#).unwrap();
+        assert_eq!((look.corner, look.height), (None, 2220));
+        assert_eq!(upright("no"), None);
+    }
 }

@@ -1,0 +1,443 @@
+//! The settings: a list of pages, and the pages.
+
+use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui, UiBuilder};
+use lumen_kit::ui::form::{Card, Page};
+use lumen_kit::ui::icons;
+use lumen_kit::ui::widgets::{self, Kind};
+use lumen_kit::ui::{brand, theme};
+
+use super::{ago, change, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, View, ROUND};
+use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
+
+/// Between groups of cards.
+const APART: f32 = 28.0;
+
+pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now: f64, screen: Screen) -> Option<Action> {
+    let mut action = None;
+    let page = column(area.min.x + shift, area.width());
+    let bar = Rect::from_min_size(area.min, vec2(area.width(), 68.0));
+    let back = Rect::from_center_size(pos2(page.left + 24.0, bar.center().y), vec2(48.0, 48.0));
+    if widgets::icon_button(ui, Id::unique("back"), back, &icons::ARROW_BACK, ROUND, "Back").clicked() {
+        nav.back(now);
+        return None;
+    }
+    // The cards go on under Android's navigation bar, and end above it.
+    let end = ui.ctx().content_rect().max.y;
+    let body = Rect::from_min_max(pos2(area.min.x, bar.max.y), pos2(area.max.x, end));
+    let mut offset: f32 = 0.0;
+    ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+        let scrolled = egui::ScrollArea::vertical().id_salt(("screen", screen as u8)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            title(ui, &page, screen);
+            match screen {
+                Screen::Settings => root(ui, &page, nav, view, now),
+                Screen::Sharing => sharing(ui, &page, view, &mut action),
+                Screen::Control => control(ui, &page, view, &mut action),
+                Screen::Pcs => pcs(ui, &page, nav, view, &mut action),
+                Screen::Link => link(ui, &page, nav, view, now, &mut action),
+                Screen::Notifications => notifications(ui, &page, view, &mut action),
+                Screen::Clipboard => clipboard(ui, &page, view, &mut action),
+                Screen::About => about(ui, &page, view, &mut action),
+                Screen::Home => {}
+            }
+            ui.add_space(36.0 + end - area.max.y);
+        });
+        offset = scrolled.state.clamped_offset().y;
+    });
+    // The large title scrolls away under the bar, where a small one takes its place.
+    let shown = ((offset - 20.0) / 24.0).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        let at = pos2(back.max.x + 14.0, bar.center().y);
+        ui.painter().text(at, Align2::LEFT_CENTER, screen.title(), theme::semibold(19.0), theme::TEXT.gamma_multiply(shown));
+        ui.painter().hline(area.x_range(), bar.max.y, egui::Stroke::new(1.0, theme::HAIRLINE.gamma_multiply(shown)));
+    }
+    action
+}
+
+/// The page's name, large, and what the page is for.
+fn title(ui: &mut Ui, page: &Page, screen: Screen) {
+    let lede = match screen {
+        Screen::Home | Screen::Settings | Screen::About => "",
+        Screen::Sharing => "How this phone's picture and sound go to your PC.",
+        Screen::Control => "Use this phone from the Lumen window on your PC.",
+        Screen::Pcs => "PCs that connect without the PIN.",
+        Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
+        Screen::Notifications => "Read and answer them on your PC.",
+        Screen::Clipboard => "Copy on one, paste on the other.",
+    };
+    if screen == Screen::About {
+        return;
+    }
+    let top = ui.cursor().min.y + 6.0;
+    let mut height = 6.0 + widgets::paragraph(ui, pos2(page.left + 2.0, top), screen.title(), theme::semibold(32.0), theme::TEXT, page.width);
+    if !lede.is_empty() {
+        height += 6.0 + widgets::paragraph(ui, pos2(page.left + 2.0, top + height), lede, theme::regular(15.0), theme::MUTED, page.width - 4.0);
+    }
+    ui.add_space(height + 22.0);
+}
+
+fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    if card.link(ui, "sharing", &icons::PRESENT, "Screen sharing", &sharing_summary(settings)) {
+        nav.open(Screen::Sharing, now);
+    }
+    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view.control)) {
+        nav.open(Screen::Control, now);
+    }
+    if card.link(ui, "pcs", &icons::DESKTOP, "Saved PCs", &pcs_summary(view)) {
+        nav.open(Screen::Pcs, now);
+    }
+    card.end(ui);
+    page.space(ui, APART);
+    page.subheading(ui, "Phone link");
+    let mut card = Card::begin(ui, page);
+    if card.link(ui, "link", &icons::PHONE, "Link", &link_summary(view)) {
+        nav.open(Screen::Link, now);
+    }
+    if card.link(ui, "notifications", &icons::BELL, "Notifications", &notifications_summary(view)) {
+        nav.open(Screen::Notifications, now);
+    }
+    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", &clipboard_summary(settings)) {
+        nav.open(Screen::Clipboard, now);
+    }
+    card.end(ui);
+    page.space(ui, APART);
+    let mut card = Card::begin(ui, page);
+    if card.link(ui, "about", &icons::INFO, "About", &format!("Lumen {}", env!("CARGO_PKG_VERSION"))) {
+        nav.open(Screen::About, now);
+    }
+    card.end(ui);
+}
+
+fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let labels: Vec<&str> = Resolution::ALL.iter().map(|resolution| resolution.label()).collect();
+    let current = Resolution::ALL.iter().position(|resolution| *resolution == settings.resolution).unwrap_or(0);
+    let detail = "Lower is softer, and lighter on Wi-Fi and battery.";
+    if let Some(index) = card.choice(ui, "resolution", "Resolution", detail, &labels, current, true) {
+        let resolution = Resolution::ALL[index];
+        change(action, move |settings| settings.resolution = resolution);
+    }
+    let rates: Vec<u32> = FRAME_RATES.iter().copied().filter(|rate| view.max_fps == 0 || *rate <= view.max_fps.max(60)).collect();
+    let labels: Vec<String> = rates.iter().map(|rate| rate.to_string()).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let current = rates.iter().position(|rate| *rate == settings.fps).unwrap_or(0);
+    let detail = if view.max_fps > 0 { format!("Pictures a second. This screen shows up to {}.", view.max_fps) } else { "Pictures a second.".to_string() };
+    if let Some(index) = card.choice(ui, "fps", "Frame rate", &detail, &labels, current, true) {
+        let fps = rates[index];
+        change(action, move |settings| settings.fps = fps);
+    }
+    let labels: Vec<String> = BITRATES_MBPS.iter().map(|mbps| mbps.to_string()).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let current = BITRATES_MBPS.iter().position(|mbps| *mbps == settings.bitrate_mbps).unwrap_or(0);
+    let detail = "The most megabits a second Lumen sends. It sends less on its own when Wi-Fi is busy.";
+    if let Some(index) = card.choice(ui, "bitrate", "Top quality", detail, &labels, current, true) {
+        let mbps = BITRATES_MBPS[index];
+        change(action, move |settings| settings.bitrate_mbps = mbps);
+    }
+    let detail = "Send what the phone plays, such as videos and games. Never the microphone.";
+    if let Some(on) = card.icon(&icons::SPEAKER, false).switch(ui, "sound", "Phone sound", detail, settings.sound, true) {
+        change(action, move |settings| settings.sound = on);
+    }
+    card.end(ui);
+    if view.sharing {
+        page.note(ui, "Changes apply the next time you share.", theme::AMBER);
+    }
+    page.space(ui, APART);
+    let mut card = Card::begin(ui, page);
+    let title = format!("PIN {}", spaced_pin(&settings.pin));
+    if card.icon(&icons::SHIELD, false).button(ui, "pin", &title, "A PC that isn't saved types it once to watch.", "New PIN", true) {
+        change(action, |settings| settings.pin = store::new_pin());
+    }
+    card.end(ui);
+}
+
+fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let mut card = Card::begin(ui, page);
+    if view.control == Control::Setup {
+        let detail = "Click, scroll, type and change the volume from the Lumen window on your PC. Turn on Lumen in Android's Accessibility settings first.";
+        if entry(ui, &mut card, "setup", (&icons::POINTER, true), "Let your PC control this phone", detail, &[(None, "Set up", Kind::Primary)]).1.is_some() {
+            *action = Some(Action::Accessibility);
+        }
+        if view.restricted_settings {
+            let detail = "Open App info, tap the menu at the top and choose Allow restricted settings. Then set up again.";
+            if entry(ui, &mut card, "app-info", (&icons::SHIELD, false), "Is the setting restricted?", detail, &[(None, "App info", Kind::Ghost)]).1.is_some() {
+                *action = Some(Action::AppInfo);
+            }
+        }
+    } else {
+        let detail = "PCs that watch this phone can click, scroll, type and change the volume.";
+        if let Some(on) = card.icon(&icons::POINTER, view.control == Control::On).switch(ui, "control", "Allow control", detail, view.settings.control, true) {
+            change(action, move |settings| settings.control = on);
+        }
+        if card.icon(&icons::SHIELD, false).button(ui, "accessibility", "Accessibility access", "Lumen is on in Android's Accessibility settings.", "Manage", true) {
+            *action = Some(Action::Accessibility);
+        }
+    }
+    card.end(ui);
+    page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and nothing else.", theme::FAINT);
+}
+
+fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
+    let saved = &view.settings.pcs;
+    let mut card = Card::begin(ui, page);
+    if saved.is_empty() {
+        let detail = "When a PC types the PIN with “Remember this PC” on, it shows here.";
+        card.icon(&icons::DESKTOP, false).text(ui, "No saved PCs", detail);
+    }
+    for pc in saved {
+        let linked = view.linked.iter().any(|linked| linked.id == pc.id);
+        let watching = view.viewers.contains(&pc.name);
+        let detail = match (linked, watching) {
+            (true, _) => "Linked now".to_string(),
+            (_, true) => "Watching now".to_string(),
+            _ => format!("Seen {}", ago(view.now_ms, pc.last_seen_at.max(pc.added_at))),
+        };
+        if card.icon(&icons::DESKTOP, linked || watching).button(ui, &pc.id, &pc.name, &detail, "Forget", true) {
+            let id = pc.id.clone();
+            change(action, move |settings| settings.pcs.retain(|saved| saved.id != id));
+        }
+    }
+    card.end(ui);
+    if saved.is_empty() {
+        return;
+    }
+    page.note(ui, "A forgotten PC has to type the PIN again to watch, and stops linking.", theme::FAINT);
+    page.space(ui, APART);
+    let mut card = Card::begin(ui, page);
+    if nav.confirm_forget_all {
+        match card.confirm(ui, "Forget every PC?", "Each one has to type the PIN again to watch, and links end now.", "Forget all") {
+            Some(true) => {
+                nav.confirm_forget_all = false;
+                change(action, |settings| settings.pcs.clear());
+            }
+            Some(false) => nav.confirm_forget_all = false,
+            None => {}
+        }
+    } else if card.button(ui, "forget-all", "Forget all PCs", "", "Forget all", true) {
+        nav.confirm_forget_all = true;
+    }
+    card.end(ui);
+}
+
+fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let detail = "Saved PCs on this Wi-Fi reach this phone while Lumen runs.";
+    if let Some(on) = card.icon(&icons::PHONE, settings.link).switch(ui, "link", "Stay linked", detail, settings.link, true) {
+        change(action, move |settings| settings.link = on);
+    }
+    card.end(ui);
+    if settings.link {
+        let linked = if view.linked.is_empty() {
+            "No PC is linked right now.".to_string()
+        } else {
+            format!("Linked now: {}.", view.linked.iter().map(|linked| linked.name.as_str()).collect::<Vec<_>>().join(", "))
+        };
+        page.note(ui, &linked, theme::MUTED);
+    }
+    page.space(ui, APART);
+    page.subheading(ui, "What linked PCs get");
+    let mut card = Card::begin(ui, page);
+    if card.link(ui, "notifications", &icons::BELL, "Notifications", &notifications_summary(view)) {
+        nav.open(Screen::Notifications, now);
+    }
+    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", &clipboard_summary(settings)) {
+        nav.open(Screen::Clipboard, now);
+    }
+    let detail = "Linked PCs show the battery level and whether Do Not Disturb is on.";
+    if let Some(on) = card.icon(&icons::BATTERY, false).switch(ui, "status", "Battery and Do Not Disturb", detail, settings.status, settings.link) {
+        change(action, move |settings| settings.status = on);
+    }
+    let detail = "A linked PC can make this phone ring at full alarm volume for 30 seconds, even on silent.";
+    if let Some(on) = card.icon(&icons::RING, false).switch(ui, "ring", "Ring to find this phone", detail, settings.ring, settings.link) {
+        change(action, move |settings| settings.ring = on);
+    }
+    let detail = "A linked PC can use this phone as its speaker. A notification shows while it plays.";
+    if let Some(on) = card.icon(&icons::SPEAKER, false).switch(ui, "speaker", "Play a PC's sound", detail, settings.speaker, settings.link) {
+        change(action, move |settings| settings.speaker = on);
+    }
+    card.end(ui);
+    page.note(ui, "Links go straight from this phone to your PCs over Wi-Fi, encrypted. Nothing goes through the internet.", theme::FAINT);
+}
+
+fn notifications(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let asked = if view.notification_access {
+        card.icon(&icons::CHECK, true).button(ui, "access", "Allowed by Android", "Lumen reads them only to send them to your PCs.", "Manage", true)
+    } else {
+        let detail = "Android hasn't let Lumen read notifications yet. Lumen reads them only to send them to your linked PCs.";
+        entry(ui, &mut card, "access", (&icons::BELL, true), "Allow notification access", detail, &[(None, "Allow", Kind::Primary)]).1.is_some()
+    };
+    if asked {
+        *action = Some(Action::NotificationAccess);
+    }
+    card.end(ui);
+    page.space(ui, APART);
+    let mut card = Card::begin(ui, page);
+    let detail = "Show this phone's notifications on linked PCs, and answer or dismiss them there.";
+    if let Some(on) = card.icon(&icons::BELL, settings.notifications).switch(ui, "send", "Send notifications", detail, settings.notifications, settings.link) {
+        change(action, move |settings| settings.notifications = on);
+    }
+    let detail = "When off, notifications an app marks private, and ones that look like sign-in codes, show as “Hidden” and can't be answered.";
+    let enabled = settings.link && settings.notifications;
+    if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Show private content", detail, settings.notification_sensitive, enabled) {
+        change(action, move |settings| settings.notification_sensitive = on);
+    }
+    card.end(ui);
+    if !settings.link {
+        page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
+    }
+    page.space(ui, APART);
+    page.subheading(ui, "Apps");
+    let mut apps: Vec<(&String, &String)> = settings.notification_apps.iter().collect();
+    apps.sort_by_key(|(_, label)| label.to_lowercase());
+    let mut card = Card::begin(ui, page);
+    if apps.is_empty() {
+        card.text(ui, "No apps yet", "Apps show up here after they post a notification.");
+    }
+    for (app, label) in apps {
+        let muted = settings.muted_apps.contains_key(app);
+        if let Some(on) = card.switch(ui, app, label, "", !muted, enabled) {
+            let (app, label) = (app.clone(), label.clone());
+            change(action, move |settings| {
+                if on {
+                    settings.muted_apps.remove(&app);
+                } else {
+                    settings.muted_apps.insert(app, label);
+                }
+            });
+        }
+    }
+    card.end(ui);
+    page.note(ui, "Ongoing notifications, such as a music player's, and Lumen's own are never sent.", theme::FAINT);
+}
+
+fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let detail = "Text you copy here goes to your linked PCs, and text copied on them comes here.";
+    if let Some(on) = card.icon(&icons::CLIPBOARD, settings.clipboard).switch(ui, "clipboard", "Sync the clipboard", detail, settings.clipboard, settings.link) {
+        change(action, move |settings| settings.clipboard = on);
+    }
+    let detail = "Passwords and codes that apps mark sensitive stay on this phone.";
+    let enabled = settings.link && settings.clipboard;
+    if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Keep sensitive copies here", detail, settings.clipboard_skip_sensitive, enabled) {
+        change(action, move |settings| settings.clipboard_skip_sensitive = on);
+    }
+    card.end(ui);
+    if !settings.link {
+        page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
+    }
+    page.note(
+        ui,
+        "Android lets apps read what you copy only while they are open, so text copied on this phone goes out when you open Lumen. Text copied on a PC arrives right away.",
+        theme::FAINT,
+    );
+}
+
+fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 214.0), Sense::hover());
+    let middle = page.left + page.width / 2.0;
+    let mark = Rect::from_center_size(pos2(middle, space.min.y + 62.0), vec2(88.0, 88.0));
+    widgets::glow(&light(ui, space.min.y), mark.center(), 170.0, theme::AMBER.gamma_multiply(0.16));
+    brand::brand_mark(ui, mark);
+    ui.painter().text(pos2(middle, mark.max.y + 18.0), Align2::CENTER_TOP, "Lumen", theme::semibold(28.0), theme::TEXT);
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    ui.painter().text(pos2(middle, mark.max.y + 56.0), Align2::CENTER_TOP, version, theme::regular(15.0), theme::MUTED);
+    if let Some(update) = &view.update {
+        update_card(ui, page, update, action);
+    }
+    let mut card = Card::begin(ui, page);
+    let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
+    card.icon(&icons::PRESENT, false).text(ui, "Your phone on your PC", detail);
+    let detail = "No account and no servers. Your PCs connect to this phone directly over Wi-Fi, and links are encrypted.";
+    card.icon(&icons::SHIELD, false).text(ui, "Private by design", detail);
+    card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
+    card.end(ui);
+}
+
+fn sharing_summary(settings: &Settings) -> String {
+    let sound = if settings.sound { " · sound" } else { "" };
+    format!("{} · {} fps · up to {} Mbps{sound}", settings.resolution.label(), settings.fps, settings.bitrate_mbps)
+}
+
+fn control_summary(control: Control) -> &'static str {
+    match control {
+        Control::Setup => "Not set up",
+        Control::Off => "Off",
+        Control::On => "On",
+    }
+}
+
+fn pcs_summary(view: &View) -> String {
+    match view.settings.pcs.len() {
+        0 => "None yet".to_string(),
+        count => {
+            let saved = if count == 1 { "1 saved".to_string() } else { format!("{count} saved") };
+            match view.linked.len() {
+                0 => saved,
+                linked => format!("{saved} · {linked} linked now"),
+            }
+        }
+    }
+}
+
+fn link_summary(view: &View) -> String {
+    if !view.settings.link {
+        return "Off".to_string();
+    }
+    match view.linked.len() {
+        0 => "On".to_string(),
+        1 => "On · 1 PC linked".to_string(),
+        count => format!("On · {count} PCs linked"),
+    }
+}
+
+fn notifications_summary(view: &View) -> String {
+    let settings = &view.settings;
+    if !settings.link {
+        return "Off while Link is off".to_string();
+    }
+    if !settings.notifications {
+        return "Off".to_string();
+    }
+    if !view.notification_access {
+        return "Needs your permission".to_string();
+    }
+    match settings.muted_apps.len() {
+        0 => "Sending".to_string(),
+        1 => "Sending · 1 app muted".to_string(),
+        count => format!("Sending · {count} apps muted"),
+    }
+}
+
+fn clipboard_summary(settings: &Settings) -> String {
+    match (settings.link, settings.clipboard) {
+        (false, _) => "Off while Link is off".to_string(),
+        (true, true) => "Syncing".to_string(),
+        (true, false) => "Off".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summaries_say_what_is_on() {
+        let mut view = View::default();
+        view.settings.link = false;
+        assert_eq!(notifications_summary(&view), "Off while Link is off");
+        view.settings.link = true;
+        view.settings.notifications = true;
+        assert_eq!(notifications_summary(&view), "Needs your permission");
+        view.notification_access = true;
+        view.settings.muted_apps.insert("a".into(), "A".into());
+        assert_eq!(notifications_summary(&view), "Sending · 1 app muted");
+        assert_eq!(spaced_pin("123456"), "123 456");
+    }
+}

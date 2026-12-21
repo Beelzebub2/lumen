@@ -1,15 +1,15 @@
-//! Lumen for Windows: finds Lumen phones on the network and shows each phone's screen in a window of its own.
+//! Lumen for Windows: one window for the phones on the network and every setting, and each phone's screen in a
+//! window of its own, in that phone's shape.
 //! Native throughout: winit windows, Direct3D 11 drawing, Media Foundation decoding and WebRTC from str0m.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod discovery;
+mod instance;
 mod legacy;
-mod main_window;
 mod media;
 mod net;
 mod present;
-mod settings_window;
 mod shared;
 mod store;
 mod sync;
@@ -17,6 +17,7 @@ mod system;
 mod tray;
 mod update;
 mod viewer;
+mod window;
 
 use lumen_kit::{gfx, ui};
 use std::collections::{HashMap, HashSet};
@@ -31,8 +32,6 @@ use winit::window::WindowId;
 use discovery::Discovery;
 use gfx::Gpu;
 use lumen_link::message::features;
-use main_window::{MainWindow, Request};
-use settings_window::{Section, SettingsWindow, View};
 use shared::Shared;
 use store::Store;
 use sync::link::{LinkEvent, Links};
@@ -41,6 +40,7 @@ use sync::Hub;
 use tray::{Tray, TrayEvent, TrayPhone};
 use update::Updater;
 use viewer::Viewer;
+use window::{MainWindow, Request, Tab, View};
 
 /// Wake-ups for the window loop from other threads.
 #[derive(Debug)]
@@ -71,38 +71,22 @@ struct App {
     shared: Arc<Shared>,
     main: Option<MainWindow>,
     viewers: HashMap<WindowId, Viewer>,
-    settings: Option<SettingsWindow>,
     tray: Option<Tray>,
     hub: Option<Hub>,
-    /// Started at sign-in: the main window waits in the notification area until asked for.
+    /// Started at sign-in: Lumen's window waits in the notification area until asked for.
     background: bool,
 }
 
 impl App {
-    fn show_main(&mut self) {
-        let open = self.open_ids();
+    /// Shows the window, at `tab` when one is asked for.
+    fn show_main(&mut self, event_loop: &ActiveEventLoop, tab: Option<Tab>) {
         let Some(main) = &mut self.main else { return };
+        if let Some(tab) = tab {
+            main.open_tab(tab);
+        }
         main.shell.show();
         // A hidden window gets no paint messages: drawing it here shows it.
-        let _ = main.draw(&open);
-    }
-
-    fn open_settings(&mut self, event_loop: &ActiveEventLoop, section: Option<Section>) {
-        if let Some(settings) = &mut self.settings {
-            if let Some(section) = section {
-                settings.open_section(section);
-            }
-            settings.shell.show();
-            settings.shell.window.request_redraw();
-            return;
-        }
-        match SettingsWindow::new(event_loop, Arc::clone(&self.shared), section.unwrap_or(Section::General)) {
-            Ok(settings) => {
-                self.settings = Some(settings);
-                self.draw_settings(event_loop);
-            }
-            Err(error) => log::error!("Could not open Lumen's settings: {error}"),
-        }
+        self.draw_main(event_loop);
     }
 
     fn view(&self) -> View {
@@ -112,54 +96,21 @@ impl App {
             Some(hub) => (hub.apps(), hub.history.len()),
             None => Default::default(),
         };
-        View { links, apps, history, update: self.shared.updater.state() }
+        let update = self.shared.updater.state();
+        // For testing a debug build: LUMEN_UPDATE_READY=9.9.9 shows that version as ready to install.
+        #[cfg(debug_assertions)]
+        let update = std::env::var("LUMEN_UPDATE_READY").map_or(update, |version| update::UpdateState::Ready { version });
+        View { open: self.open_ids(), links, apps, history, update }
     }
 
-    fn draw_settings(&mut self, event_loop: &ActiveEventLoop) {
+    fn draw_main(&mut self, event_loop: &ActiveEventLoop) {
         let view = self.view();
-        let Some(settings) = &mut self.settings else { return };
-        let requests = settings.draw(&view);
-        for request in requests {
-            match request {
-                settings_window::Request::Changed => {
-                    if let Some(hub) = &self.hub {
-                        hub.apply_settings();
-                    }
-                    self.redraw_main();
-                }
-                settings_window::Request::ClearNotifications => {
-                    if let Some(hub) = &mut self.hub {
-                        hub.clear();
-                    }
-                }
-                settings_window::Request::Ring(phone) => {
-                    if let Some(hub) = &self.hub {
-                        hub.ring(&phone);
-                    }
-                }
-                settings_window::Request::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
-                settings_window::Request::ForgetEverything => {
-                    let _ = system::set_start_at_sign_in(false);
-                    self.shared.store.forget_everything();
-                    if let Some(hub) = &mut self.hub {
-                        hub.clear();
-                        hub.apply_settings();
-                    }
-                    self.redraw_main();
-                }
-                settings_window::Request::Close => self.settings = None,
-            }
-        }
-        let _ = event_loop;
+        let Some(main) = &mut self.main else { return };
+        let requests = main.draw(&view);
+        self.handle(event_loop, requests);
     }
 
-    fn redraw_settings(&self) {
-        if let Some(settings) = &self.settings {
-            settings.shell.window.request_redraw();
-        }
-    }
-
-    /// The main window's close button: Lumen keeps running in the notification area when that is on.
+    /// The window's close button: Lumen keeps running in the notification area when that is on.
     fn close_main(&mut self, event_loop: &ActiveEventLoop) {
         if self.shared.store.get().background && self.tray.is_some() {
             if let Some(main) = &mut self.main {
@@ -239,11 +190,42 @@ impl App {
             match request {
                 Request::Open(phone) => self.open_phone(event_loop, &phone),
                 Request::Close => self.close_main(event_loop),
-                Request::Settings => self.open_settings(event_loop, None),
                 Request::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
+                Request::Ring(phone) => {
+                    if let Some(hub) = &self.hub {
+                        hub.ring(&phone);
+                    }
+                }
+                Request::Changed => {
+                    if let Some(hub) = &self.hub {
+                        hub.apply_settings();
+                    }
+                    self.redraw_main();
+                }
+                Request::ClearNotifications => {
+                    if let Some(hub) = &mut self.hub {
+                        hub.clear();
+                    }
+                    self.redraw_main();
+                }
+                Request::ForgetEverything => {
+                    let _ = system::set_start_at_sign_in(false);
+                    self.shared.store.forget_everything();
+                    if let Some(hub) = &mut self.hub {
+                        hub.clear();
+                        hub.apply_settings();
+                    }
+                    self.redraw_main();
+                }
                 Request::InstallUpdate => match self.shared.updater.install() {
                     Ok(()) => event_loop.exit(),
-                    Err(error) => log::error!("{error}"),
+                    Err(error) => {
+                        log::error!("{error}");
+                        if let Some(main) = &mut self.main {
+                            main.update_failed();
+                        }
+                        self.redraw_main();
+                    }
                 },
             }
         }
@@ -276,7 +258,6 @@ impl ApplicationHandler<UserEvent> for App {
                 Err(error) => log::warn!("No notification-area icon: {error}"),
             }
         }
-        let first = self.main.is_none();
         if self.main.is_none() {
             match MainWindow::new(event_loop, Arc::clone(&self.shared)) {
                 Ok(mut main) if self.background && self.tray.is_some() => {
@@ -284,10 +265,19 @@ impl ApplicationHandler<UserEvent> for App {
                     self.main = Some(main);
                 }
                 Ok(mut main) => {
+                    // For testing a debug build: LUMEN_PAGE=clipboard opens the window at that page.
+                    #[cfg(debug_assertions)]
+                    match std::env::var("LUMEN_PAGE").unwrap_or_default().as_str() {
+                        "notifications" => main.open_tab(Tab::Notifications),
+                        "clipboard" => main.open_tab(Tab::Clipboard),
+                        "screen" => main.open_tab(Tab::Screen),
+                        "settings" => main.open_tab(Tab::Settings),
+                        _ => {}
+                    }
                     // A hidden window gets no paint messages, so the first frame is drawn here; it shows the window.
-                    let requests = main.draw(&HashSet::new());
+                    main.shell.show();
                     self.main = Some(main);
-                    self.handle(event_loop, requests);
+                    self.draw_main(event_loop);
                 }
                 Err(error) => {
                     log::error!("Could not open Lumen's window: {error}");
@@ -295,24 +285,6 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
-        // For testing a debug build: LUMEN_OPEN_SETTINGS=phones opens Settings at that section.
-        #[cfg(debug_assertions)]
-        if first {
-            let section = match std::env::var("LUMEN_OPEN_SETTINGS").unwrap_or_default().as_str() {
-                "general" => Some(Section::General),
-                "phones" => Some(Section::Phones),
-                "notifications" => Some(Section::Notifications),
-                "clipboard" => Some(Section::Clipboard),
-                "screen" => Some(Section::Screen),
-                "privacy" => Some(Section::Privacy),
-                "about" => Some(Section::About),
-                _ => None,
-            };
-            if section.is_some() {
-                self.open_settings(event_loop, section);
-            }
-        }
-        let _ = first;
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -327,7 +299,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Phones => {
                 self.auto_open(event_loop);
                 self.redraw_main();
-                self.redraw_settings();
             }
             UserEvent::Link(event) => {
                 if let Some(hub) = &mut self.hub {
@@ -335,13 +306,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 self.update_tray();
                 self.redraw_main();
-                if let Some(settings) = &self.settings {
-                    settings.shell.window.request_redraw();
-                }
             }
             UserEvent::Tray(event) => match event {
-                TrayEvent::Open => self.show_main(),
-                TrayEvent::Settings => self.open_settings(event_loop, None),
+                TrayEvent::Open => self.show_main(event_loop, None),
+                TrayEvent::Settings => self.show_main(event_loop, Some(Tab::Settings)),
                 TrayEvent::Quit => event_loop.exit(),
                 TrayEvent::Ring(phone) => {
                     if let Some(hub) = &self.hub {
@@ -370,9 +338,7 @@ impl ApplicationHandler<UserEvent> for App {
                         viewer.shell.window.request_redraw();
                     }
                 }
-                if let Some(settings) = &self.settings {
-                    settings.shell.window.request_redraw();
-                }
+                self.redraw_main();
             }
             UserEvent::Close(id) => {
                 self.viewers.remove(&id);
@@ -383,10 +349,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let id = event.window_id;
                 let shell = match self.viewers.get_mut(&id) {
                     Some(viewer) => Some(&mut viewer.shell),
-                    None => match self.main.as_mut().map(|main| &mut main.shell).filter(|shell| shell.window.id() == id) {
-                        Some(shell) => Some(shell),
-                        None => self.settings.as_mut().map(|settings| &mut settings.shell).filter(|shell| shell.window.id() == id),
-                    },
+                    None => self.main.as_mut().map(|main| &mut main.shell).filter(|shell| shell.window.id() == id),
                 };
                 if let Some(shell) = shell {
                     if shell.on_access(event.window_event) {
@@ -398,27 +361,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let Some(settings) = self.settings.as_mut().filter(|settings| settings.shell.window.id() == id) {
-            match event {
-                WindowEvent::CloseRequested => self.settings = None,
-                WindowEvent::RedrawRequested => self.draw_settings(event_loop),
-                event => {
-                    if settings.shell.on_event(&event) {
-                        settings.shell.window.request_redraw();
-                    }
-                }
-            }
-            return;
-        }
         if let Some(main) = self.main.as_mut().filter(|main| main.shell.window.id() == id) {
             match event {
                 WindowEvent::CloseRequested => self.close_main(event_loop),
-                WindowEvent::RedrawRequested => {
-                    let open = self.open_ids();
-                    let main = self.main.as_mut().unwrap();
-                    let requests = main.draw(&open);
-                    self.handle(event_loop, requests);
-                }
+                WindowEvent::RedrawRequested => self.draw_main(event_loop),
                 event => {
                     if main.shell.on_event(&event) {
                         main.shell.window.request_redraw();
@@ -448,12 +394,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
-        let shells = self
-            .main
-            .iter()
-            .map(|main| &main.shell)
-            .chain(self.viewers.values().map(|viewer| &viewer.shell))
-            .chain(self.settings.iter().map(|settings| &settings.shell));
+        let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
         for shell in shells {
             if let Some(at) = shell.repaint_at {
                 if at <= now {
@@ -472,6 +413,8 @@ impl ApplicationHandler<UserEvent> for App {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,str0m=warn,mdns_sd=warn")).init();
+    let background = std::env::args().any(|arg| arg == "--background");
+    let Some(_only) = instance::claim(!background) else { return };
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
@@ -546,8 +489,7 @@ fn main() {
         proxy,
         pc_name,
     });
-    let background = std::env::args().any(|arg| arg == "--background");
-    let mut app = App { shared, main: None, viewers: HashMap::new(), settings: None, tray: None, hub: None, background };
+    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, background };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("Window loop ended: {error}");
     }

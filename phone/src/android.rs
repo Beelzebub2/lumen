@@ -18,11 +18,12 @@ use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentContext, P
 use glutin::display::{Display, DisplayApiPreference, GetGlDisplay, GlDisplay};
 use glutin::prelude::{NotCurrentGlContext, PossiblyCurrentGlContext};
 use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use lumen_link::message::Look;
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::jvm;
-use crate::ui::{self, Action, Insets, Linked, Nav, View};
+use crate::ui::{self, Action, Insets, Linked, Nav, Speaker, View};
 
 /// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
 /// Lumen comes back to the front, and at most this often while drawing.
@@ -109,6 +110,7 @@ fn android_main(app: AndroidApp) {
         egui: egui::Context::default(),
         nav: Nav::default(),
         said: None,
+        look: None,
         started: Instant::now(),
         events: Vec::new(),
         touch: None,
@@ -140,6 +142,8 @@ struct Phone {
     egui: egui::Context,
     nav: Nav,
     said: Option<Said>,
+    /// What this phone looks like, asked again each time the window opens: the wallpaper may have changed.
+    look: Option<Look>,
     started: Instant,
     /// Input since the last drawing.
     events: Vec<egui::Event>,
@@ -197,6 +201,7 @@ impl Phone {
             // Coming back, perhaps from Android's settings.
             MainEvent::Resume { .. } => {
                 self.said = None;
+                self.look = crate::link::look();
                 self.draw_soon();
             }
             MainEvent::GainedFocus => self.focus(true),
@@ -365,7 +370,7 @@ impl Phone {
             Some(said) if said.at.elapsed() < ANDROID_CHECK => said,
             _ => *self.said.insert(Said::now()),
         };
-        let shown = screen_view(said);
+        let shown = View { look: self.look.clone(), ..screen_view(said) };
         let nav = &mut self.nav;
         let mut action = None;
         let output = self.egui.run_ui(input, |ui| action = ui::draw(ui, insets, nav, &shown));
@@ -458,7 +463,7 @@ fn screen_view(said: Said) -> View {
         problem: state.problem,
         settings: core.store.get(),
         linked: state.linked.iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays }).collect(),
-        speaker: state.speaker.map(|speaker| (speaker.name, speaker.speaking)),
+        speaker: state.speaker.map(|speaker| Speaker { id: speaker.pc, name: speaker.name, speaking: speaker.speaking }),
         presenting: state.presenting,
         update: state.update,
         control: *core.control.borrow(),
@@ -468,5 +473,6 @@ fn screen_view(said: Said) -> View {
         notification_access: said.notification_access,
         max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
+        look: None,
     }
 }
