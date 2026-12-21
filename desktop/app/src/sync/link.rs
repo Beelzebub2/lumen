@@ -31,6 +31,33 @@ const REFUSED_RETRY: Duration = Duration::from_secs(300);
 
 pub use lumen_link::message::Wants;
 
+/// Ping follows buffered audio on the same ordered channel. A Pong proves the phone
+/// consumed those frames. Discard new samples before allocating any AEAD counters
+/// if the phone stalls, leaving room for control traffic on the relay.
+#[derive(Default)]
+struct AudioWindow {
+    in_flight: u8,
+    awaiting: Option<u8>,
+}
+
+impl AudioWindow {
+    fn admit(&mut self) -> bool {
+        if self.in_flight >= 16 { return false; }
+        self.in_flight += 1;
+        true
+    }
+
+    fn probe(&mut self, keepalive: bool) -> bool {
+        if self.awaiting.is_some() || (!keepalive && self.in_flight < 4) { return false; }
+        self.awaiting = Some(self.in_flight);
+        true
+    }
+
+    fn acknowledge(&mut self) {
+        self.in_flight -= self.awaiting.take().unwrap_or(0);
+    }
+}
+
 #[derive(Debug)]
 pub enum LinkEvent {
     /// A phone linked, unlinked, or sent its hello or status: the windows may show something new.
@@ -323,6 +350,7 @@ impl Links {
         }
         // This PC's sound, while the phone is its speaker.
         let mut listening: Option<broadcast::Receiver<Heard>> = None;
+        let mut audio = AudioWindow::default();
 
         let mut last_sent = Instant::now();
         let mut last_heard = Instant::now();
@@ -340,7 +368,8 @@ impl Links {
                                 send(&mut ws, &mut session, &Message::Pong).await?;
                                 last_sent = Instant::now();
                             }
-                            Ok(Message::Pong | Message::Unknown) => {}
+                            Ok(Message::Pong) => audio.acknowledge(),
+                            Ok(Message::Unknown) => {}
                             Ok(Message::Hello(hello)) => {
                                 // The phone was this PC's speaker before the link dropped: it is again.
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
@@ -383,7 +412,11 @@ impl Links {
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
                     Ok(Heard::Sound(data)) => {
+                        if remote && !audio.admit() { continue; }
                         send(&mut ws, &mut session, &Message::Opus(data.to_vec())).await?;
+                        if remote && audio.probe(false) {
+                            send(&mut ws, &mut session, &Message::Ping).await?;
+                        }
                         last_sent = Instant::now();
                     }
                     Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {
@@ -395,7 +428,9 @@ impl Links {
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                 },
                 _ = tokio::time::sleep_until(ping_at.into()) => {
-                    send(&mut ws, &mut session, &Message::Ping).await?;
+                    if !remote || audio.probe(true) {
+                        send(&mut ws, &mut session, &Message::Ping).await?;
+                    }
                     last_sent = Instant::now();
                 }
                 _ = tokio::time::sleep_until(silent_at.into()) => return Err("the phone went quiet".into()),
@@ -448,6 +483,25 @@ impl Links {
         list.sort_by(|a, b| a.0.cmp(&b.0));
         list
     }
+}
+
+#[test]
+fn stalled_audio_drops_samples_until_the_phone_catches_up() {
+    let mut window = AudioWindow::default();
+    for index in 1..=16 {
+        assert!(window.admit());
+        assert_eq!(window.probe(false), index == 4);
+    }
+    assert!(!window.admit());
+    window.acknowledge();
+    assert!(window.admit());
+    assert!(window.probe(false));
+    window.acknowledge();
+    assert_eq!(window.in_flight, 0);
+    assert!(window.probe(true));
+    assert!(window.admit());
+    window.acknowledge();
+    assert_eq!(window.in_flight, 1);
 }
 
 /// The error text `run` ends with when the phone refused this PC.

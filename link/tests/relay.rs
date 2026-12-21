@@ -135,6 +135,18 @@ async fn live_mailbox() {
             exchange(&mut a, Role::Phone, &secret),
             exchange(&mut b, Role::Pc, &secret)
         );
+        if forget {
+            // Simulate roaming without a FIN from the former network.
+            let mut fresh = sign(&base, &phone, Role::Phone, &room, false).await;
+            closed(&mut a).await;
+            closed(&mut b).await;
+            b = sign(&base, &pc, Role::Pc, &room, false).await;
+            (left, right) = tokio::join!(
+                exchange(&mut fresh, Role::Phone, &secret),
+                exchange(&mut b, Role::Pc, &secret)
+            );
+            a = fresh;
+        }
         let marker = to_hex(&random());
         for message in [
             Message::Notification(Notification {
@@ -160,6 +172,32 @@ async fn live_mailbox() {
             assert_eq!(left.open(&read(&mut a).await).unwrap(), Message::Pong);
         }
         if forget {
+            for mode in ["tamper", "replay", "reflect", "reorder"] {
+                let mut packet = left.seal(&Message::Ping).unwrap();
+                match mode {
+                    "tamper" => packet[3] ^= 1,
+                    "replay" => {
+                        a.send(Frame::binary(packet.clone())).await.unwrap();
+                        assert_eq!(right.open(&read(&mut b).await).unwrap(), Message::Ping);
+                    }
+                    "reflect" => packet = right.seal(&Message::Ping).unwrap(),
+                    "reorder" => packet = left.seal(&Message::Ping).unwrap(),
+                    _ => unreachable!(),
+                }
+                a.send(Frame::binary(packet)).await.unwrap();
+                assert!(right.open(&read(&mut b).await).is_err());
+                assert!(right.seal(&Message::Pong).is_err());
+                // Both application loops drop a failed transport. The relay must
+                // also close the other socket and discard the old mailbox.
+                drop(b);
+                closed(&mut a).await;
+                a = sign(&base, &phone, Role::Phone, &room, false).await;
+                b = sign(&base, &pc, Role::Pc, &room, false).await;
+                (left, right) = tokio::join!(
+                    exchange(&mut a, Role::Phone, &secret),
+                    exchange(&mut b, Role::Pc, &secret)
+                );
+            }
             let mut request = sign(&base, &phone, Role::Phone, &room, true).await;
             assert_eq!(read(&mut request).await, b"forgotten");
         } else {

@@ -151,15 +151,23 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
     let (paired, mut ready) = watch::channel(false);
     let (registration, bytes, frames) = {
         let mut rooms = state.rooms.lock().unwrap();
+        // A network change can leave a half-open TCP connection behind. Authentication
+        // and the unique active binding per role have already been checked. Retire
+        // both old endpoints so ciphertext from different sessions can never mix.
+        if rooms
+            .get(&auth.mailbox)
+            .is_some_and(|room| room.peers.contains_key(&auth.role))
+        {
+            if let Some(old) = rooms.remove(&auth.mailbox) {
+                old.stop.send_replace(true);
+            }
+        }
         let room = rooms.entry(auth.mailbox.clone()).or_insert_with(|| Room {
             peers: HashMap::new(),
             bytes: Arc::new(Semaphore::new(MAX_FRAME)),
             frames: Arc::new(Semaphore::new(64)),
             stop: watch::channel(false).0,
         });
-        if room.peers.contains_key(&auth.role) {
-            return;
-        }
         room.peers.insert(auth.role, Peer { sender, paired });
         if room.peers.len() == 2 {
             for p in room.peers.values() {
@@ -177,6 +185,7 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
         )
     };
     let mut stop = registration.stop.subscribe();
+    let idle = Duration::from_secs(130);
     let serve = async {
         ws.send(Message::text("waiting")).await.ok()?;
         loop {
@@ -185,7 +194,7 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
             }
             tokio::select! {
                 _=ready.changed()=>{},
-                frame=ws.recv()=>match frame? .ok()? {
+                frame=timeout(idle, ws.recv())=>match frame.ok()??.ok()? {
                     Message::Ping(_)|Message::Pong(_)=>{},
                     _=>return None,
                 }
@@ -195,7 +204,8 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
             .rooms
             .lock()
             .unwrap()
-            .get(&auth.mailbox)?
+            .get(&auth.mailbox)
+            .filter(|room| room.stop.same_channel(&registration.stop))?
             .peers
             .get(&auth.role.peer())?
             .sender
@@ -205,7 +215,9 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
         let receive = async {
             let mut start = Instant::now();
             let mut total = 0;
-            while let Some(Ok(frame)) = stream.next().await {
+            // Hello and proof are opaque binary values, including their first byte.
+            let mut handshake = 2u8;
+            while let Ok(Some(Ok(frame))) = timeout(idle, stream.next()).await {
                 let data = match &frame {
                     Message::Binary(b) => b,
                     Message::Ping(_) | Message::Pong(_) => continue,
@@ -221,8 +233,8 @@ async fn route(mut ws: WebSocket, state: Shared, auth: Auth) {
                 }
                 // Never remove a sealed frame then forward a later counter. Shed a
                 // stalled audio stream immediately and negotiate fresh keys on retry.
-                let audio =
-                    data[0] == lumen_link::message::OPUS && data.len() != 64 && data.len() != 32;
+                let audio = handshake == 0 && data[0] == lumen_link::message::OPUS;
+                handshake = handshake.saturating_sub(1);
                 let acquire = async {
                     let slot = frames.clone().acquire_owned().await.ok()?;
                     let budget = bytes
