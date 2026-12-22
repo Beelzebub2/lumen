@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
 ### Added
 
 - Your phone in the Windows 11 Start menu, in the place Windows keeps for Phone Link. The panel shows the phone, its battery and its latest notifications, and opens its screen, rings it or makes it the PC's speaker. It is off until you turn on **Show your phone in the Start menu** in the desktop app's settings. Windows has no official way for an app to do this, so a Windows update may stop it; Start goes back to normal as soon as you turn it off or quit Lumen.
@@ -108,7 +110,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...v1.3.0
