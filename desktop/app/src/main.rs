@@ -278,6 +278,10 @@ impl App {
                     }
                     self.refresh();
                 }
+                Request::CheckForUpdates => {
+                    self.shared.updater.check_now();
+                    self.redraw_main();
+                }
                 Request::InstallUpdate => match self.shared.updater.install() {
                     Ok(()) => event_loop.exit(),
                     Err(error) => {

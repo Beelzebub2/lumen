@@ -6,6 +6,7 @@ mod home;
 mod settings;
 
 use egui::{pos2, vec2, CornerRadius, Rect, Ui, UiBuilder};
+use lumen_kit::ui::ago;
 use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::theme;
@@ -151,6 +152,19 @@ pub enum Update {
     Failed { version: String, message: String },
 }
 
+/// How looking for a newer Lumen goes. One that is found is an [`Update`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Check {
+    #[default]
+    NotYet,
+    Checking,
+    /// There was nothing newer, at this time in milliseconds since the epoch.
+    Current(u64),
+    Failed,
+    /// This copy doesn't update itself.
+    Never,
+}
+
 /// A PC linked now.
 #[derive(Clone, Debug)]
 pub struct Linked {
@@ -176,6 +190,7 @@ pub struct View {
     /// The PC that shows its screen here, by name.
     pub presenting: Option<String>,
     pub update: Option<Update>,
+    pub check: Check,
     pub control: Control,
     /// Android keeps accessibility off for apps from a file until the person allows restricted settings.
     pub restricted_settings: bool,
@@ -210,6 +225,7 @@ pub enum Action {
     StopPlaying,
     /// View the PC's screen.
     Present,
+    CheckForUpdates,
     Update,
     /// Open Android's Accessibility settings, or its page about Lumen.
     Accessibility,
@@ -273,7 +289,22 @@ type Choice<'a> = (Option<&'a Icon>, &'a str, Kind);
 
 /// A row that tells what is going on, with what the person can do about it in buttons under the text. Returns the
 /// row, and the button that was pressed.
-fn entry(ui: &mut Ui, card: &mut Card, id: &str, (icon, lit): (&'static Icon, bool), title: &str, detail: &str, buttons: &[Choice]) -> (Rect, Option<usize>) {
+fn entry(ui: &mut Ui, card: &mut Card, id: &str, icon: (&'static Icon, bool), title: &str, detail: &str, buttons: &[Choice]) -> (Rect, Option<usize>) {
+    entry_when(ui, card, id, icon, title, detail, buttons, true)
+}
+
+/// An [`entry`] whose buttons rest unless `enabled`.
+#[allow(clippy::too_many_arguments)]
+fn entry_when(
+    ui: &mut Ui,
+    card: &mut Card,
+    id: &str,
+    (icon, lit): (&'static Icon, bool),
+    title: &str,
+    detail: &str,
+    buttons: &[Choice],
+    enabled: bool,
+) -> (Rect, Option<usize>) {
     const TALL: f32 = 46.0;
     let sizes = Sizes::TOUCH;
     card.icon(icon, lit);
@@ -287,7 +318,7 @@ fn entry(ui: &mut Ui, card: &mut Card, id: &str, (icon, lit): (&'static Icon, bo
         let left = row.min.x + sizes.side + (width + 8.0) * index as f32;
         let button = Rect::from_min_size(pos2(left, row.min.y + text - 4.0), vec2(width, TALL));
         let look = Look { height: TALL, radius: 15, font: egui::FontId { size: 15.0, ..Look::small(*kind).font }, ..Look::small(*kind) };
-        if ui.push_id(("entry", id, index), |ui| widgets::button_with(ui, button, *icon, label, &look, true)).inner.clicked() {
+        if ui.push_id(("entry", id, index), |ui| widgets::button_with(ui, button, *icon, label, &look, enabled)).inner.clicked() {
             pressed = Some(index);
         }
     }
@@ -326,6 +357,30 @@ fn update_card(ui: &mut Ui, page: &Page, update: &Update, action: &mut Option<Ac
     }
 }
 
+/// Whether this is the newest Lumen, and a button to look now. An [`update_card`] takes its place when there is a newer
+/// one.
+fn check_card(ui: &mut Ui, page: &Page, check: Check, now_ms: u64, action: &mut Option<Action>) {
+    let checked;
+    let (title, detail) = match check {
+        Check::NotYet => ("Updates", "Lumen looks for a newer version when it opens."),
+        Check::Checking => ("Checking for updates…", "Asking GitHub for the latest version."),
+        Check::Current(at) => {
+            checked = format!("Checked {}.", ago(now_ms, at));
+            ("Lumen is up to date", checked.as_str())
+        }
+        Check::Failed => ("Couldn't check for updates", "Check the connection, or try again later."),
+        Check::Never => ("Updates", "This is a test build. It doesn't update itself."),
+    };
+    let button = [(None, "Check for updates", Kind::Ghost)];
+    let buttons: &[Choice] = if check == Check::Never { &[] } else { &button };
+    let mut card = Card::begin(ui, page);
+    if entry_when(ui, &mut card, "check", (&icons::DOWNLOAD, false), title, detail, buttons, check != Check::Checking).1.is_some() {
+        *action = Some(Action::CheckForUpdates);
+    }
+    card.end(ui);
+    ui.add_space(GAP);
+}
+
 /// Between cards.
 const GAP: f32 = 16.0;
 
@@ -338,43 +393,9 @@ fn spaced_pin(pin: &str) -> String {
     }
 }
 
-/// How long ago `then` was, in words: "just now", "5 minutes ago", "yesterday", "3 days ago".
-pub fn ago(now_ms: u64, then_ms: u64) -> String {
-    if then_ms == 0 || then_ms > now_ms {
-        return "just now".to_string();
-    }
-    let minutes = (now_ms - then_ms) / 60_000;
-    let hours = minutes / 60;
-    let days = hours / 24;
-    match (minutes, hours, days) {
-        (0, _, _) => "just now".to_string(),
-        (1, _, _) => "a minute ago".to_string(),
-        (minutes, 0, _) => format!("{minutes} minutes ago"),
-        (_, 1, _) => "an hour ago".to_string(),
-        (_, hours, 0) => format!("{hours} hours ago"),
-        (_, _, 1) => "yesterday".to_string(),
-        (_, _, days) if days < 60 => format!("{days} days ago"),
-        (_, _, days) => format!("{} months ago", days / 30),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ago_reads_naturally() {
-        let now = 100 * 86_400_000;
-        assert_eq!(ago(now, now - 10_000), "just now");
-        assert_eq!(ago(now, now - 60_000), "a minute ago");
-        assert_eq!(ago(now, now - 5 * 60_000), "5 minutes ago");
-        assert_eq!(ago(now, now - 3_600_000), "an hour ago");
-        assert_eq!(ago(now, now - 5 * 3_600_000), "5 hours ago");
-        assert_eq!(ago(now, now - 86_400_000), "yesterday");
-        assert_eq!(ago(now, now - 3 * 86_400_000), "3 days ago");
-        assert_eq!(ago(now, now - 90 * 86_400_000), "3 months ago");
-        assert_eq!(ago(now, 0), "just now");
-    }
 
     #[test]
     fn back_walks_the_screens_and_stops_at_home() {

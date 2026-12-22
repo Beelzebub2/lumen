@@ -9,7 +9,7 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
-use lumen::ui::{self, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
+use lumen::ui::{self, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
 use lumen_link::message::Look;
 
 /// Pixels a point takes, as on a sharp phone.
@@ -69,6 +69,8 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     away.settings.pcs.push(pc("d", "Office", 900_000_000));
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
+    let checked = |check| View { check, ..home.clone() };
+
     use Screen::{About, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
     vec![
         ("home-new", vec![], fresh.clone()),
@@ -90,7 +92,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("link-off", vec![Settings, Link], unlinked),
         ("notifications", vec![Settings, Notifications], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
-        ("about", vec![Settings, About], updating),
+        ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
+        ("about-checking", vec![Settings, About], checked(Check::Checking)),
+        ("about-failed", vec![Settings, About], checked(Check::Failed)),
+        ("about-not-yet", vec![Settings, About], checked(Check::NotYet)),
+        ("about-never", vec![Settings, About], checked(Check::Never)),
+        ("about-found", vec![Settings, About], View { update: Some(Update::Available { version: "1.7.0".into() }), ..home.clone() }),
+        ("about-updating", vec![Settings, About], updating),
     ]
 }
 
