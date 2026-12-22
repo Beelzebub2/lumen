@@ -61,6 +61,12 @@ pub fn starts_at_sign_in() -> bool {
         .is_ok_and(|command| command.to_lowercase().contains(&exe.display().to_string().to_lowercase()))
 }
 
+/// Windows' build number, which tells its versions apart: Windows 11 starts at 22000.
+pub fn windows_build() -> Option<u32> {
+    let key = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok()?;
+    key.get_string("CurrentBuildNumber").ok()?.parse().ok()
+}
+
 /// Whether Windows says now is a bad moment for notifications: a full-screen app, a game, or a presentation.
 pub fn busy() -> bool {
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};

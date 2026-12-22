@@ -20,7 +20,7 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
 - The phone app checks when it opens, at most every six hours. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
-- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts and then every six hours. It downloads the new setup in the background, checks its SHA-256, and shows **Restart** in the phone list. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts and then every six hours. It downloads the new setup in the background, checks its SHA-256, and shows **Restart to install** at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
 
 Both ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
 
@@ -28,7 +28,9 @@ Both ask GitHub only for the latest release, with no identifiers beyond the app'
 
 Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
-The desktop app lists the phones that are live on your network. Click **Open** to watch a phone in its own window. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Phones that haven't saved the PC never open by themselves, since any phone on the same Wi-Fi can show up in the list.
+The desktop app is one window: your phones, their notifications, the clipboard, screen and sound, and Lumen's settings, each on a page of its own at the side. **Phones** lists the phones that are live on your network. Click **Open screen** to watch a phone in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Phones that haven't saved the PC never open by themselves, since any phone on the same Wi-Fi can show up in the list.
+
+Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. The wallpaper itself stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
 
 Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that it is live, click the search button, or use **Add by address** with the address the phone app shows.
 
@@ -44,22 +46,30 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and in the desktop app's settings. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 **Remote Link** is optional. Pair on trusted Wi-Fi first, then [set up a self-hosted relay](docs/remote-link.md) and enroll both devices. Notifications, replies, shared text, clipboard, battery, Do Not Disturb, ring and PC speaker audio can then work away from home. Screen sharing and remote control still require the local network.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved.
 
+### Your phone in the Start menu
+
+On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and Lumen's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows Lumen's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
+
+Windows offers no official way to do this. Lumen loads a small module of its own into the Start menu's process while it runs, which changes no Windows file or setting, and takes the panel out again when you turn it off or quit Lumen. A Windows update may change Start so that the panel stops working. If Start keeps closing with the panel in it, Lumen turns the panel off by itself. Some antivirus programs may object to one program loading code into another; leave the panel off if yours does. If nothing shows, check that **Show mobile device in Start** is on in Windows under **Settings > Personalization > Start**.
+
 ### Use the phone as the PC's speaker
 
 A linked phone can play what the PC plays. Start it from either side:
 
-- On the PC: click the speaker button next to the phone in the Lumen window, pick **Play this PC's sound on** the phone in the notification-area menu, or turn on **Play this PC's sound on it** in the settings.
-- On the phone: tap **Play** next to the PC's name on Lumen's home screen.
+- On the PC: click **Use as speaker** on the phone's card in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
+- On the phone: tap **Play its sound here** under the PC's name on Lumen's home screen.
 
 The PC keeps its own default speakers and microphone. Lumen copies the sound Windows plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later.
 
-The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. The sound arrives a little later than on the PC, because the phone holds a short reserve against Wi-Fi hiccups: fine for music, and noticeable in videos and games. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
+The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. The sound arrives later than on the PC, by about a third of a second, because the phone holds a short reserve against Wi-Fi hiccups and plays it the way it plays music, with its own sound effects: fine for music, and noticeable in videos and games. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
+
+Films and games in 5.1 or 7.1 keep all their channels. A phone that can place them around you plays them that way: with spatial audio on Android 12L or later, or through an HDMI or USB output that takes them. Other phones mix them to stereo. For separate channels, set the PC's output to 5.1 or 7.1 too: in Windows, open **Settings**, **System**, **Sound**, **More sound settings**, pick the output and click **Configure**. With an output set to stereo, Windows mixes the channels, and the phone plays that mix.
 
 Starting it from the PC while Lumen isn't open on the phone may need one tap on the phone: Android 12 and later let an app in the background start playing only after the person agrees, so Lumen shows a notification that asks.
 
@@ -137,18 +147,18 @@ cd desktop
 node scripts/build-installer.mjs
 ```
 
-The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it.
+The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `desktop/start` is the panel in the Start menu, which the app carries, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the panel, the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it; run `node scripts/build-start.mjs` first to have the Start menu panel in it.
 
 The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit` and `desktop/installer`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
 
 To cut a release:
 
 1. Raise `versionCode` and set `versionName` in `phone/android/build.gradle.kts`.
-2. Set the same version in `phone/Cargo.toml`, `link/Cargo.toml`, `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml` and `desktop/installer/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
+2. Set the same version in `phone/Cargo.toml`, `link/Cargo.toml`, `desktop/app/Cargo.toml`, `desktop/kit/Cargo.toml`, `desktop/installer/Cargo.toml` and `desktop/start/Cargo.toml`, then build the desktop app once, so `Cargo.lock` picks up the version.
 3. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a new section for the version, and update the links at the bottom.
 4. Commit, then tag and push: `git tag v1.1.1 && git push origin main v1.1.1`.
 

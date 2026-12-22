@@ -145,8 +145,11 @@ impl Channel {
     pub fn seal(&mut self, message: &Message) -> Result<Vec<u8>, LinkError> {
         self.check()?;
         let mut data = Vec::new();
-        if let Message::Opus(packet) = message {
-            data.push(OPUS);
+        if let Message::Opus { data: packet, channels } = message {
+            if packet.is_empty() || !matches!(*channels, 2 | 6 | 8) {
+                return Err(LinkError::Malformed);
+            }
+            data.extend([OPUS, *channels]);
             data.extend_from_slice(packet);
         } else {
             data.push(JSON);
@@ -193,7 +196,10 @@ impl Channel {
         }
         let message = match data[0] {
             JSON => serde_json::from_slice(&data[1..]).map_err(|_| LinkError::Malformed)?,
-            OPUS => Message::Opus(data[1..].to_vec()),
+            OPUS if data.len() > 2 && matches!(data[1], 2 | 6 | 8) => Message::Opus {
+                channels: data[1],
+                data: data[2..].to_vec(),
+            },
             _ => return Err(LinkError::Malformed),
         };
         d.counter += 1;
@@ -214,7 +220,8 @@ impl Transport {
     pub fn seal(&mut self, m: &Message) -> Result<Vec<u8>, LinkError> {
         match self {
             Self::Lan(s) => Ok(match m {
-                Message::Opus(data) => s.seal(&Message::Sound {
+                Message::Opus { data, channels } => s.seal(&Message::Sound {
+                    channels: *channels,
                     data: crate::message::base64::encode(data),
                 }),
                 _ => s.seal(m),
@@ -263,18 +270,21 @@ mod tests {
     #[test]
     fn raw_audio_and_rekey_limits() {
         let (mut p, mut c) = pair();
-        let audio = Message::Opus(vec![128; 500]);
-        let frame = c.seal(&audio).unwrap();
-        assert_eq!(frame.len(), 518);
-        assert_eq!(p.open(&frame).unwrap(), audio);
+        let audio = |channels| Message::Opus { data: vec![128; 500], channels };
+        assert!(c.seal(&audio(5)).is_err());
+        for channels in [2, 6, 8, 2] {
+            let frame = c.seal(&audio(channels)).unwrap();
+            assert_eq!(frame.len(), 519);
+            assert_eq!(p.open(&frame).unwrap(), audio(channels));
+        }
         assert_eq!(
             c.open(&p.seal(&Message::Ping).unwrap()).unwrap(),
             Message::Ping
         );
         c.send.counter = LIMIT;
-        assert!(c.seal(&audio).is_err());
+        assert!(c.seal(&audio(2)).is_err());
         p.start -= LIFETIME;
-        assert!(p.seal(&audio).is_err());
+        assert!(p.seal(&audio(2)).is_err());
     }
     #[test]
     fn unverified_keys_and_low_order_points_fail() {

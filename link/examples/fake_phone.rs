@@ -1,7 +1,9 @@
 //! A pretend Lumen phone with Link on, for testing the PC without a device. It answers `/info` and `/link` the
 //! way the phone app does, then plays a short script: hello, battery, a chat notification with a reply box, a
 //! copied text, a sensitive notification, and removing the first notification. It prints what the PC sends, and counts
-//! the sound. With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds.
+//! the sound. With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it
+//! says it shares its screen, though there is no picture to open. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
+//! `Look`) say what it looks like.
 //!
 //! cargo run -p lumen-link --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
@@ -44,7 +46,8 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
     if line.starts_with("GET /info") {
         let mut buffer = vec![0u8; 4096];
         let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
-        let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":false,"link":1}}"#);
+        let live = std::env::var_os("FAKE_PHONE_LIVE").is_some();
+        let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":{live},"link":1}}"#);
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
         return Ok(());
@@ -95,10 +98,11 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
             0,
             Message::Hello(Hello {
                 name: name.to_string(),
-                model: "Fake Phone 1".into(),
+                model: std::env::var("FAKE_PHONE_MODEL").unwrap_or_else(|_| "Fake Phone 1".into()),
                 system: "Android 14".into(),
                 app: "1.2.1".into(),
                 features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+                look: std::env::var("FAKE_PHONE_LOOK").ok().map(|look| serde_json::from_str(&look).expect("FAKE_PHONE_LOOK is a Look")),
             }),
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
@@ -124,7 +128,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                     Ok(Message::Ping) => {
                         ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
                     }
-                    Ok(Message::Sound { data }) => {
+                    Ok(Message::Sound { data, .. }) => {
                         packets += 1;
                         size += data.len();
                         if packets % 50 == 0 {

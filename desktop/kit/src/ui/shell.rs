@@ -32,6 +32,8 @@ pub struct Shell {
     pub repaint_at: Option<Instant>,
     /// Kept out of sight: drawing does not show it.
     pub hidden: bool,
+    /// The person asked for the window, so it comes forward as soon as drawing shows it.
+    forward: bool,
 }
 
 impl Shell {
@@ -77,12 +79,14 @@ impl Shell {
             gpu: Arc::clone(gpu),
             repaint_at: Some(Instant::now()),
             hidden: false,
+            forward: false,
         })
     }
 
     /// Takes the window out of sight until `show`.
     pub fn hide(&mut self) {
         self.hidden = true;
+        self.forward = false;
         self.window.set_visible(false);
         self.repaint_at = None;
     }
@@ -93,6 +97,8 @@ impl Shell {
         if self.window.is_minimized().unwrap_or(false) {
             self.window.set_minimized(false);
         }
+        // Only a window in sight can come forward.
+        self.forward = !self.window.is_visible().unwrap_or(true);
         self.window.focus_window();
     }
 
@@ -178,6 +184,9 @@ impl Shell {
         if !self.window.is_visible().unwrap_or(true) {
             // Shown after the first frame is drawn, so it never flashes white.
             self.window.set_visible(true);
+            if std::mem::take(&mut self.forward) {
+                self.window.focus_window();
+            }
         }
     }
 

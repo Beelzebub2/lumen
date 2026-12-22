@@ -15,10 +15,14 @@ relay.example.org {
         protocols tls1.3
     }
     @link path /v1/enroll /v1/connect
-    reverse_proxy @link lumen-relay:18210 {
-        header_up X-Real-IP {remote_host}
+    handle @link {
+        reverse_proxy lumen-relay:18210 {
+            header_up X-Real-IP {remote_host}
+        }
     }
-    respond 404
+    handle {
+        respond 404
+    }
 }
 ```
 
@@ -27,7 +31,7 @@ relay.example.org {
 
 ## Enroll and disconnect
 
-Run `docker exec lumen-relay lumen-relay enroll --label phone` in a private terminal. In **Saved PCs** on Android, select **Enroll** for the paired PC. Enter the HTTPS server origin and token. Run the command again with a different label and use the fresh token under **Settings → Phones** on Windows. Each token expires after ten minutes and works once. A device identity is scoped to one pairing and server.
+Run `docker exec lumen-relay lumen-relay enroll --label phone` in a private terminal. In **Saved PCs** on Android, select **Enroll** for the paired PC. Enter the HTTPS server origin and token. Run the command again with a different label and use the fresh token under **Phones** on Windows. Expand the saved phone’s options and choose **Enroll**. Each token expires after ten minutes and works once. A device identity is scoped to one pairing and server.
 
 Turn off **Remote Link** to pause without forgetting the pairing. Run `docker exec lumen-relay lumen-relay list` and `docker exec lumen-relay lumen-relay revoke ID` to revoke an identity. **Forget** on Android removes the pairing locally and signs a request to revoke both roles. If offline, Lumen retries while running. Use the CLI immediately if a device is lost. To change servers, forget the pairing and pair again on trusted Wi-Fi.
 
@@ -35,7 +39,7 @@ Lumen rewrites existing settings with user-scoped DPAPI on Windows or Android Ke
 
 ## Traffic and limits
 
-The PC first probes direct Link for 800 ms. While remote, it continues checking discovery and switches back after authenticating the phone. Remote Link uses fresh X25519 keys, transcript proofs bound to the pairing, and separate ChaCha20-Poly1305 keys per direction. It reconnects for fresh keys after 24 hours or 2²⁴ frames. Remote application frames use a one-byte authenticated traffic class and an encrypted copy of that class followed by JSON or raw Opus. The relay can observe timing, size, class, source IP, public device keys, operator labels and opaque mailbox IDs. It stores access records and enrollment token hashes in SQLite. Protect authentication failure logs and limit their retention.
+The PC first probes direct Link for 800 ms. While remote, it continues checking discovery and switches back after authenticating the phone. Remote Link uses fresh X25519 keys, transcript proofs bound to the pairing, and separate ChaCha20-Poly1305 keys per direction. It reconnects for fresh keys after 24 hours or 2²⁴ frames. Remote application frames use a one-byte authenticated traffic class and an encrypted copy of that class followed by JSON or a channel count byte (2, 6 or 8) and a raw Opus packet. The relay can observe timing, size, class, source IP, public device keys, operator labels and opaque mailbox IDs. It stores access records and enrollment token hashes in SQLite. Protect authentication failure logs and limit their retention.
 
 Each mailbox has a shared 64-frame, 256 KiB queue. A single remote frame including overhead must fit that limit. The PC uses encrypted ping replies to limit unacknowledged audio to 16 packets. If the phone stalls, the PC drops additional samples before encryption so controls can continue. If the relay queue itself stalls, the relay discards the session and queued audio to prevent a gap in the counter stream. The endpoints reconnect with fresh keys. Direct Link v1 still uses its existing JSON framing. WebRTC signaling, TURN, screen sharing and remote control are outside this relay protocol.
 

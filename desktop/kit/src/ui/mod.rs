@@ -1,6 +1,7 @@
 //! Lumen's look and its building blocks, drawn with egui.
 
 pub mod brand;
+pub mod device;
 pub mod form;
 pub mod icons;
 #[cfg(windows)]

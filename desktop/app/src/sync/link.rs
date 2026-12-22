@@ -108,6 +108,7 @@ struct Slot {
 }
 
 pub struct Links {
+    store: Arc<Store>,
     slots: Mutex<HashMap<String, Slot>>,
     wants: Mutex<Wants>,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
@@ -130,19 +131,21 @@ impl Links {
             system: "Windows".into(),
             app: env!("CARGO_PKG_VERSION").into(),
             features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+            look: None,
         };
         let links = Arc::new(Links {
             slots: Mutex::new(HashMap::new()),
             wants: Mutex::new(Wants::default()),
             events,
             pc_id: store.get().pc_id,
+            store,
             hello,
             sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
         runtime.spawn(async move {
             loop {
-                supervisor.tick(&store, &discovery);
+                supervisor.tick(&discovery);
                 tokio::time::sleep(TICK).await;
             }
         });
@@ -150,8 +153,8 @@ impl Links {
     }
 
     /// Starts links that should be up and stops those that should not.
-    fn tick(self: &Arc<Self>, store: &Store, discovery: &Arc<Discovery>) {
-        let settings = store.get();
+    fn tick(self: &Arc<Self>, discovery: &Arc<Discovery>) {
+        let settings = self.store.get();
         let mut changed = false;
         let mut slots = self.slots.lock().unwrap();
         let wanted: HashMap<&String, &String> = settings
@@ -373,6 +376,7 @@ impl Links {
                             Ok(Message::Hello(hello)) => {
                                 // The phone was this PC's speaker before the link dropped: it is again.
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
+                                self.store.phone_looks(phone, &hello.model, hello.look.as_ref());
                                 self.update(phone, |link| link.hello = Some(hello));
                                 if resume {
                                     self.send(phone, Message::Speaker { on: true });
@@ -405,15 +409,16 @@ impl Links {
                         return Ok(());
                     };
                     if let Message::Speaker { on } = message {
-                        listening = on.then(|| self.sound.listen());
+                        let surround = self.get(phone).and_then(|link| link.hello).is_some_and(|hello| hello.can(features::SURROUND));
+                        listening = on.then(|| self.sound.listen(surround));
                     }
                     send(&mut ws, &mut session, &message).await?;
                     last_sent = Instant::now();
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
-                    Ok(Heard::Sound(data)) => {
+                    Ok(Heard::Sound { data, channels }) => {
                         if remote && !audio.admit() { continue; }
-                        send(&mut ws, &mut session, &Message::Opus(data.to_vec())).await?;
+                        send(&mut ws, &mut session, &Message::Opus { data: data.to_vec(), channels }).await?;
                         if remote && audio.probe(false) {
                             send(&mut ws, &mut session, &Message::Ping).await?;
                         }

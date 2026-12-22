@@ -157,7 +157,7 @@ async fn live_mailbox() {
                 text: marker.clone(),
                 sensitive: false,
             }),
-            Message::Opus(marker.as_bytes().to_vec()),
+            Message::Opus { data: marker.as_bytes().to_vec(), channels: 8 },
         ] {
             let frame = left.seal(&message).unwrap();
             a.send(Frame::binary(frame)).await.unwrap();

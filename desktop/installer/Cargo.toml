@@ -1,6 +1,6 @@
 [package]
 name = "lumen-setup"
-version = "1.4.0"
+version = "1.6.0"
 description = "Installs the Lumen desktop app for the current user, and removes it again"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -25,6 +25,7 @@ windows = { version = "0.62", features = [
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_LibraryLoader",
   "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",

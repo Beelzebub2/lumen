@@ -1,4 +1,4 @@
-//! What the phone and the PC say once the link is up. Every message is a JSON object tagged by `type`; a side
+//! What the phone and the PC say once the link is up. Except for binary audio, each message is a JSON object tagged by `type`; a side
 //! that meets a type it does not know reads it as `Unknown` and carries on, so either app can add a feature
 //! before the other knows of it.
 
@@ -21,6 +21,8 @@ pub mod features {
     pub const RING: &str = "ring";
     /// The phone can play the PC's sound; the PC can send it.
     pub const SPEAKER: &str = "speaker";
+    /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
+    pub const SURROUND: &str = "surround";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,17 +57,29 @@ pub enum Message {
     /// The phone as the PC's speaker. From the PC: its sound follows (`on`), or has stopped. From the phone: it
     /// asks for the PC's sound, or wants no more of it. The phone answers an `on` it can't follow with an off.
     Speaker { on: bool },
-    /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz stereo) in base64. Nothing is
-    /// sent while the PC is silent.
-    Sound { data: String },
-    /// A Link v2 packet. Never serialised as JSON.
+    /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz) in base64. Nothing is sent while
+    /// the PC is silent. `channels` is 2, or 6 (5.1) or 8 (7.1) for a phone that can `surround`; left out, it is 2.
+    Sound {
+        data: String,
+        #[serde(default = "stereo", skip_serializing_if = "is_stereo")]
+        channels: u8,
+    },
+    /// One packet with its channel count. Link v2 encrypts both fields as binary.
     #[serde(skip)]
-    Opus(Vec<u8>),
+    Opus { data: Vec<u8>, channels: u8 },
     Ping,
     Pong,
     /// A message this side does not know.
     #[serde(other)]
     Unknown,
+}
+
+fn stereo() -> u8 {
+    2
+}
+
+fn is_stereo(channels: &u8) -> bool {
+    *channels == stereo()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -81,6 +95,24 @@ pub struct Hello {
     pub app: String,
     /// What this side can do: see `features`.
     pub features: Vec<String>,
+    /// What the phone looks like; phones before Lumen 1.5 do not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+}
+
+/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: no pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Look {
+    /// The screen held upright, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// How round the screen's corners are, in pixels, when the phone knows it.
+    pub corner: Option<u32>,
+    /// Where cameras cut into the screen: left, top, right and bottom, in pixels.
+    pub cutouts: Vec<[u32; 4]>,
+    /// The wallpaper's main colours as 0xRRGGBB, the strongest first.
+    pub colors: Vec<u32>,
 }
 
 impl Hello {
@@ -205,8 +237,13 @@ mod tests {
         let text = serde_json::to_string(&Message::Speaker { on: true }).unwrap();
         assert_eq!(text, r#"{"type":"speaker","on":true}"#);
         let message: Message = serde_json::from_str(r#"{"type":"sound","data":"+P/+"}"#).unwrap();
-        let Message::Sound { data } = message else { panic!("not sound") };
+        let Message::Sound { data, channels } = message else { panic!("not sound") };
         assert_eq!(base64::decode(&data).as_deref(), Some(&[0xf8, 0xff, 0xfe][..]));
+        assert_eq!(channels, 2, "a PC that does not say sends stereo");
+        // Stereo reads as it always did, so older phones play it.
+        let text = |channels| serde_json::to_string(&Message::Sound { data: "+P/+".into(), channels }).unwrap();
+        assert_eq!(text(2), r#"{"type":"sound","data":"+P/+"}"#);
+        assert_eq!(text(6), r#"{"type":"sound","data":"+P/+","channels":6}"#);
     }
 
     #[test]

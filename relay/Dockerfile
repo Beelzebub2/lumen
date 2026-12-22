@@ -5,10 +5,11 @@ COPY Cargo.toml Cargo.lock ./
 COPY desktop/app/Cargo.toml desktop/app/
 COPY desktop/kit/Cargo.toml desktop/kit/
 COPY desktop/installer/Cargo.toml desktop/installer/
+COPY desktop/start/Cargo.toml desktop/start/
 COPY phone/Cargo.toml phone/
 COPY link/Cargo.toml link/
 COPY relay/Cargo.toml relay/
-RUN for name in desktop/app desktop/kit desktop/installer phone link relay; do mkdir -p "$name/src"; touch "$name/src/lib.rs"; done && cargo fetch --locked --target x86_64-unknown-linux-musl
+RUN for name in desktop/app desktop/kit desktop/installer desktop/start phone link relay; do mkdir -p "$name/src"; touch "$name/src/lib.rs"; done && cargo fetch --locked --target x86_64-unknown-linux-musl
 COPY link/src link/src
 COPY relay/src relay/src
 RUN rm relay/src/lib.rs

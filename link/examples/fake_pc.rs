@@ -2,7 +2,7 @@
 //! address, asks for everything, optionally puts a text on the phone's clipboard, and prints what the phone sends
 //! for a while. With FAKE_PC_DISMISS set to a title, it dismisses each notification with that title. With
 //! FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its length as a little-endian u16), it
-//! makes the phone its speaker and plays the file over and over.
+//! makes the phone its speaker and plays the file over and over; FAKE_PC_CHANNELS says how many channels it has.
 //!
 //! cargo run -p lumen-link --example fake_pc -- <host:port> <phone id> <PC id> <saved key: 64 hex> [seconds] [clip text]
 
@@ -60,6 +60,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     if sound.is_some() {
         ws.send(Frame::binary(session.seal(&Message::Speaker { on: true }))).await.map_err(|error| error.to_string())?;
     }
+    let channels = std::env::var("FAKE_PC_CHANNELS").map_or(2, |text| text.parse().expect("a number of channels"));
     let mut playing = sound.is_some();
     let sound = sound.unwrap_or_default();
     let mut next_packet = sound.iter().cycle();
@@ -71,7 +72,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
             frame = tokio::time::timeout_at(until, ws.next()) => frame,
             _ = clock.tick(), if playing => {
                 if let Some(data) = next_packet.next() {
-                    ws.send(Frame::binary(session.seal(&Message::Sound { data: data.clone() }))).await.map_err(|error| error.to_string())?;
+                    ws.send(Frame::binary(session.seal(&Message::Sound { data: data.clone(), channels }))).await.map_err(|error| error.to_string())?;
                 }
                 continue;
             }

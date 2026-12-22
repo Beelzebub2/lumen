@@ -4,6 +4,37 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-22
+
+### Added
+
+- Your phone in the Windows 11 Start menu, in the place Windows keeps for Phone Link. The panel shows the phone, its battery and its latest notifications, and opens its screen, rings it or makes it the PC's speaker. It is off until you turn on **Show your phone in the Start menu** in the desktop app's settings. Windows has no official way for an app to do this, so a Windows update may stop it; Start goes back to normal as soon as you turn it off or quit Lumen.
+- 5.1 and 7.1 sound from the PC on the phone. A phone that can place it around you gets every channel: with spatial audio on Android 12L or later, or through an HDMI or USB output that takes them. Other phones play all channels, mixed to stereo.
+
+### Fixed
+
+- Some PC outputs set to stereo, such as gaming headsets, take 5.1 from a program and mix it themselves. The phone then played only the two front channels, without most voices in films. It now plays them all.
+
+### Changed
+
+- The PC's sound on the phone has twice the bitrate, 256 kbps instead of 128, for good headphones or a loudspeaker connected to the phone.
+- The phone plays the PC's sound the way it plays music, so its own sound effects apply, such as an equalizer. The sound arrives later than before because of it, by about 0.2 seconds on a Galaxy A7.
+
+## [1.5.0] - 2026-12-21
+
+### Changed
+
+- The phone app has a new look. Its home screen shows the phone as it looks and the PC it is linked to, with the phone's screen on it while the PC watches. Below that are the saved PCs with what each is doing and buttons for its sound and screen, and the address and PIN a new PC needs, with the PIN in large digits. While you share, a card shows the frame rate and speed.
+- The phone's settings are larger and easier to tap, each page says what it is for, and phones held sideways and tablets get a layout of their own.
+- The desktop app is one window. The Settings window is gone: its pages (Notifications, Clipboard, Screen and sound, Settings) sit next to Phones at the side of Lumen's window, and shrink to icons when the window is narrow. A phone's screen still opens in a window of its own.
+- Each phone has one card with everything it can do: open its screen, use it as the PC's speaker, ring it, link it and forget it. Before, these were spread over the phone list and the settings.
+- Phones are drawn as they look instead of all alike. A linked phone tells the PC the shape of its screen, its corners, its camera and the main colours of its wallpaper, and the PC remembers them while the phone is away. The wallpaper itself stays on the phone. This needs the phone app of this version; until then Lumen goes by the phone's model.
+
+### Fixed
+
+- Starting Lumen while it already ran in the notification area opened a second copy, with a second icon, and could keep an update from installing. Now it brings up the window of the one that runs.
+- The desktop app's settings said it plays the phone's calls. Lumen never captures calls.
+
 ## [1.4.0] - 2026-12-20
 
 ### Added
@@ -79,7 +110,9 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Beelzebub2/lumen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Beelzebub2/lumen/compare/v1.2.0...v1.2.1

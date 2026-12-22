@@ -57,6 +57,11 @@ pub fn button(ui: &mut Ui, label: &str, look: &Look, enabled: bool) -> Response 
 
 /// A text button filling `rect`.
 pub fn button_in(ui: &mut Ui, rect: Rect, label: &str, look: &Look, enabled: bool) -> Response {
+    button_with(ui, rect, None, label, look, enabled)
+}
+
+/// A button filling `rect`, with an icon before its label.
+pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, look: &Look, enabled: bool) -> Response {
     let id = ui.next_auto_id().with(label);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
@@ -66,27 +71,34 @@ pub fn button_in(ui: &mut Ui, rect: Rect, label: &str, look: &Look, enabled: boo
     let rect = if pressed { shrink(rect, if look.kind == Kind::Ghost { 0.97 } else { 0.98 }) } else { rect };
     let radius = CornerRadius::same(look.radius);
     let painter = ui.painter();
-    match look.kind {
+    let color = match look.kind {
         Kind::Primary => {
             let fill = mix(AMBER, AMBER_HOVER, hover);
             let fill = if enabled { fill } else { fill.gamma_multiply(0.38) };
             painter.rect_filled(rect, radius, fill);
-            let text = if enabled { ON_AMBER } else { ON_AMBER.gamma_multiply(0.6) };
-            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), text);
+            if enabled { ON_AMBER } else { ON_AMBER.gamma_multiply(0.6) }
         }
         Kind::Danger => {
             let fill = mix(DANGER, DANGER_HOVER, hover);
             let fill = if enabled { fill } else { fill.gamma_multiply(0.45) };
             painter.rect_filled(rect, radius, fill);
-            let text = if enabled { ON_DANGER } else { ON_DANGER.gamma_multiply(0.6) };
-            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), text);
+            if enabled { ON_DANGER } else { ON_DANGER.gamma_multiply(0.6) }
         }
         Kind::Ghost => {
             painter.rect_filled(rect, radius, RAISED.gamma_multiply(hover));
             painter.rect_stroke(rect, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
-            painter.text(rect.center(), Align2::CENTER_CENTER, label, look.font.clone(), TEXT);
+            TEXT
         }
+    };
+    let galley = painter.layout_no_wrap(label.to_string(), look.font.clone(), color);
+    let side = (look.font.size * 1.35).round();
+    let lead = if icon.is_some() { side + 9.0 } else { 0.0 };
+    let left = rect.center().x - (lead + galley.size().x) / 2.0;
+    if let Some(icon) = icon {
+        let mark = Rect::from_center_size(pos2(left + side / 2.0, rect.center().y), vec2(side, side));
+        icons::paint(painter, mark, icon, color, 1.8 * side / icon.view());
     }
+    painter.galley(pos2(left + lead, rect.center().y - galley.size().y / 2.0), galley, color);
     focus_ring(ui, &response, rect, look.radius);
     if enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
@@ -102,7 +114,7 @@ pub struct IconLook {
     pub icon: f32,
     pub radius: u8,
     pub stroke: f32,
-    /// A hairline around it, as on the main window's search button.
+    /// A hairline around it, as on the search button above the phones.
     pub border: bool,
     pub danger: bool,
     /// Lit, for a button that toggles something on.
@@ -147,6 +159,64 @@ pub fn icon_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, look: IconLook,
     icons::paint(painter, icon_rect, icon, color, look.stroke * look.icon / icon.view());
     focus_ring(ui, &response, rect, look.radius);
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+}
+
+/// How wide an [`action_button`] with this label wants to be.
+pub fn action_width(ui: &Ui, label: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), theme::medium(13.5), TEXT);
+    (13.0 + 18.0 + 8.0 + galley.size().x + 15.0).ceil()
+}
+
+/// A ghost button with an icon before its label; lit while `on`.
+pub fn action_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, label: &str, on: bool, hint: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
+    let lit = ui.ctx().animate_bool_with_time(id.with("on"), on, theme::motion(0.2));
+    let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.97) } else { rect };
+    let radius = CornerRadius::same(11);
+    let painter = ui.painter();
+    painter.rect_filled(shape, radius, mix(RAISED.gamma_multiply(hover), HIGH, lit));
+    painter.rect_stroke(shape, radius, Stroke::new(1.0, mix(HAIRLINE, AMBER.gamma_multiply(0.35), lit)), StrokeKind::Inside);
+    let mark = Rect::from_center_size(pos2(shape.min.x + 13.0 + 9.0, shape.center().y), vec2(18.0, 18.0));
+    icons::paint(painter, mark, icon, mix(mix(MUTED, TEXT, hover), AMBER, lit), 1.8 * 18.0 / icon.view());
+    painter.text(pos2(mark.max.x + 8.0, shape.center().y), Align2::LEFT_CENTER, label, theme::medium(13.5), TEXT);
+    focus_ring(ui, &response, rect, 11);
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if hint.is_empty() {
+        response
+    } else {
+        response.on_hover_text(hint)
+    }
+}
+
+/// A square button whose chevron points down, and turns up while what it opens is `open`.
+pub fn disclosure(ui: &mut Ui, id: Id, rect: Rect, open: bool, label: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, label));
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
+    let turned = theme::ease(ui.ctx().animate_bool_with_time(id.with("open"), open, theme::motion(0.24)));
+    let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.92) } else { rect };
+    let painter = ui.painter();
+    painter.rect_filled(shape, CornerRadius::same(11), RAISED.gamma_multiply(hover.max(turned)));
+    let center = shape.center();
+    let dip = 2.25 * (1.0 - 2.0 * turned);
+    let points = vec![center + vec2(-4.5, -dip), center + vec2(0.0, dip), center + vec2(4.5, -dip)];
+    painter.line(points, Stroke::new(1.6, mix(MUTED, TEXT, hover.max(turned))));
+    focus_ring(ui, &response, rect, 11);
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+}
+
+/// A battery as wide as `rect`, filled to `percent`: amber while it charges, red when it is nearly empty.
+pub fn battery(painter: &Painter, rect: Rect, percent: u8, charging: bool) {
+    let body = Rect::from_min_max(rect.min, pos2(rect.max.x - 3.0, rect.max.y));
+    painter.rect_stroke(body, CornerRadius::same(4), Stroke::new(1.2, FAINT), StrokeKind::Inside);
+    let nub = Rect::from_min_max(pos2(body.max.x + 1.0, body.center().y - 2.0), pos2(rect.max.x, body.center().y + 2.0));
+    painter.rect_filled(nub, CornerRadius::same(1), FAINT);
+    let room = body.shrink(2.4);
+    let level = (percent.min(100) as f32 / 100.0 * room.width()).max(1.5);
+    let color = if charging { AMBER } else if percent <= 15 { DANGER } else { MUTED };
+    painter.rect_filled(Rect::from_min_size(room.min, vec2(level, room.height())), CornerRadius::same(2), color);
 }
 
 /// The window's own close button: red on hover, like Windows.
@@ -278,6 +348,84 @@ pub fn gradient_v(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
     painter.add(mesh);
 }
 
+/// A round light that fades out towards `radius`.
+pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    const AROUND: u32 = 48;
+    const RINGS: u32 = 8;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, color);
+    for ring in 1..=RINGS {
+        let out = ring as f32 / RINGS as f32;
+        let shade = color.gamma_multiply((1.0 - out) * (1.0 - out));
+        for step in 0..AROUND {
+            let (sin, cos) = (step as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
+            mesh.colored_vertex(center + vec2(cos, sin) * radius * out, shade);
+            let (here, next) = (1 + (ring - 1) * AROUND + step, 1 + (ring - 1) * AROUND + (step + 1) % AROUND);
+            if ring == 1 {
+                mesh.add_triangle(0, here, next);
+            } else {
+                mesh.add_triangle(here - AROUND, here, next);
+                mesh.add_triangle(here - AROUND, next, next - AROUND);
+            }
+        }
+    }
+    painter.add(mesh);
+}
+
+/// A thin circle in the colours `color` gives for each place on it.
+pub fn ring(painter: &Painter, center: Pos2, radius: f32, color: impl Fn(Pos2) -> Color32) {
+    const AROUND: u32 = 96;
+    let mut mesh = Mesh::default();
+    for step in 0..AROUND {
+        let (sin, cos) = (step as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
+        let shade = color(center + vec2(cos, sin) * radius);
+        // Smooth on both sides of the line.
+        for (out, shade) in [(-1.1, Color32::TRANSPARENT), (0.0, shade), (1.1, Color32::TRANSPARENT)] {
+            mesh.colored_vertex(center + vec2(cos, sin) * (radius + out), shade);
+        }
+        let (here, next) = (step * 3, (step + 1) % AROUND * 3);
+        for side in 0..2 {
+            mesh.add_triangle(here + side, here + side + 1, next + side);
+            mesh.add_triangle(here + side + 1, next + side + 1, next + side);
+        }
+    }
+    painter.add(mesh);
+}
+
+/// Fills a rounded rectangle with the colours `color` gives for each place in it, both from 0 to 1 (left to
+/// right, top to bottom). Its edge is not smoothed: draw a line over it.
+pub fn gradient_rounded(painter: &Painter, rect: Rect, radius: f32, color: impl Fn(f32, f32) -> Color32) {
+    const CORNER: usize = 8;
+    const MIDDLE: usize = 16;
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // Rows from top to bottom: how far down, and how far in from the sides.
+    let mut rows = Vec::with_capacity(2 * CORNER + MIDDLE + 1);
+    for step in 0..=CORNER {
+        let (sin, cos) = (step as f32 / CORNER as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+        rows.push((radius * (1.0 - cos), radius * (1.0 - sin)));
+    }
+    for step in 1..MIDDLE {
+        rows.push((radius + (rect.height() - 2.0 * radius) * step as f32 / MIDDLE as f32, 0.0));
+    }
+    for step in (0..=CORNER).rev() {
+        let (down, inset) = rows[step];
+        rows.push((rect.height() - down, inset));
+    }
+    let mut mesh = Mesh::default();
+    for (index, (down, inset)) in rows.iter().enumerate() {
+        let v = down / rect.height();
+        let u = inset / rect.width();
+        mesh.colored_vertex(pos2(rect.min.x + inset, rect.min.y + down), color(u, v));
+        mesh.colored_vertex(pos2(rect.max.x - inset, rect.min.y + down), color(1.0 - u, v));
+        if index > 0 {
+            let base = (index as u32 - 1) * 2;
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 1, base + 3, base + 2);
+        }
+    }
+    painter.add(mesh);
+}
+
 /// A dot that breathes, like the live badge. Steady without animations.
 pub fn live_dot(ui: &Ui, center: Pos2, radius: f32) {
     let alpha = if theme::motion(1.0) == 0.0 {
@@ -293,7 +441,6 @@ pub fn live_dot(ui: &Ui, center: Pos2, radius: f32) {
     ui.painter().circle_filled(center, radius, LIVE.gamma_multiply(alpha));
 }
 
-/// An amber ring 2 px outside `rect` while `response` has keyboard focus.
 /// A volume slider: a thin track, amber up to the value, and a round thumb that grows a little under the
 /// mouse. Arrow keys, Home and End move it; screen readers can set it. `value` runs from 0 to 1.
 pub fn slider(ui: &mut Ui, id: Id, rect: Rect, value: &mut f32, label: &str) -> Response {
@@ -366,6 +513,7 @@ pub fn slider(ui: &mut Ui, id: Id, rect: Rect, value: &mut f32, label: &str) -> 
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// An amber ring 2 px outside `rect` while `response` has keyboard focus.
 pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
     if response.has_focus() {
         ui.painter().rect_stroke(

@@ -1,10 +1,27 @@
 //! Plays the phone's sound on this PC's speakers (the queue itself is in lumen-kit).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-pub use lumen_kit::sound::Player;
-use lumen_kit::sound::RATE;
+use lumen_kit::sound::{RATE, SILENCE};
+pub use lumen_kit::sound::{Layout, Player};
+
+/// When a phone's sound last came out of this PC, in milliseconds since the first time anyone asked.
+static HEARD: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    // Never 0, which stands for "not yet".
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether a phone's sound came out of this PC within the last `time`.
+pub fn heard_within(time: Duration) -> bool {
+    let heard = HEARD.load(Ordering::Relaxed);
+    heard != 0 && now().saturating_sub(heard) < time.as_millis() as u64
+}
 
 /// The speaker side; dropping it stops the sound. It lives on the window's thread.
 pub struct Output {
@@ -29,7 +46,12 @@ impl Output {
         let stream = device
             .build_output_stream::<f32, _, _>(
                 config,
-                move |out: &mut [f32], _| playing.fill(out, channels as usize, &mut ramp),
+                move |out: &mut [f32], _| {
+                    playing.fill(out, channels as usize, &mut ramp);
+                    if out.iter().any(|sample| sample.abs() >= SILENCE) {
+                        HEARD.store(now(), Ordering::Relaxed);
+                    }
+                },
                 move |error| {
                     log::warn!("Sound output stopped: {error}");
                     failed.set_broken(true);

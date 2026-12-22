@@ -1,4 +1,4 @@
-// Builds Lumen Setup: the desktop app first, then the setup program that carries it.
+// Builds Lumen Setup: the Start menu panel, the desktop app that carries it, and the setup program that carries both.
 // The result is Lumen-Setup-<version>.exe in the release folder of the Cargo target folder.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, readFileSync } from 'node:fs';
@@ -17,6 +17,8 @@ function step(args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+const panel = spawnSync(process.execPath, [join(desktop, 'scripts', 'build-start.mjs')], { stdio: 'inherit' });
+if (panel.status !== 0) process.exit(panel.status ?? 1);
 const locked = process.env.CI ? ['--locked'] : [];
 step(['build', '--release', ...locked, '-p', 'lumen-desktop']);
 step(['build', '--release', ...locked, '-p', 'lumen-setup']);
