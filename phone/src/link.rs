@@ -130,7 +130,7 @@ impl Link<'_> {
             can.push(features::RING);
         }
         if settings.speaker {
-            can.push(features::SPEAKER);
+            can.extend([features::SPEAKER, features::SURROUND]);
         }
         let hello = Hello {
             name: core.name.clone(),
@@ -235,9 +235,9 @@ impl Link<'_> {
                 }
             }
             Message::Speaker { on: false } => speaker::stopped(core, self.id),
-            Message::Sound { data } => {
+            Message::Sound { data, channels } => {
                 if let Some(packet) = lumen_link::message::base64::decode(&data) {
-                    speaker::push(self.id, &packet);
+                    speaker::push(self.id, channels, &packet);
                 }
             }
             Message::Ping => self.send(&Message::Pong).await?,

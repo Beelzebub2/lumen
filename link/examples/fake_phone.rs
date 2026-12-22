@@ -128,7 +128,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                     Ok(Message::Ping) => {
                         ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
                     }
-                    Ok(Message::Sound { data }) => {
+                    Ok(Message::Sound { data, .. }) => {
                         packets += 1;
                         size += data.len();
                         if packets % 50 == 0 {

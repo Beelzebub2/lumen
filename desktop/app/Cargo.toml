@@ -1,6 +1,6 @@
 [package]
 name = "lumen-desktop"
-version = "1.5.0"
+version = "1.6.0"
 description = "Finds Lumen phones on your network and shows their screens in their own windows"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -43,6 +43,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_Security_Authorization",

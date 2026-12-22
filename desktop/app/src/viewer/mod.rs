@@ -18,7 +18,7 @@ use winit::window::{Fullscreen, Window, WindowLevel};
 
 use crate::discovery::Phone;
 use crate::gfx::video::Frame;
-use crate::media::sound::{Output, Player};
+use crate::media::sound::{Layout, Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
 use crate::shared::Shared;
@@ -86,7 +86,7 @@ impl Media for Sink {
     }
 
     fn audio(&self, packet: AudioPacket) {
-        self.sound.push(&packet.data);
+        self.sound.push(Layout::Stereo, &packet.data);
     }
 }
 

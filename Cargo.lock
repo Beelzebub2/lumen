@@ -2595,7 +2595,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumen-desktop"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "cpal",
  "egui",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-kit"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-link"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chacha20poly1305",
  "futures-util",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-phone"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -2667,10 +2667,12 @@ dependencies = [
  "glutin",
  "if-addrs 0.16.0",
  "jni 0.21.1",
+ "libc",
  "log",
  "lumen-kit",
  "lumen-link",
  "ndk",
+ "ndk-sys",
  "png",
  "raw-window-handle",
  "serde",
@@ -2683,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-setup"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "brotli",
  "egui",
@@ -2699,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-start"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "serde",
  "serde_json",

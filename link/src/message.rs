@@ -16,6 +16,8 @@ pub mod features {
     pub const RING: &str = "ring";
     /// The phone can play the PC's sound; the PC can send it.
     pub const SPEAKER: &str = "speaker";
+    /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
+    pub const SURROUND: &str = "surround";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,14 +52,26 @@ pub enum Message {
     /// The phone as the PC's speaker. From the PC: its sound follows (`on`), or has stopped. From the phone: it
     /// asks for the PC's sound, or wants no more of it. The phone answers an `on` it can't follow with an off.
     Speaker { on: bool },
-    /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz stereo) in base64. Nothing is
-    /// sent while the PC is silent.
-    Sound { data: String },
+    /// From the PC, after `speaker`: 20 ms of its sound, one Opus packet (48 kHz) in base64. Nothing is sent while
+    /// the PC is silent. `channels` is 2, or 6 (5.1) or 8 (7.1) for a phone that can `surround`; left out, it is 2.
+    Sound {
+        data: String,
+        #[serde(default = "stereo", skip_serializing_if = "is_stereo")]
+        channels: u8,
+    },
     Ping,
     Pong,
     /// A message this side does not know.
     #[serde(other)]
     Unknown,
+}
+
+fn stereo() -> u8 {
+    2
+}
+
+fn is_stereo(channels: &u8) -> bool {
+    *channels == stereo()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -215,8 +229,13 @@ mod tests {
         let text = serde_json::to_string(&Message::Speaker { on: true }).unwrap();
         assert_eq!(text, r#"{"type":"speaker","on":true}"#);
         let message: Message = serde_json::from_str(r#"{"type":"sound","data":"+P/+"}"#).unwrap();
-        let Message::Sound { data } = message else { panic!("not sound") };
+        let Message::Sound { data, channels } = message else { panic!("not sound") };
         assert_eq!(base64::decode(&data).as_deref(), Some(&[0xf8, 0xff, 0xfe][..]));
+        assert_eq!(channels, 2, "a PC that does not say sends stereo");
+        // Stereo reads as it always did, so older phones play it.
+        let text = |channels| serde_json::to_string(&Message::Sound { data: "+P/+".into(), channels }).unwrap();
+        assert_eq!(text(2), r#"{"type":"sound","data":"+P/+"}"#);
+        assert_eq!(text(6), r#"{"type":"sound","data":"+P/+","channels":6}"#);
     }
 
     #[test]
