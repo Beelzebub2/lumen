@@ -495,6 +495,8 @@ mod tests {
         view.sharing = false;
         assert_eq!(headline(&view).0, "No Wi-Fi");
         view.linked[0].remote = true;
+        assert_eq!(pcs_shown(&view).0[0].status, "Linked, and watching this phone");
+        view.viewers.clear();
         assert_eq!(headline(&view).0, "Linked remotely");
         assert_eq!(pcs_shown(&view).0[0].status, "Linked remotely");
     }
