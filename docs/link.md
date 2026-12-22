@@ -82,9 +82,11 @@ it does not know. Each side sends `ping` after 20 seconds of silence and drops t
 Both sides list `speaker` in `hello` when they can do it. `{"type":"speaker","on":true}` starts the sound: the PC sends
 it before its first packet, and a phone that wants the sound sends it and gets the same message back. Either side ends
 it with `"on":false`. Each `{"type":"sound","data":<base64>}` holds one 20 ms Opus packet, 48 kHz stereo at about
-128 kbps. The PC sends nothing once it has been silent for a second, and starts again with the next sound. The phone
-plays from a short reserve that grows when Wi-Fi stutters. When the link drops, both sides remember: the sound goes on
-if the PC is back within 90 seconds.
+256 kbps. A phone that lists `surround` too can also get `"channels":6` (5.1, about 512 kbps) or `"channels":8` (7.1,
+about 640 kbps): packets with several Opus streams, laid out as RFC 7845 says for mapping family 1. The number can
+change from one packet to the next, because the PC sends the channels it hears. The PC sends nothing once it has been
+silent for a second, and starts again with the next sound. The phone plays from a short reserve that grows when Wi-Fi
+stutters. When the link drops, both sides remember: the sound goes on if the PC is back within 90 seconds.
 
 ### Known limits
 
@@ -143,8 +145,9 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   feeding the clipboard and notifications modules.
 - `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
   the window that receives clipboard and session messages.
-- `desktop/app/src/media/pc_sound.rs`: copies what the PC plays. `phone/src/speaker.rs` plays it, and
-  `desktop/kit/src/sound.rs` holds the Opus codec and the playback reserve both apps use.
+- `desktop/app/src/media/pc_sound.rs`: copies what the PC plays; `loopback.rs` beside it chooses where to listen.
+  `phone/src/speaker.rs` plays it through `phone/src/audio_out.rs`. `desktop/kit/src/sound.rs` holds what both apps
+  use: the Opus codec, the mix for fewer speakers and the playback reserve.
 - `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
   clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
   `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on

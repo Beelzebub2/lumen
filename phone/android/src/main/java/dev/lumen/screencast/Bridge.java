@@ -11,8 +11,13 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
+import android.media.Spatializer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -427,6 +432,25 @@ public final class Bridge {
 
     static void speakerAwake(boolean on) {
         SpeakerService.awake(on);
+    }
+
+    /** Whether Android can place 5.1 (6 channels) or 7.1 (8) around the listener on what the phone plays on now. */
+    static boolean placesSurround(int channels) {
+        // Before Android 12L libLumen.so can't tell Android which channel is which.
+        if (Build.VERSION.SDK_INT < 32) return false;
+        AudioAttributes attributes = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+        AudioFormat format = new AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+            .setSampleRate(48000)
+            .setChannelMask(channels == 8 ? AudioFormat.CHANNEL_OUT_7POINT1_SURROUND : AudioFormat.CHANNEL_OUT_5POINT1)
+            .build();
+        Spatializer spatializer = context.getSystemService(AudioManager.class).getSpatializer();
+        if (spatializer.isAvailable() && spatializer.isEnabled() && spatializer.canBeSpatialized(attributes, format)) return true;
+        // An HDMI or USB output that takes these channels as they are.
+        return AudioTrack.isDirectPlaybackSupported(format, attributes);
     }
 
     /** The service runs: Rust opens the audio output. */

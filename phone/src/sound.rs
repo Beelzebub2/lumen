@@ -6,10 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use jni::objects::{JByteBuffer, JClass};
 use jni::JNIEnv;
-use lumen_kit::sound::{BLOCK_FRAMES, CHANNELS};
+use lumen_kit::sound::{Layout, BLOCK_FRAMES, CHANNELS};
 
 use crate::core;
 use crate::jvm;
+
+/// Bits per second, beside the picture.
+const BITRATE: i32 = 128_000;
 
 /// 20 ms of Opus and when it starts, in 48 kHz samples.
 #[derive(Clone, Debug)]
@@ -25,7 +28,7 @@ struct Encoder {
 
 impl Encoder {
     fn new() -> Option<Encoder> {
-        Some(Encoder { opus: lumen_kit::sound::Encoder::new()?, time: 0 })
+        Some(Encoder { opus: lumen_kit::sound::Encoder::new(Layout::Stereo, BITRATE)?, time: 0 })
     }
 
     fn encode(&mut self, pcm: &[i16]) -> Option<Packet> {

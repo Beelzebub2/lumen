@@ -8,13 +8,10 @@ use std::time::{Duration, Instant};
 use jni::objects::{JClass, JValue};
 use jni::sys::jboolean;
 use jni::JNIEnv;
-use lumen_kit::sound::{Player, CHANNELS, RATE};
+use lumen_kit::sound::{Layout, Player, BLOCK_FRAMES, CHANNELS, RATE};
 use lumen_link::Message;
-use ndk::audio::{
-    AudioAllowedCapturePolicy, AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat, AudioPerformanceMode, AudioSharingMode,
-    AudioStream, AudioStreamBuilder, AudioUsage,
-};
 
+use crate::audio_out::{AudioOut, Wanted};
 use crate::core::{self, Core, Out, SpeakerPc};
 use crate::jvm;
 use crate::ui::Speaking;
@@ -25,6 +22,8 @@ const REST_AFTER: Duration = Duration::from_secs(10);
 const WAIT_FOR_PC: Duration = Duration::from_secs(90);
 /// How long the question whether to play stays open before the PC stops sending.
 const WAIT_FOR_TAP: Duration = Duration::from_secs(120);
+/// Sound that waits in Android's own buffer: four packets, 80 ms. Android would take twice that.
+const OUTPUT_FRAMES: usize = BLOCK_FRAMES * 4;
 
 struct Playing {
     /// The link the sound comes over; a PC that links again has a new one.
@@ -117,15 +116,16 @@ pub fn play_now() {
     }
 }
 
-/// 20 ms of the PC's sound arrived on `link`.
-pub fn push(link: u64, packet: &[u8]) {
+/// 20 ms of the PC's sound arrived on `link`, with this many channels.
+pub fn push(link: u64, channels: u8, packet: &[u8]) {
+    let Some(layout) = Layout::from_channels(channels.into()) else { return };
     let mut playing = PLAYING.lock().unwrap();
     let Some(playing) = playing.as_mut().filter(|playing| playing.link == link) else { return };
     playing.last_packet = Instant::now();
     if playing.output.is_none() {
         return;
     }
-    playing.player.push(packet);
+    playing.player.push(layout, packet);
     if playing.resting {
         playing.rest(false);
     }
@@ -189,14 +189,16 @@ fn show(core: &Core, playing: &Playing) {
 }
 
 /// Once a second while a PC plays here: opens the output again after the phone changed what it plays on
-/// (headphones, Bluetooth), rests while the PC is silent, and gives up on a PC that does not come back.
+/// (headphones, Bluetooth) or the sound got other channels, rests while the PC is silent, and gives up on a PC that
+/// does not come back.
 async fn watch(core: &'static Core) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (gone, unanswered) = {
             let mut playing = PLAYING.lock().unwrap();
             let Some(playing) = playing.as_mut() else { return };
-            if playing.player.is_broken() {
+            let open_with = playing.output.as_ref().filter(|_| !playing.resting).map(|output| output.asked);
+            if playing.player.is_broken() || open_with.is_some_and(|channels| channels != output_channels(&playing.player)) {
                 playing.output = None;
                 playing.open();
             }
@@ -231,7 +233,7 @@ impl Playing {
     fn rest(&mut self, resting: bool) {
         self.resting = resting;
         if let Some(output) = &self.output {
-            let result = if resting { output.0.request_pause() } else { output.0.request_start() };
+            let result = if resting { output.stream.pause() } else { output.stream.resume() };
             if let Err(error) = result {
                 log::warn!("Audio output did not {}: {error}", if resting { "pause" } else { "go on" });
                 self.player.set_broken(true);
@@ -241,45 +243,53 @@ impl Playing {
     }
 }
 
-/// The phone's audio output; dropping it closes it.
-struct Output(AudioStream);
+/// How many channels to open the output with for what arrives. Android gets every channel when it can place them
+/// around the listener: with spatial audio, or on an HDMI or USB output that has them. 7.1 goes as 5.1 where only that
+/// can be placed. Otherwise Android gets stereo, mixed by the Player, because its own mixing differs from phone to
+/// phone.
+fn output_channels(player: &Player) -> usize {
+    let places = |channels: usize| jvm::call_bool("placesSurround", "(I)Z", &[JValue::Int(channels as i32)]) == Some(true);
+    [Layout::SevenOne, Layout::FiveOne]
+        .map(Layout::channels)
+        .into_iter()
+        .find(|channels| *channels <= player.channels() && places(*channels))
+        .unwrap_or(CHANNELS)
+}
 
-// AAudio streams may be used from any thread; the crate leaves them unmarked. Lumen uses this one behind PLAYING's
-// lock, and its callback touches only the Player.
-unsafe impl Send for Output {}
+/// The phone's audio output; dropping it closes it.
+struct Output {
+    stream: AudioOut,
+    /// How many channels it was to have.
+    asked: usize,
+}
 
 impl Output {
     fn open(player: &Arc<Player>) -> Result<Output, String> {
         player.set_broken(false);
+        let asked = output_channels(player);
+        let stream = match Output::stream(player, asked) {
+            Err(error) if asked > CHANNELS => {
+                log::warn!("No output with {asked} channels: {error}");
+                Output::stream(player, CHANNELS)?
+            }
+            stream => stream?,
+        };
+        Ok(Output { stream, asked })
+    }
+
+    fn stream(player: &Arc<Player>, channels: usize) -> Result<AudioOut, String> {
         let (playing, failed) = (Arc::clone(player), Arc::clone(player));
         let mut ramp = 0f32;
-        let stream = AudioStreamBuilder::new()
-            .map_err(|error| error.to_string())?
-            .direction(AudioDirection::Output)
-            .format(AudioFormat::PCM_Float)
-            .sample_rate(RATE as i32)
-            .channel_count(CHANNELS as i32)
-            .sharing_mode(AudioSharingMode::Shared)
-            .performance_mode(AudioPerformanceMode::LowLatency)
-            .usage(AudioUsage::Media)
-            .content_type(AudioContentType::Music)
-            // Sharing the phone's screen sends its sound too: the PC must not hear itself back.
-            .allowed_capture_policy(AudioAllowedCapturePolicy::AllowCaptureByNone)
-            .data_callback(Box::new(move |_, data, frames| {
-                // SAFETY: AAudio hands over a buffer of `frames` frames in the format asked for.
-                let out = unsafe { std::slice::from_raw_parts_mut(data as *mut f32, frames.max(0) as usize * CHANNELS) };
-                playing.fill(out, CHANNELS, &mut ramp);
-                AudioCallbackResult::Continue
-            }))
-            .error_callback(Box::new(move |_, error| {
+        // One packet at a time, so the Player's reserve lasts.
+        let wanted = Wanted { channels, rate: RATE, block: BLOCK_FRAMES, buffer: OUTPUT_FRAMES };
+        AudioOut::open(
+            &wanted,
+            Box::new(move |out| playing.fill(out, channels, &mut ramp)),
+            Box::new(move |error| {
                 log::info!("Audio output ended: {error}");
                 failed.set_broken(true);
-            }))
-            .open_stream()
-            .map_err(|error| error.to_string())?;
-        stream.request_start().map_err(|error| error.to_string())?;
-        log::info!("Playing at {} Hz, {} frames a burst", stream.sample_rate(), stream.frames_per_burst());
-        Ok(Output(stream))
+            }),
+        )
     }
 }
 

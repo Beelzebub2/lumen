@@ -321,14 +321,15 @@ impl Links {
                         return Ok(());
                     };
                     if let Message::Speaker { on } = message {
-                        listening = on.then(|| self.sound.listen());
+                        let surround = self.get(phone).and_then(|link| link.hello).is_some_and(|hello| hello.can(features::SURROUND));
+                        listening = on.then(|| self.sound.listen(surround));
                     }
                     send(&mut ws, &mut session, &message).await?;
                     last_sent = Instant::now();
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
-                    Ok(Heard::Sound(data)) => {
-                        send(&mut ws, &mut session, &Message::Sound { data: data.to_string() }).await?;
+                    Ok(Heard::Sound { data, channels }) => {
+                        send(&mut ws, &mut session, &Message::Sound { data: data.to_string(), channels }).await?;
                         last_sent = Instant::now();
                     }
                     Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {

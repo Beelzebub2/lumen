@@ -30,7 +30,9 @@ egui_glow = "0.38"
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
 raw-window-handle = "0.6"
 jni = "0.21"
-ndk = { version = "0.9", features = ["audio", "media", "nativewindow", "api-level-29"] }
+libc = "0.2"
+ndk = { version = "0.9", features = ["media", "nativewindow", "api-level-29"] }
+ndk-sys = { version = "0.6", features = ["audio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 tokio-tungstenite = "0.30"
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
