@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Your phone in the Windows 11 Start menu, in the place Windows keeps for Phone Link. The panel shows the phone, its battery and its latest notifications, and opens its screen, rings it or makes it the PC's speaker. It is off until you turn on **Show your phone in the Start menu** in the desktop app's settings. Windows has no official way for an app to do this, so a Windows update may stop it; Start goes back to normal as soon as you turn it off or quit Lumen.
+
 ## [1.5.0] - 2026-12-21
 
 ### Changed

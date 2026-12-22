@@ -303,9 +303,10 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
         remove_file_if_present(&dir.join(name))?;
     }
 
+    let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
+    remove_start_panel(&data);
     if remove_data {
         report(Progress::new("data", 0.75));
-        let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
         if data.is_dir() {
             fs::remove_dir_all(&data)?;
         }
@@ -351,6 +352,18 @@ fn in_use(file: &Path) -> bool {
         Ok(_) => false,
         Err(error) => error.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
     }
+}
+
+/// Removes the panel Lumen showed in the Start menu; it left there when Lumen quit. Start keeps the file until it runs
+/// anew, and Windows lets a file in use move but not go: such a file ends up with the temporary ones.
+fn remove_start_panel(data: &Path) {
+    let dir = data.join("start");
+    for file in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if fs::remove_file(file.path()).is_err() {
+            let _ = fs::rename(file.path(), env::temp_dir().join(file.file_name()));
+        }
+    }
+    let _ = fs::remove_dir(&dir);
 }
 
 fn remove_file_if_present(file: &Path) -> io::Result<()> {
@@ -405,6 +418,28 @@ mod tests {
     fn the_uninstaller_copy_uninstalls_without_arguments() {
         let copy = plan(&[], r"C:\Users\me\AppData\Local\Programs\Lumen\uninstall lumen.EXE");
         assert!(copy.mode == Mode::Uninstall);
+    }
+
+    #[test]
+    fn a_panel_the_start_menu_still_uses_does_not_keep_the_data() {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+
+        let data = env::temp_dir().join(format!("lumen-setup-test-{}", std::process::id()));
+        let name = format!("lumen-start-test-{}.dll", std::process::id());
+        let file = data.join("start").join(&name);
+        fs::create_dir_all(data.join("start")).unwrap();
+        fs::write(data.join("start").join("lumen-start-old.dll"), b"old").unwrap();
+        // Any small library will do.
+        fs::copy(Path::new(&env::var("SystemRoot").unwrap()).join(r"System32\version.dll"), &file).unwrap();
+        let library = unsafe { LoadLibraryW(&HSTRING::from(file.as_path())) }.unwrap();
+        assert!(fs::remove_file(&file).is_err(), "a loaded library cannot be deleted");
+        remove_start_panel(&data);
+        assert!(!data.join("start").exists());
+        unsafe { FreeLibrary(library) }.unwrap();
+        fs::remove_file(env::temp_dir().join(&name)).unwrap();
+        fs::remove_dir(&data).unwrap();
     }
 
     #[test]

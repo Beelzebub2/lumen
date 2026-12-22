@@ -15,12 +15,15 @@ use lumen_link::{Message, Notification};
 use windows::Win32::Foundation::HWND;
 
 use crate::shared::Shared;
+use crate::start::message::{Recent, RECENT};
 use crate::store::{self, Settings};
 use link::{LinkEvent, Links, Wants};
 use toast::{Shown, ToastEvent, Toaster};
 
 /// How many notifications the list keeps, newest first. In memory only.
 const HISTORY: usize = 100;
+/// How much of a notification goes to the Start menu's panel, which shows two lines of it.
+const RECENT_TEXT: usize = 160;
 
 /// A notification as it arrived, for the list in Settings.
 #[derive(Clone)]
@@ -56,6 +59,21 @@ pub fn showing(settings: &Settings, notification: &Notification, locked: bool, b
     } else {
         Showing::Full
     }
+}
+
+/// A notification as the Start menu's panel lists it, or `None` for one that must not show now.
+fn recent(settings: &Settings, notification: &Notification, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Recent> {
+    let app = if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() };
+    // The person opened Start to look, so it is no bad moment, whatever is on the screen.
+    let (title, text) = match showing(settings, notification, locked, false, presenting) {
+        Showing::Nothing => return None,
+        Showing::Hidden => (app, "New notification"),
+        Showing::Full if notification.title.is_empty() => (app, notification.text.as_str()),
+        Showing::Full => (notification.title.as_str(), notification.text.as_str()),
+    };
+    let short = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(RECENT_TEXT).collect();
+    let icon = icon.map(|path| path.display().to_string());
+    Some(Recent { key: notification.key.clone(), title: short(title), text: short(text), icon })
 }
 
 /// What this PC wants phones to send, from the settings.
@@ -284,6 +302,12 @@ impl Hub {
         }
     }
 
+    /// A phone's notifications for the Start menu's panel, newest first, with what the privacy settings let them say.
+    pub fn recent(&self, settings: &Settings, phone: &str) -> Vec<Recent> {
+        let entries = self.history.iter().filter(|entry| entry.phone == phone).map(|entry| &entry.notification);
+        entries.filter_map(|notification| recent(settings, notification, self.locked, self.presenting, self.icon_path(&notification.app))).take(RECENT).collect()
+    }
+
     /// Apps that posted, newest first, for muting: package name and name.
     pub fn apps(&self) -> BTreeMap<String, String> {
         self.history.iter().map(|entry| (entry.notification.app.clone(), entry.notification.app_name.clone())).collect()
@@ -329,6 +353,24 @@ mod tests {
         let mut settings = Settings::default();
         settings.notifications = false;
         assert_eq!(showing(&settings, &notification(), false, false, false), Showing::Nothing, "off");
+    }
+
+    #[test]
+    fn the_start_menu_says_no_more_than_the_settings_allow() {
+        let list = |settings: &Settings, notification: &Notification, presenting: bool| {
+            recent(settings, notification, false, presenting, None).map(|recent| (recent.title, recent.text))
+        };
+        let said = |title: &str, text: &str| Some((title.to_string(), text.to_string()));
+        let mut settings = Settings::default();
+        let long = Notification { text: format!("Lunch?\n\n{}", "x".repeat(500)), ..notification() };
+        assert_eq!(list(&settings, &notification(), false), said("Ana", "Lunch?"));
+        assert_eq!(list(&settings, &long, false).unwrap().1.chars().count(), RECENT_TEXT);
+        assert_eq!(list(&settings, &notification(), true), None, "presenting");
+        assert_eq!(list(&settings, &Notification { sensitive: true, ..notification() }, false), said("Chat", "New notification"));
+        settings.notification_text = false;
+        assert_eq!(list(&settings, &notification(), false), said("Chat", "New notification"));
+        settings.muted_apps.insert("com.chat".into(), "Chat".into());
+        assert_eq!(list(&settings, &notification(), false), None, "muted");
     }
 
     #[test]

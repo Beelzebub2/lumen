@@ -1,8 +1,34 @@
-// Gives lumen-desktop.exe Lumen's icon, its version details and a manifest (per-monitor DPI, modern controls).
+// Gives lumen-desktop.exe Lumen's icon, its version details and a manifest (per-monitor DPI, modern controls), and
+// packs in the module that shows the phone in the Start menu.
+use std::path::PathBuf;
+use std::{env, fs};
+
+/// The panel's module is built first, in a profile of its own; its output sits next to this build's.
+fn start_module() {
+    println!("cargo:rerun-if-env-changed=LUMEN_START_DLL");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by Cargo"));
+    let module = env::var_os("LUMEN_START_DLL").map(PathBuf::from).unwrap_or_else(|| {
+        // OUT_DIR is <target>/<profile>/build/<package>[/<hash>]/out.
+        let build = out.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build"));
+        build.and_then(|dir| dir.parent()?.parent()).expect("OUT_DIR sits inside the target folder").join("start").join("lumen_start.dll")
+    });
+    let packed = out.join("lumen_start.dll");
+    if module.is_file() {
+        println!("cargo:rerun-if-changed={}", module.display());
+        fs::copy(&module, packed).expect("pack the Start menu panel");
+        return;
+    }
+    let missing = format!("the Start menu panel is not built (node desktop/scripts/build-start.mjs); looked for {}", module.display());
+    assert!(env::var("PROFILE").as_deref() != Ok("release"), "{missing}");
+    println!("cargo:warning={missing}. This Lumen goes without it.");
+    fs::write(packed, []).expect("write an empty panel");
+}
+
 fn main() {
+    start_module();
     println!("cargo:rerun-if-changed=../kit/assets/icon.ico");
     println!("cargo:rerun-if-changed=../kit/assets/lumen.manifest");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let mut resource = winresource::WindowsResource::new();

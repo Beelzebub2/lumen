@@ -1,0 +1,141 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="LumenPanel" AutomationProperties.Name="Lumen">
+  <Grid.Resources>
+    <Style x:Key="Row" TargetType="Button">
+      <Setter Property="Foreground" Value="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Padding" Value="12,6"/>
+      <Setter Property="UseSystemFocusVisuals" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Back" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <Border.BackgroundTransition>
+                <BrushTransition Duration="0:0:0.083"/>
+              </Border.BackgroundTransition>
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="PointerOver">
+                    <VisualState.Setters>
+                      <Setter Target="Back.Background" Value="{ThemeResource SystemControlHighlightListLowBrush}"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="Pressed">
+                    <VisualState.Setters>
+                      <Setter Target="Back.Background" Value="{ThemeResource SystemControlHighlightListLowBrush}"/>
+                      <Setter Target="Inside.Opacity" Value="0.7"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                  <VisualState x:Name="Disabled">
+                    <VisualState.Setters>
+                      <Setter Target="Inside.Opacity" Value="0.45"/>
+                    </VisualState.Setters>
+                  </VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <ContentPresenter x:Name="Inside" Content="{TemplateBinding Content}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource Row}">
+      <Setter Property="Width" Value="32"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+    <!-- The phone's picture opens its screen too. -->
+    <Style x:Key="Phone" TargetType="Button">
+      <Setter Property="UseSystemFocusVisuals" Value="True"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="Transparent" Padding="4">
+              <ContentPresenter Content="{TemplateBinding Content}"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Grid.Resources>
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+    <RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+
+  <StackPanel Margin="12,20,12,12">
+    <!-- For the mouse only: Open screen below does the same. -->
+    <Button x:Name="Phone" Style="{StaticResource Phone}" IsTabStop="False" AutomationProperties.AccessibilityView="Raw">
+      <Border x:Name="Picture"/>
+    </Button>
+    <Grid Margin="0,10,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="32"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="32"/>
+      </Grid.ColumnDefinitions>
+      <Button x:Name="Before" Style="{StaticResource Small}" AutomationProperties.Name="Previous phone" Visibility="Collapsed">
+        <FontIcon Glyph="&#xE76B;" FontSize="11" FontFamily="%FONT%"/>
+      </Button>
+      <TextBlock x:Name="Name" Grid.Column="1" FontSize="14" FontWeight="SemiBold" TextAlignment="Center" VerticalAlignment="Center"
+                 TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+      <Button x:Name="After" Grid.Column="2" Style="{StaticResource Small}" AutomationProperties.Name="Next phone" Visibility="Collapsed">
+        <FontIcon Glyph="&#xE76C;" FontSize="11" FontFamily="%FONT%"/>
+      </Button>
+    </Grid>
+    <StackPanel x:Name="Status" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="7" Margin="0,4,0,0" MinHeight="20">
+      <Ellipse x:Name="Here" Width="7" Height="7" Fill="{ThemeResource SystemControlForegroundAccentBrush}"/>
+      <Ellipse x:Name="Away" Width="7" Height="7" Fill="{ThemeResource SystemControlForegroundBaseMediumLowBrush}" Visibility="Collapsed"/>
+      <TextBlock x:Name="Doing" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource SystemControlForegroundBaseMediumHighBrush}"/>
+      <StackPanel x:Name="Battery" Orientation="Horizontal" Spacing="4" Margin="5,0,0,0" Visibility="Collapsed">
+        <FontIcon x:Name="BatteryIcon" FontSize="16" FontFamily="%FONT%" Foreground="{ThemeResource SystemControlForegroundBaseMediumHighBrush}"/>
+        <TextBlock x:Name="BatteryText" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource SystemControlForegroundBaseMediumHighBrush}"/>
+      </StackPanel>
+    </StackPanel>
+    <TextBlock x:Name="Empty" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" Margin="12,4,12,0" Visibility="Collapsed"
+               Text="Open Lumen here and on the phone, and save this PC there. The phone then shows up here."
+               Foreground="{ThemeResource SystemControlForegroundBaseMediumHighBrush}"/>
+  </StackPanel>
+
+  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="12,0,12,8">
+      <StackPanel x:Name="Actions">%ACTIONS%</StackPanel>
+      <TextBlock x:Name="RecentTitle" Text="Recent" FontSize="13" FontWeight="SemiBold" Margin="12,22,12,6" AutomationProperties.HeadingLevel="Level2"/>
+      <TextBlock x:Name="RecentNone" Text="No notifications from this phone" FontSize="12" TextWrapping="Wrap" Margin="12,0,12,0"
+                 Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}"/>
+      %RECENTS%
+    </StackPanel>
+  </ScrollViewer>
+
+  <Grid Grid.Row="2" Margin="12,4,12,12" ColumnSpacing="4">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <Button x:Name="Lumen" Style="{StaticResource Row}" AutomationProperties.Name="Open Lumen">
+      <Grid ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="20"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <FontIcon Glyph="&#xE8A7;" FontSize="16" FontFamily="%FONT%"/>
+        <TextBlock Grid.Column="1" Text="Open Lumen" FontSize="13" VerticalAlignment="Center"/>
+      </Grid>
+    </Button>
+    <Button x:Name="Settings" Grid.Column="1" Style="{StaticResource Small}" Width="40" MinHeight="40" AutomationProperties.Name="Lumen settings"
+            ToolTipService.ToolTip="Lumen settings">
+      <FontIcon Glyph="&#xE713;" FontSize="16" FontFamily="%FONT%"/>
+    </Button>
+  </Grid>
+</Grid>

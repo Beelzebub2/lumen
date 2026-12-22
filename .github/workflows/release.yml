@@ -39,6 +39,7 @@ jobs:
           check desktop/app/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/app/Cargo.toml | head -n 1)"
           check desktop/kit/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/kit/Cargo.toml | head -n 1)"
           check desktop/installer/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/installer/Cargo.toml | head -n 1)"
+          check desktop/start/Cargo.toml "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/start/Cargo.toml | head -n 1)"
           [ "$fail" = 0 ] || exit 1
           awk -v v="$version" '
             index($0, "## [" v "]") == 1 { found = 1; next }
@@ -165,7 +166,7 @@ jobs:
           rustc --version
 
       - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop
+        run: cargo test --locked -p lumen-kit -p lumen-desktop -p lumen-start
 
       - name: Build Lumen Setup
         run: |

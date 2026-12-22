@@ -34,6 +34,20 @@ pub struct Device {
     wallpaper: Option<[Color32; 3]>,
 }
 
+/// What it takes to draw a phone elsewhere, such as in the Start menu. Lengths are in widths of its screen.
+pub struct Outline {
+    pub height: f32,
+    /// How round the screen's corners are, and the phone's own.
+    pub corner: f32,
+    pub round: f32,
+    pub side: f32,
+    pub ends: f32,
+    /// The holes cameras make in the screen.
+    pub cameras: Vec<Rect>,
+    /// The screen's colours from top to bottom.
+    pub colors: [Color32; 3],
+}
+
 impl Device {
     /// The phone as it described itself, or as its model and name suggest.
     pub fn new(seen: Option<Seen>, model: &str, name: &str) -> Device {
@@ -118,6 +132,21 @@ impl Device {
         }
     }
 
+    /// The phone's lines and colours; `lit` is how bright its screen is, as in [`Device::draw`].
+    pub fn outline(&self, lit: f32) -> Outline {
+        let hole = |camera: &Rect| {
+            if camera.width() > 0.3 {
+                return *camera;
+            }
+            let lens = camera.width().min(camera.height());
+            let area = Rect::from_min_max(pos2(camera.min.x, camera.max.y - lens), camera.max);
+            Rect::from_center_size(area.center(), area.size() - Vec2::splat(lens * 0.25))
+        };
+        let cameras = self.cameras.iter().map(hole).collect();
+        let (corner, round) = (self.corner, self.roundness());
+        Outline { height: self.height, corner, round, side: self.side, ends: self.ends, cameras, colors: self.light(lit) }
+    }
+
     /// Where the whole phone goes in `slot`, and how long a width of its screen is there.
     fn body(&self, slot: Rect) -> (Rect, f32) {
         let size = vec2(1.0 + 2.0 * self.side, self.height + 2.0 * self.ends);
@@ -127,8 +156,12 @@ impl Device {
 
     /// How round the phone's own corners are. A phone with black above and below its screen is round itself.
     fn round(&self, unit: f32) -> CornerRadius {
+        CornerRadius::same((self.roundness() * unit).round() as u8)
+    }
+
+    fn roundness(&self) -> f32 {
         let least = if self.ends > self.side { 0.13 } else { 0.0 };
-        CornerRadius::same(((self.corner + self.side).max(least) * unit).round() as u8)
+        (self.corner + self.side).max(least)
     }
 
     /// Draws the phone as large as it fits in the middle of `slot`. `lit` is how bright its screen is: 0 for dark glass,
@@ -224,6 +257,15 @@ mod tests {
         assert!(close(phone.cameras[0].center().x, 0.5) && close(phone.cameras[0].max.y, 0.1));
         assert_eq!(phone.wallpaper.unwrap()[0], Color32::from_rgb(0x10, 0x20, 0x30));
         assert_eq!(phone.side, phone.ends);
+    }
+
+    #[test]
+    fn an_outline_has_the_lens_not_its_area() {
+        let seen = Seen { width: 1440, height: 3120, corner: Some(144), cutouts: &[[648, 0, 792, 200]], colors: &[0x102030] };
+        let outline = Device::new(Some(seen), "", "").outline(1.0);
+        let lens = outline.cameras[0];
+        assert!(close(lens.width(), 0.075) && close(lens.height(), 0.075) && close(lens.center().x, 0.5));
+        assert!(outline.round > outline.corner && close(outline.height, 2.167));
     }
 
     #[test]

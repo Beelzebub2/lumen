@@ -66,6 +66,8 @@ pub struct Settings {
     pub start_at_sign_in: bool,
     /// Closing Lumen's window keeps Lumen running in the notification area, so phones stay linked.
     pub background: bool,
+    /// Lumen's phone panel stands in for Phone Link's in the Start menu.
+    pub start_panel: bool,
 
     /// Keep in touch with saved phones at all; each saved phone can also be left out.
     pub link: bool,
@@ -114,6 +116,7 @@ impl Default for Settings {
             stats: false,
             start_at_sign_in: false,
             background: true,
+            start_panel: false,
             link: true,
             notifications: true,
             notification_text: true,

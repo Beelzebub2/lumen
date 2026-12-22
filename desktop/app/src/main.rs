@@ -11,6 +11,7 @@ mod media;
 mod net;
 mod present;
 mod shared;
+mod start;
 mod store;
 mod sync;
 mod system;
@@ -20,7 +21,7 @@ mod viewer;
 mod window;
 
 use lumen_kit::{gfx, ui};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,8 +34,10 @@ use discovery::Discovery;
 use gfx::Gpu;
 use lumen_link::message::features;
 use shared::Shared;
-use store::Store;
-use sync::link::{LinkEvent, Links};
+use start::message::Act;
+use start::{StartEvent, StartPanel};
+use store::{Settings, Store};
+use sync::link::{LinkEvent, Links, PhoneLink};
 use sync::toast::ToastEvent;
 use sync::Hub;
 use tray::{Tray, TrayEvent, TrayPhone};
@@ -59,6 +62,8 @@ pub enum UserEvent {
     Tray(TrayEvent),
     /// The person acted on a phone notification.
     Toast(ToastEvent),
+    /// Something in Lumen's panel in the Start menu.
+    Start(StartEvent),
 }
 
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
@@ -73,6 +78,8 @@ struct App {
     viewers: HashMap<WindowId, Viewer>,
     tray: Option<Tray>,
     hub: Option<Hub>,
+    /// The phone panel in the Start menu, where Windows has a place for it.
+    start: Option<StartPanel>,
     /// Started at sign-in: Lumen's window waits in the notification area until asked for.
     background: bool,
 }
@@ -91,7 +98,7 @@ impl App {
 
     fn view(&self) -> View {
         let settings = self.shared.store.get();
-        let links = settings.phones.keys().filter_map(|id| self.shared.links.get(id).map(|link| (id.clone(), link))).collect();
+        let links = self.saved_links(&settings);
         let (apps, history) = match &self.hub {
             Some(hub) => (hub.apps(), hub.history.len()),
             None => Default::default(),
@@ -100,7 +107,58 @@ impl App {
         // For testing a debug build: LUMEN_UPDATE_READY=9.9.9 shows that version as ready to install.
         #[cfg(debug_assertions)]
         let update = std::env::var("LUMEN_UPDATE_READY").map_or(update, |version| update::UpdateState::Ready { version });
-        View { open: self.open_ids(), links, apps, history, update }
+        View { open: self.open_ids(), links, apps, history, update, start: self.start.as_ref().map(StartPanel::status) }
+    }
+
+    fn saved_links(&self, settings: &Settings) -> BTreeMap<String, PhoneLink> {
+        settings.phones.keys().filter_map(|id| self.shared.links.get(id).map(|link| (id.clone(), link))).collect()
+    }
+
+    /// Something Lumen shows has changed: its window draws again, and the panel in the Start menu follows.
+    fn refresh(&self) {
+        self.redraw_main();
+        let Some(start) = &self.start else { return };
+        let settings = self.shared.store.get();
+        if !settings.start_panel {
+            return start.show(None);
+        }
+        let facts = start::Facts {
+            settings: &settings,
+            links: &self.saved_links(&settings),
+            found: &self.shared.discovery.phones(),
+            open: &self.open_ids(),
+        };
+        start.show(Some(start::state(&facts, |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default())));
+    }
+
+    fn on_start(&mut self, event_loop: &ActiveEventLoop, event: StartEvent) {
+        match event {
+            StartEvent::Act(Act::Screen(id)) => match self.shared.discovery.phones().into_iter().find(|phone| phone.id == id && phone.live) {
+                Some(phone) => {
+                    self.open_phone(event_loop, &phone);
+                    // A phone's window may open behind others; this one was asked for.
+                    if let Some(viewer) = self.viewers.values_mut().find(|viewer| viewer.phone_id() == id) {
+                        viewer.shell.show();
+                    }
+                }
+                None => self.show_main(event_loop, Some(Tab::Phones)),
+            },
+            StartEvent::Act(Act::Ring(phone)) => {
+                if let Some(hub) = &self.hub {
+                    hub.ring(&phone);
+                }
+            }
+            StartEvent::Act(Act::Speaker(phone, on)) => self.shared.links.set_speaker(&phone, on),
+            StartEvent::Act(Act::Notification { phone, key }) => self.user_event(event_loop, UserEvent::Toast(ToastEvent::Open { phone, key })),
+            StartEvent::Act(Act::Settings) => self.show_main(event_loop, Some(Tab::Settings)),
+            StartEvent::Act(_) => self.show_main(event_loop, None),
+            StartEvent::Changed => {
+                if self.start.as_ref().is_some_and(|start| start.status() == start::Status::GaveUp) {
+                    self.shared.store.update(|settings| settings.start_panel = false);
+                }
+                self.refresh();
+            }
+        }
     }
 
     fn draw_main(&mut self, event_loop: &ActiveEventLoop) {
@@ -152,10 +210,13 @@ impl App {
 
     fn update_presenting(&mut self) {
         let presenting = self.viewers.values().any(Viewer::is_presenting);
-        if let Some(hub) = &mut self.hub {
+        let Some(hub) = &mut self.hub else { return };
+        if hub.presenting != presenting {
             hub.presenting = presenting;
+            self.refresh();
         }
     }
+
     fn open_ids(&self) -> HashSet<String> {
         self.viewers.values().map(|viewer| viewer.phone_id().to_string()).collect()
     }
@@ -173,7 +234,7 @@ impl App {
                 // A hidden window gets no paint messages, so the first frame is drawn here; it shows the window.
                 viewer.draw();
                 self.viewers.insert(viewer.shell.window.id(), viewer);
-                self.redraw_main();
+                self.refresh();
             }
             Err(error) => log::error!("Could not open a window for {}: {error}", phone.name),
         }
@@ -200,13 +261,13 @@ impl App {
                     if let Some(hub) = &self.hub {
                         hub.apply_settings();
                     }
-                    self.redraw_main();
+                    self.refresh();
                 }
                 Request::ClearNotifications => {
                     if let Some(hub) = &mut self.hub {
                         hub.clear();
                     }
-                    self.redraw_main();
+                    self.refresh();
                 }
                 Request::ForgetEverything => {
                     let _ = system::set_start_at_sign_in(false);
@@ -215,7 +276,7 @@ impl App {
                         hub.clear();
                         hub.apply_settings();
                     }
-                    self.redraw_main();
+                    self.refresh();
                 }
                 Request::InstallUpdate => match self.shared.updater.install() {
                     Ok(()) => event_loop.exit(),
@@ -224,7 +285,7 @@ impl App {
                         if let Some(main) = &mut self.main {
                             main.update_failed();
                         }
-                        self.redraw_main();
+                        self.refresh();
                     }
                 },
             }
@@ -257,6 +318,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 Err(error) => log::warn!("No notification-area icon: {error}"),
             }
+            self.refresh();
         }
         if self.main.is_none() {
             match MainWindow::new(event_loop, Arc::clone(&self.shared)) {
@@ -298,14 +360,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Phones => {
                 self.auto_open(event_loop);
-                self.redraw_main();
+                self.refresh();
             }
             UserEvent::Link(event) => {
                 if let Some(hub) = &mut self.hub {
                     hub.on_link(event);
                 }
                 self.update_tray();
-                self.redraw_main();
+                self.refresh();
             }
             UserEvent::Tray(event) => match event {
                 TrayEvent::Open => self.show_main(event_loop, None),
@@ -326,6 +388,7 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(hub) = &mut self.hub {
                         hub.on_locked(locked);
                     }
+                    self.refresh();
                 }
             },
             UserEvent::Toast(event) => {
@@ -338,12 +401,13 @@ impl ApplicationHandler<UserEvent> for App {
                         viewer.shell.window.request_redraw();
                     }
                 }
-                self.redraw_main();
+                self.refresh();
             }
+            UserEvent::Start(event) => self.on_start(event_loop, event),
             UserEvent::Close(id) => {
                 self.viewers.remove(&id);
                 self.update_presenting();
-                self.redraw_main();
+                self.refresh();
             }
             UserEvent::Access(event) => {
                 let id = event.window_id;
@@ -377,7 +441,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.viewers.remove(&id);
-                self.redraw_main();
+                self.refresh();
             }
             WindowEvent::RedrawRequested => {
                 viewer.draw();
@@ -479,6 +543,15 @@ fn main() {
         });
     }
 
+    let start = start::available().then(|| {
+        let proxy = proxy.clone();
+        StartPanel::new(
+            runtime.handle(),
+            Arc::new(move |event| {
+                let _ = proxy.send_event(UserEvent::Start(event));
+            }),
+        )
+    });
     let shared = Arc::new(Shared {
         gpu,
         store,
@@ -489,7 +562,7 @@ fn main() {
         proxy,
         pc_name,
     });
-    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, background };
+    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, start, background };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("Window loop ended: {error}");
     }
