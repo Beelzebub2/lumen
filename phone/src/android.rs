@@ -403,6 +403,7 @@ impl Phone {
             (Some(Action::Present), _) => {
                 jvm::call("openPresentation", "()V", &[]);
             }
+            (Some(Action::CheckForUpdates), Some(core)) => crate::updates::check_now(core),
             (Some(Action::Update), Some(core)) => crate::updates::install(core),
             (Some(Action::Accessibility), _) => {
                 jvm::call("openAccessibility", "()V", &[]);
@@ -466,6 +467,7 @@ fn screen_view(said: Said) -> View {
         speaker: state.speaker.map(|speaker| Speaker { id: speaker.pc, name: speaker.name, speaking: speaker.speaking }),
         presenting: state.presenting,
         update: state.update,
+        check: state.check,
         control: *core.control.borrow(),
         restricted_settings: said.restricted_settings,
         meter: state.meter,

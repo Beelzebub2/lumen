@@ -4,6 +4,15 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- **Check for updates** in both apps: in the desktop app under **Settings**, and in the phone app under **Settings > About**. Both still check by themselves; the button checks right away and says whether Lumen is up to date, and when it last checked. The desktop app downloads a newer version at once and offers **Restart to install**; the phone app offers **Update**.
+
+### Fixed
+
+- The desktop app said it was up to date even when it had not checked yet, could not reach GitHub, or was a copy that does not update itself. It now says which.
+- Outlined buttons that cannot be pressed at the moment look dimmed, like the filled ones.
+
 ## [1.6.0] - 2026-12-22
 
 ### Added
