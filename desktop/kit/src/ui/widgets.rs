@@ -63,7 +63,14 @@ pub fn button_in(ui: &mut Ui, rect: Rect, label: &str, look: &Look, enabled: boo
 /// A button filling `rect`, with an icon before its label.
 pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, look: &Look, enabled: bool) -> Response {
     let id = ui.next_auto_id().with(label);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else if ui.memory(|memory| memory.has_focus(id)) {
+        // Pressed with the keyboard and resting now: the focus stays here until it can be pressed again.
+        Sense::focusable_noninteractive()
+    } else {
+        Sense::hover()
+    };
     let response = ui.interact(rect, id, sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.2));
@@ -87,7 +94,7 @@ pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, lo
         Kind::Ghost => {
             painter.rect_filled(rect, radius, RAISED.gamma_multiply(hover));
             painter.rect_stroke(rect, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
-            TEXT
+            if enabled { TEXT } else { TEXT.gamma_multiply(0.45) }
         }
     };
     let galley = painter.layout_no_wrap(label.to_string(), look.font.clone(), color);

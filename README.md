@@ -19,8 +19,8 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
-- The phone app checks when it opens, at most every six hours. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
-- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts and then every six hours. It downloads the new setup in the background, checks its SHA-256, and shows **Restart to install** at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
+- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows **Restart to install** at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
 
 Both ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
 

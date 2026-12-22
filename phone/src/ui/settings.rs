@@ -6,7 +6,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, View, ROUND};
+use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, ROUND};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -104,7 +104,7 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     card.end(ui);
     page.space(ui, APART);
     let mut card = Card::begin(ui, page);
-    if card.link(ui, "about", &icons::INFO, "About", &format!("Lumen {}", env!("CARGO_PKG_VERSION"))) {
+    if card.link(ui, "about", &icons::INFO, "About", &about_summary(view)) {
         nav.open(Screen::About, now);
     }
     card.end(ui);
@@ -366,8 +366,9 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     ui.painter().text(pos2(middle, mark.max.y + 18.0), Align2::CENTER_TOP, "Lumen", theme::semibold(28.0), theme::TEXT);
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     ui.painter().text(pos2(middle, mark.max.y + 56.0), Align2::CENTER_TOP, version, theme::regular(15.0), theme::MUTED);
-    if let Some(update) = &view.update {
-        update_card(ui, page, update, action);
+    match &view.update {
+        Some(update) => update_card(ui, page, update, action),
+        None => check_card(ui, page, view.check, view.now_ms, action),
     }
     let mut card = Card::begin(ui, page);
     let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
@@ -376,6 +377,13 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     card.icon(&icons::SHIELD, false).text(ui, "Private by design", detail);
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
     card.end(ui);
+}
+
+fn about_summary(view: &View) -> String {
+    match &view.update {
+        Some(Update::Available { version }) => format!("Lumen {version} is ready"),
+        _ => format!("Lumen {} · check for updates", env!("CARGO_PKG_VERSION")),
+    }
 }
 
 fn sharing_summary(settings: &Settings) -> String {

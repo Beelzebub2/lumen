@@ -14,7 +14,7 @@ use crate::encoder::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;
-use crate::ui::{Control, Speaking, Update};
+use crate::ui::{Check, Control, Speaking, Update};
 
 /// At most this many viewers watch at once.
 pub const MAX_VIEWERS: usize = 4;
@@ -65,6 +65,7 @@ pub struct State {
     pub presenting: Option<String>,
     /// A newer Lumen, once one is found.
     pub update: Option<Update>,
+    pub check: Check,
     pub meter: Meter,
 }
 

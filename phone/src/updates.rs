@@ -11,7 +11,7 @@ use jni::JNIEnv;
 use crate::core::{self, Core};
 use crate::jvm;
 use crate::releases::{self, Release};
-use crate::ui::Update;
+use crate::ui::{Check, Update};
 
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -20,39 +20,62 @@ static FOUND: Mutex<Option<Release>> = Mutex::new(None);
 
 /// Asks GitHub for a newer Lumen, at most every six hours.
 pub fn check(core: &'static Core) {
-    {
-        let mut last = LAST_CHECK.lock().unwrap();
-        if last.is_some_and(|at| at.elapsed() < CHECK_EVERY) || core.state().update.is_some() {
-            return;
-        }
-        *last = Some(Instant::now());
+    let recent = LAST_CHECK.lock().unwrap().is_some_and(|at| at.elapsed() < CHECK_EVERY);
+    if !recent {
+        check_now(core);
     }
+}
+
+/// Asks GitHub for a newer Lumen, unless it is being asked already or a newer one was found.
+pub fn check_now(core: &'static Core) {
+    let mut free = false;
+    core.change(|state| {
+        free = state.update.is_none() && state.check != Check::Checking;
+        if free {
+            state.check = Check::Checking;
+        }
+    });
+    if !free {
+        return;
+    }
+    *LAST_CHECK.lock().unwrap() = Some(Instant::now());
     core.runtime.spawn_blocking(move || {
         if !jvm::call_bool("updates", "()Z", &[]).unwrap_or(false) {
+            core.change(|state| state.check = Check::Never);
             return;
         }
-        let answer = jvm::with_env(|env| {
-            let class = jvm::bridge(env)?;
-            let url = env.new_string(releases::LATEST_URL)?;
-            let answer = env.call_static_method(class, "fetch", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&url)])?.l()?;
-            if answer.is_null() {
-                return Ok(None);
-            }
-            Ok(Some(String::from(env.get_string(&JString::from(answer))?)))
-        });
-        let Some(answer) = answer.flatten() else {
+        let Some(release) = latest() else {
             // Offline, rate limited or GitHub down: tried again the next time Lumen opens.
             *LAST_CHECK.lock().unwrap() = None;
+            core.change(|state| state.check = Check::Failed);
             return;
         };
-        let Some(release) = releases::pick(&answer).filter(|release| releases::is_newer(&release.version, env!("CARGO_PKG_VERSION"))) else {
+        if !releases::is_newer(&release.version, env!("CARGO_PKG_VERSION")) {
+            core.change(|state| state.check = Check::Current(crate::signal::now_ms()));
             return;
-        };
+        }
         log::info!("Lumen {} is available", release.version);
         let version = release.version.clone();
         *FOUND.lock().unwrap() = Some(release);
-        core.change(|state| state.update = Some(Update::Available { version }));
+        core.change(|state| {
+            state.check = Check::NotYet;
+            state.update = Some(Update::Available { version });
+        });
     });
+}
+
+/// The latest release, or None when GitHub doesn't answer with one Lumen can trust.
+fn latest() -> Option<Release> {
+    let answer = jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let url = env.new_string(releases::LATEST_URL)?;
+        let answer = env.call_static_method(class, "fetch", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&url)])?.l()?;
+        if answer.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(String::from(env.get_string(&JString::from(answer))?)))
+    });
+    releases::pick(&answer.flatten()?)
 }
 
 /// Downloads the release that was found and hands it to Android.

@@ -56,6 +56,7 @@ pub enum Request {
     Open(Phone),
     /// The window's close button: quit, or keep running in the notification area.
     Close,
+    CheckForUpdates,
     InstallUpdate,
     /// Make this phone the PC's speaker, or stop that.
     Speaker(String, bool),

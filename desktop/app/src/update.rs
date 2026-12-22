@@ -1,32 +1,42 @@
 //! Keeps an installed Lumen up to date from its GitHub releases.
 //!
-//! Every few hours the app asks GitHub for the latest release. When it is newer, the app downloads that release's
-//! Lumen Setup over HTTPS, checks it against the SHA-256 GitHub recorded for the upload, and tells the phone list,
-//! which offers a restart. Restarting runs the setup in update mode on the folder Lumen is installed in; the
-//! setup waits for Lumen to close, replaces it and opens it again.
+//! Every few hours, and when the person asks, the app asks GitHub for the latest release. When it is newer, the app
+//! downloads that release's Lumen Setup over HTTPS, checks it against the SHA-256 GitHub recorded for the upload, and
+//! tells the window, which offers a restart. Restarting runs the setup in update mode on the folder Lumen is installed
+//! in; the setup waits for Lumen to close, replaces it and opens it again.
 //!
 //! Only a copy installed by Lumen Setup updates itself: a copy run from a build folder has no setup to hand over to.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
 
 const LATEST: &str = "https://api.github.com/repos/Beelzebub2/lumen/releases/latest";
 const DOWNLOAD_PREFIX: &str = "https://github.com/Beelzebub2/lumen/releases/download/";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
+/// How long GitHub has to name the latest release.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 const MAX_SETUP_BYTES: u64 = 200 * 1024 * 1024;
 /// Written next to Lumen.exe by Lumen Setup; its presence marks an installed copy.
 const UNINSTALLER: &str = "Uninstall Lumen.exe";
 
-/// What the phone list shows about updates.
-#[derive(Clone, Serialize, PartialEq, Debug)]
-#[serde(tag = "state", rename_all = "camelCase")]
+/// What the window shows about updates.
+#[derive(Clone, PartialEq, Debug)]
 pub enum UpdateState {
-    None,
+    /// Not checked yet.
+    NotYet,
+    /// Lumen Setup didn't install this copy, so it doesn't update itself.
+    Never,
+    Checking,
+    Downloading { version: String },
+    /// There was nothing newer, at this time in milliseconds since the epoch.
+    Current { checked: u64 },
+    /// What went wrong, in words for the person.
+    Failed(String),
     /// Downloaded and checked; a restart installs it.
     Ready { version: String },
 }
@@ -35,6 +45,8 @@ pub struct Updater {
     state: Mutex<UpdateState>,
     /// The checked setup waiting to run, once one is ready.
     setup: Mutex<Option<PathBuf>>,
+    /// The person asked to check now.
+    asked: Notify,
 }
 
 /// A release's setup, as picked from the GitHub API.
@@ -48,7 +60,7 @@ struct Download {
 
 impl Updater {
     pub fn new() -> Updater {
-        Updater { state: Mutex::new(UpdateState::None), setup: Mutex::new(None) }
+        Updater { state: Mutex::new(UpdateState::NotYet), setup: Mutex::new(None), asked: Notify::new() }
     }
 
     pub fn state(&self) -> UpdateState {
@@ -58,21 +70,67 @@ impl Updater {
     /// Starts checking in the background, if this copy was installed by Lumen Setup.
     pub fn start(updater: Arc<Updater>, notify: Arc<dyn Fn() + Send + Sync>) {
         if install_dir().is_none() {
+            *updater.state.lock().unwrap() = UpdateState::Never;
             return;
         }
         tokio::spawn(async move {
-            tokio::time::sleep(FIRST_CHECK_AFTER).await;
+            updater.wait(FIRST_CHECK_AFTER).await;
             loop {
-                if let Err(error) = check(&updater, &notify).await {
-                    // Offline, rate limited or GitHub down: try again at the next check.
-                    eprintln!("Lumen update check: {error}");
-                }
+                updater.check(&notify).await;
                 if matches!(updater.state(), UpdateState::Ready { .. }) {
                     break;
                 }
-                tokio::time::sleep(CHECK_EVERY).await;
+                updater.wait(CHECK_EVERY).await;
             }
         });
+    }
+
+    /// Checks now instead of at the next time it is due, unless a check runs already or an update waits.
+    pub fn check_now(&self) {
+        let mut state = self.state.lock().unwrap();
+        if matches!(*state, UpdateState::NotYet | UpdateState::Current { .. } | UpdateState::Failed(_)) {
+            *state = UpdateState::Checking;
+            self.asked.notify_one();
+        }
+    }
+
+    /// Waits until the next check is due, or the person asks for one.
+    async fn wait(&self, due: Duration) {
+        tokio::select! {
+            _ = tokio::time::sleep(due) => {}
+            _ = self.asked.notified() => {}
+        }
+    }
+
+    /// Looks for a newer release and downloads its setup, showing how that goes.
+    async fn check(&self, notify: &Arc<dyn Fn() + Send + Sync>) {
+        let show = |state| {
+            *self.state.lock().unwrap() = state;
+            notify();
+        };
+        log::info!("Checking for updates");
+        show(UpdateState::Checking);
+        // Offline, rate limited or GitHub down: tried again at the next check.
+        let failed = |error: String, told: String| {
+            log::warn!("Update check: {error}");
+            UpdateState::Failed(told)
+        };
+        let state = match newer().await {
+            Ok(None) => UpdateState::Current { checked: now_ms() },
+            Ok(Some((client, download))) => {
+                let version = download.version.clone();
+                show(UpdateState::Downloading { version: version.clone() });
+                match save(&client, &download).await {
+                    Ok(path) => {
+                        *self.setup.lock().unwrap() = Some(path);
+                        UpdateState::Ready { version }
+                    }
+                    Err(error) => failed(error, format!("Couldn't download Lumen {version}. Try again later.")),
+                }
+            }
+            Err(error) => failed(error, "Couldn't check. See if you're online, or try again later.".into()),
+        };
+        show(state);
     }
 
     /// Runs the downloaded setup on Lumen's folder. The caller then closes Lumen, which the setup waits for.
@@ -97,8 +155,23 @@ fn install_dir() -> Option<PathBuf> {
     dir.join(UNINSTALLER).is_file().then(|| dir.to_path_buf())
 }
 
-async fn check(updater: &Updater, notify: &Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
+/// This copy's version.
+fn current() -> String {
+    // For testing a debug build: LUMEN_VERSION=1.0.0 makes the latest release newer than this copy.
+    #[cfg(debug_assertions)]
+    if let Ok(version) = std::env::var("LUMEN_VERSION") {
+        return version;
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// The latest release's setup when it is newer than this copy, with the client to download it.
+async fn newer() -> Result<Option<(reqwest::Client, Download)>, String> {
+    let current = current();
     let client = reqwest::Client::builder()
         .user_agent(format!("Lumen-Desktop/{current}"))
         .https_only(true)
@@ -111,6 +184,7 @@ async fn check(updater: &Updater, notify: &Arc<dyn Fn() + Send + Sync>) -> Resul
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(ANSWER_WITHIN)
         .send()
         .await
         .and_then(|response| response.error_for_status())
@@ -118,22 +192,18 @@ async fn check(updater: &Updater, notify: &Arc<dyn Fn() + Send + Sync>) -> Resul
         .json()
         .await
         .map_err(|error| error.to_string())?;
-    let Some(download) = pick(&release) else { return Ok(()) };
-    if !is_newer(&download.version, &current) {
-        return Ok(());
-    }
+    let download = pick(&release).ok_or("The latest release has no setup Lumen can trust.")?;
+    Ok(is_newer(&download.version, &current).then_some((client, download)))
+}
 
+/// Downloads a release's setup to a folder of its own. Returns where it is.
+async fn save(client: &reqwest::Client, download: &Download) -> Result<PathBuf, String> {
     let folder = std::env::temp_dir().join("Lumen Update");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let path = folder.join(format!("Lumen-Setup-{}.exe", download.version));
-    fetch(&client, &download, &path).await?;
-
-    *updater.setup.lock().unwrap() = Some(path);
-    let ready = UpdateState::Ready { version: download.version };
-    *updater.state.lock().unwrap() = ready;
-    notify();
-    Ok(())
+    fetch(client, download, &path).await?;
+    Ok(path)
 }
 
 /// Downloads the setup to `path` and checks it, deleting it unless it matches.
@@ -239,6 +309,23 @@ mod tests {
         let mut draft = release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, &digest);
         draft["draft"] = json!(true);
         assert_eq!(pick(&draft), None);
+    }
+
+    #[tokio::test]
+    async fn asking_twice_checks_once() {
+        let updater = Updater::new();
+        updater.check_now();
+        updater.check_now();
+        assert_eq!(updater.state(), UpdateState::Checking);
+        let long = Duration::from_secs(60);
+        let soon = Duration::from_millis(20);
+        assert!(tokio::time::timeout(soon, updater.wait(long)).await.is_ok(), "the check that was asked for starts");
+        assert!(tokio::time::timeout(soon, updater.wait(long)).await.is_err(), "and no other follows it");
+
+        let ready = UpdateState::Ready { version: "9.9.9".into() };
+        *updater.state.lock().unwrap() = ready.clone();
+        updater.check_now();
+        assert_eq!(updater.state(), ready);
     }
 
     #[test]

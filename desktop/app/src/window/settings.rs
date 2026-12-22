@@ -1,18 +1,21 @@
 //! The pages that hold Lumen's settings. Every switch takes effect at once; there is nothing to save.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use egui::{pos2, vec2, Align2, Color32, Rect, Ui};
+use egui::{pos2, vec2, Color32, Rect, Ui};
 
 use super::{Request, View};
 use crate::shared::Shared;
 use crate::start::Status;
 use crate::store::{self, Settings};
 use crate::system;
+use crate::ui::ago;
 use crate::ui::form::{Card, Page};
 use crate::ui::shell;
 use crate::ui::theme::{self, *};
-use crate::update::UpdateState;
+use crate::ui::widgets::{self, Kind, Look};
+use crate::update::{self, UpdateState};
 
 pub struct Pages {
     shared: Arc<Shared>,
@@ -264,7 +267,9 @@ impl Pages {
         page.space(ui, 22.0);
         page.subheading(ui, "Version");
         let mut card = Card::begin(ui, page);
-        version(ui, &mut card, &view.update);
+        if version(ui, page, &mut card, &view.update) {
+            requests.push(Request::CheckForUpdates);
+        }
         card.text(ui, "Licence", "GPL-3.0. The Geist font is licensed under the SIL Open Font License 1.1.");
         card.end(ui);
 
@@ -317,17 +322,46 @@ fn start_note(status: &Status) -> Option<(String, Color32)> {
     }
 }
 
-/// Lumen's icon and version, and whether an update waits; the button that installs it is in the side bar.
-fn version(ui: &mut Ui, card: &mut Card, update: &UpdateState) {
-    let rect = card.row(ui, 76.0);
-    let mark = Rect::from_min_size(pos2(rect.min.x + 16.0, rect.center().y - 22.0), vec2(44.0, 44.0));
-    shell::brand_mark(ui, mark);
-    let text = pos2(mark.max.x + 14.0, rect.min.y + 19.0);
-    ui.painter().text(text, Align2::LEFT_TOP, format!("Lumen {}", env!("CARGO_PKG_VERSION")), theme::semibold(15.0), TEXT);
-    let below = text + vec2(0.0, 21.0);
+/// Lumen's icon and version, how looking for updates goes, and a button to look now; the one that installs an update
+/// is in the side bar. Returns true when that button was pressed.
+fn version(ui: &mut Ui, page: &Page, card: &mut Card, update: &UpdateState) -> bool {
+    const LABEL: &str = "Check for updates";
+    const MARK: f32 = 44.0;
     let (state, color) = match update {
+        UpdateState::NotYet => ("New versions are found by themselves.".to_string(), FAINT),
+        UpdateState::Never => ("This copy doesn't update itself. One installed with Lumen Setup does.".to_string(), FAINT),
+        UpdateState::Checking => ("Checking for updates…".to_string(), MUTED),
+        UpdateState::Downloading { version } => (format!("Downloading Lumen {version}…"), MUTED),
+        UpdateState::Current { checked } => {
+            // Keeps "a minute ago" true while the page stays open.
+            ui.ctx().request_repaint_after(Duration::from_secs(30));
+            (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), FAINT)
+        }
+        UpdateState::Failed(message) => (message.clone(), DANGER),
         UpdateState::Ready { version } => (format!("Lumen {version} is ready to install"), AMBER),
-        _ => ("Up to date. New versions are found by themselves.".to_string(), FAINT),
     };
-    ui.painter().text(below, Align2::LEFT_TOP, state, theme::regular(12.5), color);
+    let look = Look::small(Kind::Ghost);
+    let offered = !matches!(update, UpdateState::Never | UpdateState::Ready { .. });
+    let button = if offered { vec2(widgets::button_width(ui, LABEL, &look), look.height) } else { vec2(0.0, 0.0) };
+    // In a narrow window the button goes below the text.
+    let below = offered && page.width < 440.0;
+    let beside = if offered && !below { button.x + 16.0 } else { 0.0 };
+    let left = 16.0 + MARK + 14.0;
+    let width = page.width - left - 16.0 - beside;
+    let title = ui.painter().layout(format!("Lumen {}", env!("CARGO_PKG_VERSION")), theme::semibold(15.0), TEXT, width);
+    let state = ui.painter().layout(state, theme::regular(12.5), color, width);
+    let texts = title.size().y + 3.0 + state.size().y;
+    let rect = card.row(ui, (texts + 36.0).max(76.0) + if below { button.y + 4.0 } else { 0.0 });
+    let middle = if below { rect.center().y - (button.y + 4.0) / 2.0 } else { rect.center().y };
+    shell::brand_mark(ui, Rect::from_min_size(pos2(rect.min.x + 16.0, middle - MARK / 2.0), vec2(MARK, MARK)));
+    let text = pos2(rect.min.x + left, middle - texts / 2.0);
+    let under = text + vec2(0.0, title.size().y + 3.0);
+    ui.painter().galley(text, title, TEXT);
+    ui.painter().galley(under, state, color);
+    if !offered {
+        return false;
+    }
+    let at = if below { pos2(text.x, rect.max.y - 16.0 - button.y) } else { pos2(rect.max.x - 14.0 - button.x, middle - button.y / 2.0) };
+    let busy = matches!(update, UpdateState::Checking | UpdateState::Downloading { .. });
+    widgets::button_in(ui, Rect::from_min_size(at, button), LABEL, &look, !busy).clicked()
 }
