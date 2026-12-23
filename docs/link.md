@@ -60,8 +60,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
 for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
-after entering the PIN during screen sharing, or straight from the **Phones** page on the PC without sharing the
-screen. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+after entering the PIN during screen sharing, or straight from **Add phone** on the **Phones** page on the PC without sharing the
+screen. The main **Phones** list shows saved phones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
 the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
 phone and that PC know the hash. "key" below means that hash.
 
