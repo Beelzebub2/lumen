@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-23
+
 ### Added
 
 - The desktop app for Linux, as packages for Ubuntu 24.04, Debian 13 and Fedora 40 or later, on Wayland and X11. It does what the app for Windows does, except for the panel in the Start menu: phones in their own windows with sound and control, notifications, the shared clipboard, the PC's sound on the phone and the PC's screen on the phone.
@@ -124,7 +126,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0
