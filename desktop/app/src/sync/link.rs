@@ -99,7 +99,9 @@ impl Links {
             model: String::new(),
             system: crate::system::NAME.into(),
             app: env!("CARGO_PKG_VERSION").into(),
-            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::RING, features::SPEAKER]
+                .map(String::from)
+                .to_vec(),
             look: None,
         };
         let links = Arc::new(Links {

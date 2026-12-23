@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -14,23 +15,34 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 
 /** What linking needs from Android besides notifications: battery and Do Not Disturb, the clipboard, ringing, and being found on the network. */
-final class PhoneLink {
+public final class PhoneLink {
 
     private static final String TAG = "LumenLink";
     private static final String SERVICE_TYPE = "_lumen._tcp";
     private static final int MAX_NAME_LENGTH = 40;
     private static final long RING_FOR_MS = 30_000;
+    private static final String CLIP_LABEL = "Lumen";
+    /** ClipDescription.EXTRA_IS_SENSITIVE. Android itself knows it since 13, but password managers set it before too. */
+    private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
 
     private static Context context;
     private static final Handler main = new Handler(Looper.getMainLooper());
+    /** Apart from `main`, which stopping the ringing empties. */
+    private static final Handler clips = new Handler(Looper.getMainLooper());
+    /** When what was copied last was copied: Android stamps every copy, even of the same text. */
+    private static volatile long lastCopy;
+    private static volatile long clipSetAt;
     private static Ringtone ringtone;
     private static int volumeBefore = -1;
     private static NsdManager.RegistrationListener registration;
@@ -62,32 +74,82 @@ final class PhoneLink {
         Bridge.status(level, charging, dnd);
     }
 
-    /** Puts a PC's copied text on the clipboard; marked sensitive, Android keeps it out of previews. */
-    static void setClip(String text, boolean sensitive) {
-        main.post(() -> {
-            ClipData clip = ClipData.newPlainText("Lumen", text);
-            if (sensitive && Build.VERSION.SDK_INT >= 33) {
-                PersistableBundle extras = new PersistableBundle();
-                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
-                clip.getDescription().setExtras(extras);
-            }
-            context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-        });
+    /** Puts text on the clipboard, from the PC called `pc` unless that is null. */
+    static void setClip(String text, boolean sensitive, String pc) {
+        clips.post(() -> putClip(ClipData.newPlainText(CLIP_LABEL, text), sensitive, pc));
     }
 
-    /** Sends the clipboard's text to linked PCs. Android lets an app read it only while it is on screen. */
-    static void readClip() {
+    /** Puts a PC's copied picture on the clipboard: the bytes of a PNG or JPEG file. */
+    static void setPicture(byte[] file, boolean sensitive, String pc) {
+        Uri address = ClipPictures.keep(context, file);
+        if (address == null) return;
+        clips.post(() -> putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc));
+    }
+
+    private static void putClip(ClipData clip, boolean sensitive, String pc) {
+        PersistableBundle extras = new PersistableBundle();
+        // Android keeps sensitive copies out of previews.
+        if (sensitive) extras.putBoolean(SENSITIVE, true);
+        if (pc != null && Build.VERSION.SDK_INT >= 34) extras.putBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, true);
+        if (!extras.isEmpty()) clip.getDescription().setExtras(extras);
+        clipSetAt = SystemClock.uptimeMillis();
+        context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+        if (pc != null && !showsCopies()) say(context.getString(R.string.clip_from_pc, pc));
+    }
+
+    /** When Lumen last put something on the clipboard itself, on the clock of SystemClock.uptimeMillis(). */
+    public static long clipSetAt() {
+        return clipSetAt;
+    }
+
+    /** Whether Android shows a preview of every copy by itself. Samsung's phones leave it out. */
+    private static boolean showsCopies() {
+        return Build.VERSION.SDK_INT >= 33 && !"samsung".equalsIgnoreCase(Build.MANUFACTURER);
+    }
+
+    /**
+     * Sends what was copied last to linked PCs, unless they have it. Android lets an app read the clipboard only
+     * while one of its windows has the focus: Lumen's own, or the one CopyWatch opens for a moment. Android 12 and
+     * later then says "Lumen pasted from your clipboard"; before that, Lumen says where the copy went. Call it on the
+     * main thread.
+     */
+    public static void readClip() {
+        int wanted = Bridge.clipWanted();
+        if (wanted == 0) return;
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-        if (!clipboard.hasPrimaryClip()) return;
+        ClipDescription about = clipboard.getPrimaryClipDescription();
+        if (about == null || about.getTimestamp() == lastCopy) return;
+        long copy = about.getTimestamp();
+        lastCopy = copy;
+        boolean sensitive = about.getExtras() != null && about.getExtras().getBoolean(SENSITIVE, false);
+        // Passwords that stay here are not even read.
+        if (sensitive && wanted == 1) return;
         ClipData clip = clipboard.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
-        CharSequence text = clip.getItemAt(0).coerceToText(context);
-        if (text == null || text.length() == 0) return;
-        boolean sensitive = false;
-        if (Build.VERSION.SDK_INT >= 33 && clip.getDescription().getExtras() != null) {
-            sensitive = clip.getDescription().getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false);
+        ClipData.Item item = clip.getItemAt(0);
+        Uri address = item.getUri();
+        boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
+        if (file && about.hasMimeType("image/*")) {
+            // A PC's own picture does not go back.
+            if (ClipPictures.authority(context).equals(address.getAuthority())) return;
+            new Thread(() -> {
+                byte[] picture = ClipPictures.read(context, address);
+                // Something else may have been copied in the meantime.
+                if (picture != null && lastCopy == copy) sentTo(Bridge.clipCopied(null, picture, sensitive));
+            }, "lumen-picture").start();
+            return;
         }
-        Bridge.clipCopied(text.toString(), sensitive);
+        CharSequence text = file ? item.getText() : item.coerceToText(context);
+        if (text != null && text.length() > 0) sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+    }
+
+    private static void sentTo(String pcs) {
+        if (pcs != null && Build.VERSION.SDK_INT < 31) clips.post(() -> say(context.getString(R.string.clip_to_pc, pcs)));
+    }
+
+    /** A short message at the bottom of the screen. */
+    private static void say(String message) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
     }
 
     /** Rings at full alarm volume, to find the phone, for 30 seconds or until stopped. */

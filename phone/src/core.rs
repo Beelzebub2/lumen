@@ -92,6 +92,10 @@ pub struct LinkedPc {
     pub name: String,
     /// It can send its sound.
     pub plays: bool,
+    /// It wants what is copied on this phone.
+    pub copies: bool,
+    /// It takes copied pictures, not only text.
+    pub pictures: bool,
 }
 
 /// Something for linked PCs.
@@ -118,8 +122,6 @@ pub struct LinkState {
     pub icons: std::collections::HashMap<String, String>,
     /// The text a PC last put on the clipboard, not to be sent back.
     pub from_pc: Option<String>,
-    /// The text last read from the clipboard.
-    pub copied: Option<String>,
     /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
     pub shared: Option<(Instant, String)>,
 }

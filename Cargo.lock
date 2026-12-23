@@ -2697,6 +2697,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3065,6 +3067,7 @@ dependencies = [
  "gstreamer-app",
  "gstreamer-video",
  "if-addrs 0.16.0",
+ "image",
  "ksni",
  "libc",
  "log",

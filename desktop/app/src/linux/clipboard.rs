@@ -5,13 +5,14 @@
 //! one of those there.
 //!
 //! Password managers mark what they copy so clipboard tools leave it alone; Lumen honours that mark when asked to, and
-//! marks sensitive text from a phone the same way.
+//! marks sensitive copies from a phone the same way.
 
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use arboard::SetExtLinux;
+use arboard::{ImageData, SetExtLinux};
+use image::RgbaImage;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, Proxy, QueueHandle};
@@ -21,6 +22,8 @@ use wl_clipboard_rs::paste::{self, ClipboardType, MimeType, Seat};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, EventMask, WindowClass};
 use x11rb::protocol::Event;
+
+use super::picture::{self, Copied};
 
 /// The most text sent in one go; longer copies are not shared.
 pub const MAX_TEXT: usize = 256 * 1024;
@@ -36,11 +39,11 @@ const PLAIN_TEXT: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/
 /// How long another program gets to hand over what it copied.
 const PATIENCE: Duration = Duration::from_millis(800);
 
-/// Who puts text on the clipboard. The desktop does not tell, so there is nothing to know about it.
+/// Who puts something on the clipboard. The desktop does not tell, so there is nothing to know about it.
 #[derive(Clone, Copy)]
 pub struct Owner;
 
-/// Whether Lumen put the current content there. The desktop does not say: the text itself has to tell.
+/// Whether Lumen put the current content there. The desktop does not say: the content itself has to tell.
 pub fn owned_by(_owner: Owner) -> bool {
     false
 }
@@ -68,16 +71,45 @@ fn with_clipboard<T>(act: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arbo
     act(held.insert(clipboard))
 }
 
-/// The clipboard's text, unless there is none, it is too long, or `skip_secret` is set and it is marked secret.
-pub fn read_text(skip_secret: bool) -> Option<String> {
+/// What was copied.
+pub enum Content {
+    Text(String),
+    Picture(Copied),
+}
+
+/// What the clipboard holds, unless it is nothing Lumen shares, it is too large, or `skip_secret` is set and it is
+/// marked secret. What a program offers as text and as a picture, such as cells of a table, counts as text.
+pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
     // The program that copied hands the text over, and it may take its time: the window does not wait for that.
     let (sender, answer) = std::sync::mpsc::channel();
     let reading = std::thread::Builder::new().name("lumen-paste".into()).spawn(move || {
-        let text = if skip_secret && marked_secret() { None } else { plain_text() };
-        let _ = sender.send(text);
+        let content = if skip_secret && marked_secret() {
+            None
+        } else {
+            match plain_text() {
+                Some(text) => (!text.is_empty() && text.len() <= MAX_TEXT).then_some(Content::Text(text)),
+                None => (pictures && holds_picture()).then(|| Content::Picture(Copied::now())),
+            }
+        };
+        let _ = sender.send(content);
     });
     reading.ok()?;
-    answer.recv_timeout(PATIENCE).ok()?.filter(|text| !text.is_empty() && text.len() <= MAX_TEXT)
+    let content = answer.recv_timeout(PATIENCE).ok()??;
+    if matches!(content, Content::Text(_)) {
+        picture::forget();
+    }
+    Some(content)
+}
+
+/// Whether there may be a picture. Only on Wayland can one ask without fetching it.
+fn holds_picture() -> bool {
+    !controls() || paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified).is_ok_and(|types| types.contains("image/png"))
+}
+
+/// The picture on the clipboard. It takes as long as the program it was copied in does.
+pub fn picture() -> Option<RgbaImage> {
+    let picture = with_clipboard(arboard::Clipboard::get_image).ok()?;
+    RgbaImage::from_raw(picture.width as u32, picture.height as u32, picture.bytes.into_owned())
 }
 
 fn plain_text() -> Option<String> {
@@ -104,6 +136,17 @@ pub fn write_text(_owner: Owner, text: &str, sensitive: bool) -> bool {
         if sensitive { set.exclude_from_history().text(text) } else { set.text(text) }
     });
     written.inspect_err(|error| log::warn!("Could not copy what the phone sent: {error}")).is_ok()
+}
+
+/// Puts a phone's picture on the clipboard, marked in the same way when it is sensitive.
+pub fn write_picture(_owner: Owner, _file: &[u8], picture: &RgbaImage, sensitive: bool) -> bool {
+    picture::remember(picture);
+    let data = ImageData { width: picture.width() as usize, height: picture.height() as usize, bytes: picture.as_raw().into() };
+    let written = with_clipboard(|clipboard| {
+        let set = clipboard.set();
+        if sensitive { set.exclude_from_history().image(data) } else { set.image(data) }
+    });
+    written.inspect_err(|error| log::warn!("Could not copy the phone's picture: {error}")).is_ok()
 }
 
 /// Whether a password manager asked clipboard tools to leave the current content alone.

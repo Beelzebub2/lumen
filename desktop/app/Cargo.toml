@@ -58,6 +58,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
   "Win32_System_WinRT",
   "Win32_System_WinRT_Direct3D11",
   "Win32_System_WinRT_Graphics_Capture",
@@ -70,6 +71,7 @@ windows = { version = "0.62", features = [
   "Win32_System_DataExchange",
   "Win32_System_Memory",
   "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops",
   "Win32_System_LibraryLoader",
   "UI_Notifications",
   "Data_Xml_Dom",
@@ -90,7 +92,8 @@ pipewire = "0.10"
 zbus = "5"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "screencast"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 wl-clipboard-rs = "0.9"
 x11rb = { version = "0.13", features = ["xfixes"] }
 wayland-client = "0.31"

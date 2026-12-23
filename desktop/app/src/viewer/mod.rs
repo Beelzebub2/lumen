@@ -192,6 +192,12 @@ impl Viewer {
             .with_title(format!("{} · Lumen", phone.name))
             .with_inner_size(LogicalSize::new(420.0, 860.0))
             .with_min_inner_size(LogicalSize::new(240.0, 240.0));
+        // X11 desktops only leave a window where Lumen puts it when it had a place from the start.
+        #[cfg(target_os = "linux")]
+        let attributes = match event_loop.primary_monitor() {
+            Some(monitor) => attributes.with_position(monitor.position()),
+            None => attributes,
+        };
         let shell = Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())?;
         first_size(&shell.window);
         let settings = shared.store.get();

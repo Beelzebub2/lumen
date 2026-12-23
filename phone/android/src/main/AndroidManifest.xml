@@ -84,13 +84,20 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
             android:exported="false" />
 
+        <!-- A picture copied on a PC, for the app it is pasted into. The clipboard gives that app the right to read it. -->
+        <provider
+            android:name=".ClipPictures"
+            android:authorities="${applicationId}.clip"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- The package installer reports back here on updates Lumen started. -->
         <receiver
             android:name=".Updates$Receiver"
             android:exported="false" />
 
-        <!-- Control from the PC: taps, swipes, keys and typing. Off until the person turns it on in Android's
-             Accessibility settings; only the system can bind it. -->
+        <!-- Control from the PC: taps, swipes, keys and typing; and noticing copies for clipboard sync. Off until the
+             person turns it on in Android's Accessibility settings; only the system can bind it. -->
         <service
             android:name=".control.ControlService"
             android:exported="false"

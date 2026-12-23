@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn both_sides_read_each_other() {
         let (mut pc, mut phone) = link(KEY, KEY).unwrap();
-        let clip = Message::Clip(Clip { text: "hello from the PC".into(), sensitive: false });
+        let clip = Message::Clip(Clip::text("hello from the PC", false));
         assert_eq!(phone.open(&pc.seal(&clip)).unwrap(), clip);
         let status = Message::Status(Status { battery: Some(64), charging: false, dnd: true });
         assert_eq!(pc.open(&phone.seal(&status)).unwrap(), status);

@@ -171,8 +171,13 @@ impl Pipeline {
                 if let Some(problem) = self.problem() {
                     return Err(problem);
                 }
-                // It keeps this many: waiting for them would only make every picture late.
-                self.kept = self.kept.max(self.inside.len());
+                if self.decoded == 0 {
+                    // Nothing to start from yet: what went in is lost, not kept.
+                    self.inside.clear();
+                } else {
+                    // It keeps this many: waiting for them would only make every picture late.
+                    self.kept = self.kept.max(self.inside.len());
+                }
                 break;
             };
             let (frame, time) = picture(&sample)?;

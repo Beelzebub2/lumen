@@ -220,6 +220,11 @@ fn work(bus: &Connection, lives: &Lives, job: Job) -> zbus::Result<()> {
 /// What the person does with the notifications.
 fn listen(bus: &Connection, lives: &Lives, events: &Events) -> zbus::Result<()> {
     let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(NAME)?.path(PATH)?.build();
+    let desktop = Proxy::new(bus, NAME, PATH, NAME)?;
+    // Most desktops take a notification away once it was used, but not all.
+    let used = |id: u32| {
+        let _ = desktop.call_noreply("CloseNotification", &(id,));
+    };
     for message in MessageIterator::for_match_rule(rule, bus, None)? {
         let message = message?;
         let (header, body) = (message.header(), message.body());
@@ -240,6 +245,7 @@ fn listen(bus: &Connection, lives: &Lives, events: &Events) -> zbus::Result<()> 
                     action => Some(action.strip_prefix("act:")?.parse::<usize>().ok()?),
                 };
                 let Live { phone, key, .. } = lives.lock().unwrap().remove(&id)?;
+                used(id);
                 Some(match index {
                     Some(index) => ToastEvent::Act { phone, key, index, reply: None },
                     None => ToastEvent::Open { phone, key },
@@ -247,6 +253,7 @@ fn listen(bus: &Connection, lives: &Lives, events: &Events) -> zbus::Result<()> 
             }),
             "NotificationReplied" => body.deserialize::<(u32, String)>().ok().and_then(|(id, text)| {
                 let Live { phone, key, reply } = lives.lock().unwrap().remove(&id)?;
+                used(id);
                 Some(ToastEvent::Act { phone, key, index: reply?, reply: Some(text).filter(|text| !text.trim().is_empty()) })
             }),
             "NotificationClosed" => body.deserialize::<(u32, u32)>().ok().and_then(|(id, reason)| {

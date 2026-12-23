@@ -2,8 +2,9 @@
 //! way the phone app does, then plays a short script: hello, battery, a chat notification with a reply box, a
 //! copied text, a sensitive notification, and removing the first notification. It prints what the PC sends, and counts
 //! the sound. With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it
-//! says it shares its screen, though there is no picture to open. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
-//! `Look`) say what it looks like.
+//! says it shares its screen, though there is no picture to open. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it
+//! copies that picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc".
+//! FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see `Look`) say what it looks like.
 //!
 //! cargo run -p lumen-link --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
@@ -93,6 +94,11 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
         sensitive: true,
         ..Default::default()
     };
+    let picture = std::env::var("FAKE_PHONE_PICTURE").ok();
+    let mut features = [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec();
+    if picture.is_some() {
+        features.push(features::PICTURES.into());
+    }
     let script: Vec<(u64, Message)> = vec![
         (
             0,
@@ -101,13 +107,13 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                 model: std::env::var("FAKE_PHONE_MODEL").unwrap_or_else(|_| "Fake Phone 1".into()),
                 system: "Android 14".into(),
                 app: "1.2.1".into(),
-                features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+                features,
                 look: std::env::var("FAKE_PHONE_LOOK").ok().map(|look| serde_json::from_str(&look).expect("FAKE_PHONE_LOOK is a Look")),
             }),
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
         (3, Message::Notification(chat.clone())),
-        (6, Message::Clip(Clip { text: "Copied on the fake phone".into(), sensitive: false })),
+        (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
         (9, Message::Notification(code)),
         (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
         (40, Message::NotificationRemoved { key: chat.key.clone() }),
@@ -115,6 +121,11 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
     let mut script = script;
     if std::env::var_os("FAKE_PHONE_SPEAKER").is_some() {
         script.insert(2, (2, Message::Speaker { on: true }));
+    }
+    if let Some(path) = &picture {
+        let file = std::fs::read(path).expect("FAKE_PHONE_PICTURE is a file");
+        script.push((8, Message::Clip(Clip::picture(&file, false).expect("FAKE_PHONE_PICTURE is a PNG or JPEG, not too large"))));
+        script.sort_by_key(|(at, _)| *at);
     }
     let start = tokio::time::Instant::now();
     let mut script = script.into_iter().peekable();
@@ -135,6 +146,13 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                             println!("from PC: {packets} sound packets, {size} bytes");
                         }
                     }
+                    Ok(Message::Clip(clip)) if clip.picture.is_some() => {
+                        let file = clip.picture_file().ok_or("the PC's picture is none")?;
+                        println!("from PC: a picture, {} bytes", file.len());
+                        if let Some(path) = &picture {
+                            std::fs::write(format!("{path}.from-pc"), file).map_err(|error| error.to_string())?;
+                        }
+                    }
                     Ok(message) => println!("from PC: {message:?}"),
                     Err(error) => return Err(error.to_string()),
                 },
@@ -144,7 +162,10 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
             },
             _ = tokio::time::sleep_until(next_at) => {
                 let (_, message) = script.next().unwrap();
-                println!("to PC: {message:?}");
+                match &message {
+                    Message::Clip(clip) if clip.picture.is_some() => println!("to PC: a picture"),
+                    message => println!("to PC: {message:?}"),
+                }
                 ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
             }
             _ = ping.tick() => {

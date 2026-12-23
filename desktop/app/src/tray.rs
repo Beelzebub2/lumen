@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_NULL, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::sync::clipboard;
+
 pub use crate::events::{TrayEvent, TrayPhone};
 
 /// The icon's callback message.
@@ -74,8 +76,8 @@ impl Tray {
         }
     }
 
-    pub fn window(&self) -> HWND {
-        self.window
+    pub fn window(&self) -> clipboard::Owner {
+        clipboard::Owner(self.window)
     }
 
     /// The linked phones the menu lists.
