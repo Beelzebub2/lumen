@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lumen_link::message::{base64, features, Clip};
 use lumen_link::{Message, Notification};
@@ -82,6 +82,11 @@ fn recent(settings: &Settings, notification: &Notification, locked: bool, presen
     Some(Recent { key: notification.key.clone(), title: short(title), text: short(text), icon })
 }
 
+/// Counts one more copy, and says which it is.
+fn next_copy(copies: &AtomicU64) -> u64 {
+    copies.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 fn hash(value: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
@@ -109,7 +114,7 @@ pub struct Hub {
     pub presenting: bool,
     /// What was last sent from this PC's clipboard or came from a phone, as a hash, so the same copy is not sent
     /// twice.
-    last_copy: Option<u64>,
+    last_copy: Arc<Mutex<Option<u64>>>,
     /// Counts copies either way. A picture takes a moment to convert: by then a newer copy may have taken its place.
     copies: Arc<AtomicU64>,
     icons: Option<PathBuf>,
@@ -133,7 +138,7 @@ impl Hub {
             history: VecDeque::new(),
             locked: false,
             presenting: false,
-            last_copy: None,
+            last_copy: Arc::default(),
             copies: Arc::default(),
             icons,
         };
@@ -256,40 +261,48 @@ impl Hub {
             return;
         }
         let phones = self.takes_pictures();
-        let Some(content) = clipboard::read(settings.clipboard_skip_secret, !phones.is_empty()) else { return };
-        let copy = match &content {
-            Content::Text(text) => hash(text),
-            Content::Picture(copied) => hash(copied),
-        };
-        if self.last_copy == Some(copy) {
-            return;
-        }
-        let turn = self.next_copy();
-        match content {
-            Content::Text(text) => {
-                if self.links.broadcast(&Message::Clip(Clip::text(text, false))) > 0 {
-                    self.last_copy = Some(copy);
+        let (links, copies, last_copy) = (Arc::clone(&self.links), Arc::clone(&self.copies), Arc::clone(&self.last_copy));
+        let share = move || {
+            let Some(content) = clipboard::read(settings.clipboard_skip_secret, !phones.is_empty()) else { return };
+            let copy = match &content {
+                Content::Text(text) => hash(text),
+                Content::Picture(copied) => hash(copied),
+            };
+            if *last_copy.lock().unwrap() == Some(copy) {
+                return;
+            }
+            let turn = next_copy(&copies);
+            match content {
+                Content::Text(text) => {
+                    if links.broadcast(&Message::Clip(Clip::text(text, false))) > 0 {
+                        *last_copy.lock().unwrap() = Some(copy);
+                    }
+                }
+                Content::Picture(copied) => {
+                    *last_copy.lock().unwrap() = Some(copy);
+                    std::thread::spawn(move || {
+                        let Some(clip) = picture::to_send(&copied).and_then(|file| Clip::picture(&file, false)) else { return };
+                        if copies.load(Ordering::Relaxed) == turn {
+                            for phone in phones {
+                                links.send(&phone, Message::Clip(clip.clone()));
+                            }
+                        }
+                    });
                 }
             }
-            Content::Picture(copied) => {
-                self.last_copy = Some(copy);
-                let (links, copies) = (Arc::clone(&self.links), Arc::clone(&self.copies));
-                std::thread::spawn(move || {
-                    let Some(clip) = picture::to_send(&copied).and_then(|file| Clip::picture(&file, false)) else { return };
-                    if copies.load(Ordering::Relaxed) == turn {
-                        for phone in phones {
-                            links.send(&phone, Message::Clip(clip.clone()));
-                        }
-                    }
-                });
-            }
+        };
+        // On Linux the program that copied hands it over in its own time. Lumen's windows don't wait for that.
+        if cfg!(target_os = "linux") {
+            std::thread::spawn(share);
+        } else {
+            share();
         }
     }
 
     /// Puts what was copied on a phone on this PC's clipboard.
     fn take_copy(&mut self, clip: Clip) {
         if clip.picture.is_some() {
-            let turn = self.next_copy();
+            let turn = next_copy(&self.copies);
             let (copies, window) = (Arc::clone(&self.copies), self.window);
             std::thread::spawn(move || {
                 let Some(file) = clip.picture_file() else { return };
@@ -298,18 +311,15 @@ impl Hub {
                     clipboard::write_picture(window, &file, &paste, clip.sensitive);
                 }
             });
-            self.last_copy = None;
+            *self.last_copy.lock().unwrap() = None;
         } else if !clip.text.is_empty() && clip.text.len() <= clipboard::MAX_TEXT {
-            self.next_copy();
-            if clipboard::write_text(self.window, &clip.text, clip.sensitive) {
-                // Copying it back to the phone would only echo it.
-                self.last_copy = Some(hash(&clip.text));
+            next_copy(&self.copies);
+            // Copying it back to the phone would only echo it. This is known before the clipboard says it changed.
+            let before = self.last_copy.lock().unwrap().replace(hash(&clip.text));
+            if !clipboard::write_text(self.window, &clip.text, clip.sensitive) {
+                *self.last_copy.lock().unwrap() = before;
             }
         }
-    }
-
-    fn next_copy(&self) -> u64 {
-        self.copies.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// The linked phones that take pictures.
