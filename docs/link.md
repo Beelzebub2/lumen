@@ -12,12 +12,12 @@ The handshake below describes direct Link v1. [Remote Link](remote-link.md) uses
 
 | Feature | Phone | PC |
 | --- | --- | --- |
-| Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as Windows notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
+| Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as the PC's own notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
 | Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
 | Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's card in Lumen's window and in the notification-area menu |
 | Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's card, and in the notification-area menu |
-| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what Windows plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
+| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Screen | Unchanged at home: Go live, Show this PC, control. On another network, a saved PC watches over the remote link, with a smaller picture | Opens a phone that is away from its card, and follows it when it comes home |
 
 Later, on the same connection: files both ways, text messages (SMS), calls, photos. The protocol keeps unknown
@@ -175,7 +175,7 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
 ## Code
 
 - `link/`: the protocol both apps use: messages, the handshake and the encrypted frames. No platform code, so the
-  Android app (Rust) and the Windows app share it.
+  Android app (Rust) and the desktop app share it.
 - `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
   feeding the clipboard and notifications modules.
 - `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
@@ -192,4 +192,4 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
 - `link/src/remote.rs`: a device's place on a server, and signing in. `link/src/door.rs`: the way through a server for
   video. `relay/`: the server.
 - `link/examples/fake_phone.rs`: a pretend phone for testing the PC without a device.
-- `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the Windows app.
+- `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the desktop app.

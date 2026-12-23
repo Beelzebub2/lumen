@@ -98,6 +98,12 @@ pub struct Phones {
 }
 
 impl Phones {
+    /// Lumen's window was opened again, under this id.
+    #[cfg(target_os = "linux")]
+    pub fn moved(&mut self, window_id: winit::window::WindowId) {
+        self.window_id = window_id;
+    }
+
     pub fn new(shared: Arc<Shared>, window_id: winit::window::WindowId) -> Phones {
         Phones {
             remote: HashMap::new(),
@@ -430,7 +436,9 @@ impl Phones {
             let detail = "Sign in there and type this code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.";
             if card.button(ui, &control, &format!("GitHub code: {code}"), detail, "Copy and open GitHub", true) {
                 ui.ctx().copy_text(code.clone());
-                crate::system::open_page(lumen_link::relay::SIGN_IN_PAGE);
+                if let Err(error) = crate::system::open_page(lumen_link::relay::SIGN_IN_PAGE) {
+                    log::info!("Could not open the sign-in page: {error}");
+                }
             }
             if card.button(ui, &format!("{control}-cancel"), "Waiting for GitHub", "This goes on by itself once you are done there.", "Cancel", true) {
                 if let Some(task) = form.task.take() {

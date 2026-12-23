@@ -18,6 +18,7 @@ use winit::window::{Fullscreen, Window, WindowLevel};
 
 use crate::discovery::Phone;
 use crate::gfx::video::Frame;
+use crate::media::h264;
 use crate::media::sound::{Layout, Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Path, Route, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
@@ -72,8 +73,8 @@ enum Message {
     Event(Event),
     Ended(End),
     Saved(Result<std::path::PathBuf, String>),
-    /// What Windows' picker returned: a screen or window to show on the phone, or `None` when it was closed.
-    Picked(Option<windows::Graphics::Capture::GraphicsCaptureItem>),
+    /// What the system's picker returned: a screen or window to show on the phone, or `None` when it was closed.
+    Picked(Option<capture::Item>),
 }
 
 /// Hands the session's video to the decoder thread.
@@ -188,7 +189,7 @@ struct State {
     typing: bool,
     /// The phone offered a slot for this PC's screen on this connection.
     present_ready: bool,
-    /// Windows' picker is open.
+    /// The system's picker is open.
     picking: bool,
     /// This PC's screen or window, showing on the phone.
     presenter: Option<Presenter>,
@@ -200,6 +201,12 @@ impl Viewer {
             .with_title(format!("{} · Lumen", phone.name))
             .with_inner_size(LogicalSize::new(420.0, 860.0))
             .with_min_inner_size(LogicalSize::new(240.0, 240.0));
+        // X11 desktops only leave a window where Lumen puts it when it had a place from the start.
+        #[cfg(target_os = "linux")]
+        let attributes = match event_loop.primary_monitor() {
+            Some(monitor) => attributes.with_position(monitor.position()),
+            None => attributes,
+        };
         let shell = Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())?;
         first_size(&shell.window);
         let settings = shared.store.get();
@@ -715,15 +722,14 @@ impl State {
         }
         #[cfg(debug_assertions)]
         if let Ok(title) = std::env::var("LUMEN_PRESENT_WINDOW") {
-            // Tests show a known window instead of asking Windows' picker.
+            // Tests show a known window instead of asking the picker.
             return self.start_presenting(capture::window_titled(&title));
         }
-        let Some(hwnd) = system::hwnd(window) else { return };
         let sender = self.messages.0.clone();
         let generation = self.generation;
         let proxy = self.shared.proxy.clone();
         let window_id = self.window_id;
-        let opened = capture::pick(hwnd, move |item| {
+        let opened = capture::pick(window, move |item| {
             let _ = sender.send((generation, Message::Picked(item)));
             let _ = proxy.send_event(UserEvent::Wake(window_id));
         });
@@ -736,7 +742,7 @@ impl State {
         }
     }
 
-    fn start_presenting(&mut self, item: Option<windows::Graphics::Capture::GraphicsCaptureItem>) {
+    fn start_presenting(&mut self, item: Option<capture::Item>) {
         // The picker was closed, or the connection changed while it was open.
         let Some(item) = item else { return };
         let Some(commands) = self.commands.clone() else { return };
@@ -1031,7 +1037,8 @@ impl State {
         }
         let scale = window.scale_factor() as f32;
         let inner = window.inner_size();
-        let Ok(outer) = window.outer_position() else { return };
+        // Wayland tells no one where a window is, and places it by itself.
+        let outer = window.outer_position().unwrap_or_default();
         let current = vec2(inner.width as f32 / scale, inner.height as f32 / scale);
         let room = work_area(window, scale);
         // The controls go on the right of an upright picture and below a wide one.
@@ -1061,6 +1068,9 @@ impl State {
     }
 
     fn toggle_on_top(&mut self, window: &Window) {
+        if !system::keeps_on_top(window) {
+            return;
+        }
         self.on_top = !self.on_top;
         window.set_window_level(if self.on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal });
     }
@@ -1081,7 +1091,7 @@ impl State {
         let window = self.window_id;
         let generation = self.generation;
         std::thread::spawn(move || {
-            let result = crate::gfx::capture::save_png(&path, width, height, &pixels).map(|_| path).map_err(|error| error.to_string());
+            let result = crate::picture::save_png(&path, width, height, &pixels).map(|_| path).map_err(|error| error.to_string());
             let _ = sender.send((generation, Message::Saved(result)));
             let _ = proxy.send_event(UserEvent::Wake(window));
         });
@@ -1160,7 +1170,7 @@ impl State {
             );
         }
         let title = format!("{}", self.name);
-        let bar = TitleBar { title: &title, height: TITLE, pin: Some(self.on_top), maximize: true, brand: false };
+        let bar = TitleBar { title: &title, height: TITLE, pin: system::keeps_on_top(window).then_some(self.on_top), maximize: true, brand: false };
         let action = ui
             .scope(|ui| {
                 ui.set_opacity(opacity);
@@ -1810,7 +1820,7 @@ impl State {
             ("Display", display),
             ("Bitrate", format!("{:.1} Mbps", self.meter.bitrate)),
             ("Codec", if welcome.codec.is_empty() { "H.264".into() } else { welcome.codec.clone() }),
-            ("Decoder", if self.counters.on_gpu.load(Ordering::Relaxed) { "Media Foundation · GPU".into() } else { "Media Foundation · CPU".into() }),
+            ("Decoder", format!("{} · {}", h264::NAME, if self.counters.on_gpu.load(Ordering::Relaxed) { "GPU" } else { "CPU" })),
             ("Sound", match (self.sound_on, self.output.is_some()) {
                 (false, _) => "Off on the phone".into(),
                 (true, false) => "No speakers found".into(),
@@ -2030,8 +2040,8 @@ fn file_safe(name: &str) -> String {
 
 /// Local date and time for a file name, like 2026-12-16 18.04.31.
 fn timestamp() -> String {
-    let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond)
+    let [year, month, day, hour, minute, second] = system::local_time();
+    format!("{year:04}-{month:02}-{day:02} {hour:02}.{minute:02}.{second:02}")
 }
 
 #[cfg(test)]

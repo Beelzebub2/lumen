@@ -1,7 +1,7 @@
 [package]
 name = "lumen-kit"
 version = "1.6.0"
-description = "What Lumen's windows share: drawing with Direct3D 11, the window frame, the theme and the controls"
+description = "What Lumen's windows share: drawing with the graphics card, the window frame, the theme and the controls"
 license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.89"
@@ -36,3 +36,10 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = "0.30"
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "links", "wayland", "x11"] }
+egui_glow = { version = "0.38", default-features = false }
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland", "x11"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "wayland", "x11"] }

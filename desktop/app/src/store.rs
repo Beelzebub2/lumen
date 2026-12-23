@@ -1,9 +1,11 @@
 //! What Lumen keeps between runs: this PC's id, the phones that saved it, typed addresses and a few choices.
-//! One DPAPI-protected file under %LOCALAPPDATA%\dev.lumen.desktop, replaced atomically,
-//! so a crash never leaves half a file.
+//! One file under %LOCALAPPDATA%\dev.lumen.desktop, protected with DPAPI, or ~/.local/share/dev.lumen.desktop on Linux,
+//! where only this person can read it. It is written whole to a temporary file and moved into place, so a crash never
+//! leaves half a file.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use lumen_link::message::Look;
@@ -63,7 +65,7 @@ pub struct Settings {
     /// The statistics panel opens with each phone.
     pub stats: bool,
 
-    /// Lumen starts, out of sight, when the person signs in to Windows.
+    /// Lumen starts, out of sight, when the person signs in.
     pub start_at_sign_in: bool,
     /// Closing Lumen's window keeps Lumen running in the notification area, so phones stay linked.
     pub background: bool,
@@ -79,7 +81,7 @@ pub struct Settings {
     pub notification_text: bool,
     /// Show what sensitive notifications say, when the phone sends it.
     pub notification_sensitive: bool,
-    /// Show nothing while Windows is presenting, in full screen or in focus mode.
+    /// Show nothing while a program covers the screen, or Windows is presenting.
     pub quiet_when_busy: bool,
     /// Show nothing while this PC is shown on a phone.
     pub quiet_when_presenting: bool,
@@ -146,7 +148,7 @@ impl Store {
         let path = data_dir().map(|dir| dir.join("settings.json"));
         let (mut settings, mut changed) = match path.as_ref().map(std::fs::read) {
             Some(Ok(bytes)) => match decode(&bytes) {
-                Some(settings) => (settings, !bytes.starts_with(MAGIC)),
+                Some(settings) => (settings, cfg!(windows) && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok()),
                 None => return Self::locked(),
             },
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Self::locked(),
@@ -246,28 +248,40 @@ impl Store {
             Ok(json) => json,
             Err(_) => return,
         };
-        let Some(json) = protect(&json, true) else {
+        let Some(json) = encode(json) else {
             log::error!("Could not protect settings");
             return;
         };
-        let json = [MAGIC, &json].concat();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let temporary = path.with_extension("json.tmp");
-        if std::fs::write(&temporary, json).is_ok() && std::fs::rename(&temporary, path).is_err() {
+        if write_private(&temporary, &json).is_ok() && std::fs::rename(&temporary, path).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
     }
 }
 
+#[cfg(windows)]
 const MAGIC: &[u8] = b"LUMEN-DPAPI-1\0";
 
+#[cfg(windows)]
+fn encode(json: Vec<u8>) -> Option<Vec<u8>> {
+    Some([MAGIC, &protect(&json, true)?].concat())
+}
+
+/// Linux has nothing like DPAPI that is there on every desktop: `write_private` keeps the file to this person.
+#[cfg(not(windows))]
+fn encode(json: Vec<u8>) -> Option<Vec<u8>> {
+    Some(json)
+}
+
 fn decode(bytes: &[u8]) -> Option<Settings> {
-    match bytes.strip_prefix(MAGIC) {
-        Some(ciphertext) => serde_json::from_slice(&protect(ciphertext, false)?).ok(),
-        None => serde_json::from_slice(bytes).ok(),
+    #[cfg(windows)]
+    if let Some(ciphertext) = bytes.strip_prefix(MAGIC) {
+        return serde_json::from_slice(&protect(ciphertext, false)?).ok();
     }
+    serde_json::from_slice(bytes).ok()
 }
 
 #[cfg(windows)]
@@ -289,9 +303,6 @@ fn protect(bytes: &[u8], encrypt: bool) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(not(windows))]
-fn protect(_: &[u8], _: bool) -> Option<Vec<u8>> { None }
-
 #[cfg(all(test, windows))]
 #[test]
 fn dpapi_migrates_plaintext_and_rejects_corruption() {
@@ -304,13 +315,29 @@ fn dpapi_migrates_plaintext_and_rejects_corruption() {
     assert!(decode(&sealed).is_none());
 }
 
+/// Writes a file that only this person can read, as the keys of their phones are in it. On Windows its folder is
+/// theirs alone already.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // One left behind would keep who could read it.
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
+}
+
 /// Lumen's folder in the user's local application data; the same one the Tauri builds used. LUMEN_DATA_DIR
 /// points a test copy somewhere else.
 pub fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LUMEN_DATA_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("dev.lumen.desktop"))
+    #[cfg(windows)]
+    let shared = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let shared = crate::system::xdg("XDG_DATA_HOME", ".local/share");
+    shared.map(|dir| dir.join("dev.lumen.desktop"))
 }
 
 /// The shape of a PC id, as the viewer page has always made and checked them.
@@ -355,5 +382,22 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
         assert!(settings.open_saved && settings.remember);
         assert_eq!(settings.addresses.len(), 1);
+    }
+
+    #[test]
+    fn settings_are_saved_for_this_person_alone() {
+        let dir = std::env::temp_dir().join(format!("lumen-store-{}", random_hex(8)));
+        let path = dir.join("settings.json");
+        let store = Store { path: Some(path.clone()), settings: Mutex::default() };
+        // One left behind by a Lumen that was stopped while it saved.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(path.with_extension("json.tmp"), "half a").unwrap();
+        store.save_phone("phone", Some(&"ab".repeat(32)), "Ana's phone");
+        store.save_phone("phone", None, "Ana's new phone");
+        let saved = decode(&std::fs::read(&path).unwrap()).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved.phones["phone"].name, "Ana's new phone");
     }
 }

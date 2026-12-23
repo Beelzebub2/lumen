@@ -26,6 +26,8 @@
   const cards = {
     apk: document.querySelector('[data-asset="apk"]'),
     setup: document.querySelector('[data-asset="setup"]'),
+    deb: document.querySelector('[data-asset="deb"]'),
+    rpm: document.querySelector('[data-asset="rpm"]'),
   };
 
   function megabytes(bytes) {
@@ -69,8 +71,15 @@
         ? ''
         : `, released ${published.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`;
       line.textContent = `Lumen ${version}${when}.`;
-      fill(cards.apk, named(`lumen-${version}.apk`), version, named(`lumen-${version}.apk.sha256`));
-      fill(cards.setup, named(`Lumen-Setup-${version}.exe`), version, named(`Lumen-Setup-${version}.exe.sha256`));
+      const files = {
+        apk: `lumen-${version}.apk`,
+        setup: `Lumen-Setup-${version}.exe`,
+        deb: `lumen-desktop_${version}_amd64.deb`,
+        rpm: `lumen-desktop-${version}-1.x86_64.rpm`,
+      };
+      for (const [card, file] of Object.entries(files)) {
+        fill(cards[card], named(file), version, named(`${file}.sha256`));
+      }
     })
     .catch(offline);
 })();

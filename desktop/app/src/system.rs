@@ -5,7 +5,37 @@ use std::path::PathBuf;
 use windows::core::PWSTR;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 
+use winit::window::Window;
+
 pub use lumen_kit::system::{hwnd, work_area};
+
+/// What Lumen calls the system it runs on.
+pub const NAME: &str = "Windows";
+
+/// Where the system keeps icons such as Lumen's.
+pub const TRAY: &str = "notification area";
+
+/// What happens to text a phone sends, besides being copied.
+pub const RECEIVED_TEXT: &str = "It is kept out of Windows' cloud clipboard.";
+
+/// Gets the window's thread ready for what Windows is asked there: COM.
+pub fn prepare() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
+/// Whether windows can be kept on top of others here.
+pub fn keeps_on_top(_window: &Window) -> bool {
+    true
+}
+
+/// The local date and time: year, month, day, hour, minute, second.
+pub fn local_time() -> [i32; 6] {
+    let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    [time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond].map(i32::from)
+}
 
 /// The computer's name as Windows shows it under Settings > System > About.
 pub fn computer_name() -> Option<String> {
@@ -77,9 +107,11 @@ pub fn busy() -> bool {
 }
 
 /// Opens a web page in the person's browser. Only for addresses written into Lumen, never for one that was received.
-pub fn open_page(address: &'static str) {
+pub fn open_page(address: &'static str) -> Result<(), String> {
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     // SAFETY: both strings end with a zero and outlive the call.
-    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let opened = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    // Windows answers with a number over 32 when it worked.
+    if opened.0 as usize > 32 { Ok(()) } else { Err("Windows could not open the browser".into()) }
 }

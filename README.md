@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, the clipboard, and the PC's sound on the phone.
+Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, the clipboard, and the PC's sound on the phone.
 
 ## Use it
 
@@ -21,8 +21,9 @@ Both apps keep themselves up to date from this repository's [releases](https://g
 
 - The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
 - The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows **Restart to install** at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
-Both ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
+They ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
 
 ### Desktop app (Windows)
 
@@ -36,6 +37,26 @@ Each phone window can be moved, resized, kept on top (**T**) and made full scree
 
 Windows may ask whether Lumen can use the network the first time it starts. Lumen listens for the phones' mDNS announcements; if you block it, Lumen falls back to checking the addresses of your local network, which takes a few seconds longer.
 
+### Desktop app (Linux)
+
+Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, or Fedora 40 or later, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
+
+```sh
+sudo apt install ./lumen-desktop_<version>_amd64.deb      # Ubuntu, Debian
+sudo dnf install ./lumen-desktop-<version>-1.x86_64.rpm   # Fedora
+```
+
+It works like the app for Windows, described above, and this is different:
+
+- The panel in the Start menu is a Windows feature. On Linux there is none.
+- Lumen waits among the desktop's status icons when you close its window. GNOME shows such icons only with an extension, which Ubuntu comes with. Without one, start Lumen again to get its window back; to quit it, right-click its icon among your apps and choose **Quit Lumen**.
+- KDE shows a reply box in the phone's notifications. GNOME has none, so there the notification comes without its **Reply** button.
+- On Wayland, programs can't keep their own windows on top of others. Phone windows have no pin button there; use the window menu of your desktop, if it has one (**Alt+Space**).
+- Playing the PC's sound on the phone needs PipeWire, which these systems come with.
+- To show the PC on the phone, your desktop asks what to share. This goes through its screen sharing portal, the same one browsers use for video calls.
+
+Video is decoded and encoded through GStreamer, on the graphics card when its driver can. Fedora leaves H.264 out of its graphics drivers; there, `sudo dnf install gstreamer1-plugin-openh264` gives Lumen a decoder that runs on the processor. If a firewall is on, allow mDNS (UDP port 5353) so phones are found quickly.
+
 ### Phone sound
 
 Lumen sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. Lumen never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Phone sound** under **Screen sharing** in the phone's settings before going live.
@@ -46,7 +67,7 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 **Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, the PC's sound and the phone's screen. Turn it on for a pair while both are at home. It uses Lumen's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
 
@@ -65,7 +86,7 @@ A linked phone can play what the PC plays. Start it from either side:
 - On the PC: click **Use as speaker** on the phone's card in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
 - On the phone: tap **Play its sound here** under the PC's name on Lumen's home screen.
 
-The PC keeps its own default speakers and microphone. Lumen copies the sound Windows plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later.
+The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
 The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. The sound arrives later than on the PC, by about a third of a second, because the phone holds a short reserve against Wi-Fi hiccups and plays it the way it plays music, with its own sound effects: fine for music, and noticeable in videos and games. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
 
@@ -140,7 +161,9 @@ The APK is written to `phone/android/build/outputs/apk/release/phone-release.apk
 
 ### Desktop app
 
-The desktop app's windows are drawn with Direct3D 11 through [egui](https://github.com/emilk/egui), video is decoded and encoded by Media Foundation on the graphics card, and there is no web view. Requirements: Rust (stable) and Node.js 20 or later, which runs the build script.
+The desktop app's windows are drawn with Direct3D 11 through [egui](https://github.com/emilk/egui), video is decoded and encoded by Media Foundation on the graphics card, and there is no web view. On Linux it is OpenGL ES and GStreamer. Most of the code is the same for both; what each system does its own way has a file of its own for Linux, in `desktop/app/src/linux` and `desktop/kit/src/gl`.
+
+On Windows it takes Rust (stable) and Node.js 20 or later, which runs the build script.
 
 ```powershell
 cd desktop
@@ -151,9 +174,21 @@ The Rust code is one Cargo workspace at the top of the repository: `desktop/app`
 
 The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
+On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config clang libssl-dev libasound2-dev libpipewire-0.3-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm \
+  gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire
+cargo run -p lumen-desktop
+desktop/linux/package.sh
+```
+
+The script builds the app and writes a `.deb` and an `.rpm` to `target/packages`. They run on systems with the same C library or a newer one, so releases are built on Ubuntu 24.04.
+
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK on Linux and Lumen Setup on Windows, and publishes a GitHub release with both, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK, Lumen Setup and the Linux packages, and publishes a GitHub release with all of them, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`, and the Linux packages must end in `.deb` and `.rpm`.
 
 To cut a release:
 
@@ -171,6 +206,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 ## Libraries
 
 - [egui](https://github.com/emilk/egui), [winit](https://github.com/rust-windowing/winit) and [windows-rs](https://github.com/microsoft/windows-rs): the desktop app's windows, with Direct3D 11, Media Foundation and Windows Graphics Capture. The phone app's screens use egui too, with [android-activity](https://github.com/rust-mobile/android-activity) for the window and [glutin](https://github.com/rust-windowing/glutin) for OpenGL ES.
+- [glutin](https://github.com/rust-windowing/glutin), [GStreamer](https://gstreamer.freedesktop.org), [pipewire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs), [zbus](https://github.com/dbus2/zbus), [ashpd](https://github.com/bilelmoussaoui/ashpd), [ksni](https://github.com/iovxw/ksni) and [arboard](https://github.com/1Password/arboard): the desktop app on Linux, for OpenGL, video, the PC's sound, notifications, screen sharing, the status icon and the clipboard.
 - [str0m](https://github.com/algesten/str0m): WebRTC in both apps.
 - [tokio](https://tokio.rs) and [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite): the network side of both apps.
 - [unsafe-libopus](https://crates.io/crates/unsafe-libopus) and [cpal](https://github.com/RustAudio/cpal): sound.

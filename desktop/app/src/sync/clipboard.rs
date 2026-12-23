@@ -17,6 +17,13 @@ use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 
 use super::picture::Copied;
 
+/// The window that owns what Lumen puts on the clipboard.
+#[derive(Clone, Copy)]
+pub struct Owner(pub HWND);
+
+// Windows takes the window's name from any thread.
+unsafe impl Send for Owner {}
+
 /// The most text sent in one go; longer copies are not shared.
 pub const MAX_TEXT: usize = 256 * 1024;
 /// The largest copied picture looked at, unpacked: 8K in 32 bits.
@@ -89,8 +96,8 @@ fn marked_secret() -> bool {
 }
 
 /// Whether `window` put the current content there: Lumen itself, writing what a phone sent.
-pub fn owned_by(window: HWND) -> bool {
-    unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window)
+pub fn owned_by(window: Owner) -> bool {
+    unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window.0)
 }
 
 /// What the clipboard holds, unless it is nothing Lumen shares, it is too large, or `skip_secret` is set and it is
@@ -165,7 +172,7 @@ fn global(bytes: &[u8]) -> Option<HANDLE> {
 }
 
 /// Puts `text` on the clipboard, owned by `window`.
-pub fn write_text(window: HWND, text: &str, sensitive: bool) -> bool {
+pub fn write_text(window: Owner, text: &str, sensitive: bool) -> bool {
     let units = text.encode_utf16().chain([0]);
     let bytes: Vec<u8> = units.flat_map(|unit| unit.to_le_bytes()).collect();
     write(window, &[(CF_UNICODETEXT.0 as u32, &bytes)], sensitive)
@@ -173,7 +180,7 @@ pub fn write_text(window: HWND, text: &str, sensitive: bool) -> bool {
 
 /// Puts a picture on the clipboard, owned by `window`: as the bitmap every program can paste, and as the PNG when
 /// it came as one, for programs that show what is see-through.
-pub fn write_picture(window: HWND, file: &[u8], dib: &[u8], sensitive: bool) -> bool {
+pub fn write_picture(window: Owner, file: &[u8], dib: &[u8], sensitive: bool) -> bool {
     let mut formats = vec![(CF_DIB.0 as u32, dib)];
     if file.starts_with(b"\x89PNG") {
         formats.insert(0, (format(w!("PNG")), file));
@@ -183,8 +190,8 @@ pub fn write_picture(window: HWND, file: &[u8], dib: &[u8], sensitive: bool) -> 
 
 /// Replaces what the clipboard holds. A sensitive copy is kept out of clipboard history and other clipboard tools;
 /// nothing from a phone goes to the cloud clipboard.
-fn write(window: HWND, formats: &[(u32, &[u8])], sensitive: bool) -> bool {
-    let Some(_open) = Open::new(Some(window)) else { return false };
+fn write(window: Owner, formats: &[(u32, &[u8])], sensitive: bool) -> bool {
+    let Some(_open) = Open::new(Some(window.0)) else { return false };
     unsafe {
         if EmptyClipboard().is_err() {
             return false;
@@ -224,7 +231,7 @@ mod tests {
     const ALL_ACCESS: u32 = 0x000F_01FF;
 
     /// A window with a clipboard apart from the person's, since each window station has its own, and its desktop.
-    fn window_apart() -> (HWND, HDESK) {
+    fn window_apart() -> (Owner, HDESK) {
         unsafe {
             let station = CreateWindowStationW(PCWSTR::null(), 0, 0x000F_037F, None).unwrap();
             SetProcessWindowStation(station).unwrap();
@@ -232,7 +239,11 @@ mod tests {
             SetThreadDesktop(desktop).unwrap();
             let (style, message_only) = (WINDOW_STYLE(0), Some(HWND_MESSAGE));
             let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, style, 0, 0, 0, 0, message_only, None, None, None);
-            (window.unwrap(), desktop)
+            let window = window.unwrap();
+            // Programs of one sign-in share such a station, and one may have left something there.
+            let _open = Open::new(Some(window)).unwrap();
+            EmptyClipboard().unwrap();
+            (Owner(window), desktop)
         }
     }
 
@@ -255,14 +266,14 @@ mod tests {
         let mut bitmap: Vec<u8> = [40, 2, 1, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|value: &u32| value.to_le_bytes()).collect();
         bitmap.extend([0, 0, 255, 255, 0, 255, 0, 255]);
         let file = super::super::picture::to_send(&Copied::Dib(bitmap)).unwrap();
-        let dib = super::super::picture::to_dib(&file).unwrap();
+        let dib = super::super::picture::to_paste(&file).unwrap();
         // Pictures are written from a thread other than the window's.
         std::thread::scope(|scope| {
-            let (window, desktop) = (window.0 as isize, desktop.0 as isize);
+            let desktop = desktop.0 as isize;
             let (file, dib) = (&file, &dib);
             let written = scope.spawn(move || {
                 unsafe { SetThreadDesktop(HDESK(desktop as *mut _)) }.unwrap();
-                write_picture(HWND(window as *mut _), file, dib, false)
+                write_picture(window, file, dib, false)
             });
             assert!(written.join().unwrap());
         });

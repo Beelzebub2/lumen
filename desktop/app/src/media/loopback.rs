@@ -24,7 +24,7 @@ use windows::Win32::Media::Audio::{
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, BLOB, CLSCTX_ALL};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, BLOB, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 
@@ -47,6 +47,24 @@ const OWN_SOUND: Duration = Duration::from_secs(2);
 /// ENDPOINT_HARDWARE_SUPPORT_VOLUME and _MUTE: the device does it after the point where Lumen listens.
 const HARDWARE_VOLUME: u32 = 1;
 const HARDWARE_MUTE: u32 = 2;
+
+/// What a capture thread needs before it starts, for as long as it runs: COM.
+pub struct Ready;
+
+impl Ready {
+    pub fn new() -> Ready {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        Ready
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {

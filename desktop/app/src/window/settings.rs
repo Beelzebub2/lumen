@@ -20,7 +20,7 @@ use crate::update::{self, UpdateState};
 pub struct Pages {
     shared: Arc<Shared>,
     confirm_forget: bool,
-    /// A setting Windows would not take, such as starting at sign-in.
+    /// A setting the system would not take, such as starting at sign-in.
     problem: Option<String>,
 }
 
@@ -173,7 +173,7 @@ impl Pages {
             ui,
             "receive",
             "Receive what you copy on a phone",
-            "It is kept out of Windows' cloud clipboard.",
+            system::RECEIVED_TEXT,
             settings.clipboard_receive,
             on,
         ) {
@@ -231,20 +231,21 @@ impl Pages {
         page.heading(ui, "Settings", "How Lumen starts, what it keeps, and its version.");
         let mut card = Card::begin(ui, page);
         let starts = system::starts_at_sign_in();
-        if let Some(on) = card.switch(ui, "sign-in", "Start Lumen when you sign in", "It waits in the notification area, so your phones stay linked.", starts, true) {
+        let waits = format!("It waits in the {}, so your phones stay linked.", system::TRAY);
+        if let Some(on) = card.switch(ui, "sign-in", "Start Lumen when you sign in", &waits, starts, true) {
             match system::set_start_at_sign_in(on) {
                 Ok(()) => {
                     self.problem = None;
                     self.change(requests, |settings| settings.start_at_sign_in = on);
                 }
-                Err(error) => self.problem = Some(format!("Windows did not take that change: {error}")),
+                Err(error) => self.problem = Some(format!("{} did not take that change: {error}", system::NAME)),
             }
         }
         if let Some(on) = card.switch(
             ui,
             "background",
             "Keep Lumen running when its window is closed",
-            "Lumen stays in the notification area. Quit it from there.",
+            &format!("Lumen stays in the {}. Quit it from there.", system::TRAY),
             settings.background,
             true,
         ) {
@@ -275,7 +276,8 @@ impl Pages {
 
         page.space(ui, 22.0);
         page.subheading(ui, "Privacy");
-        let folder = store::data_dir().map(|dir| dir.display().to_string()).unwrap_or_else(|| "Lumen's folder".into());
+        let folder = store::data_dir().unwrap_or_else(|| "Lumen's folder".into());
+        let shown = |name: &str| folder.join(name).display().to_string();
         let mut card = Card::begin(ui, page);
         card.text(ui, "Private by default", "Link uses Wi-Fi first. If you enroll both devices, your relay can forward encrypted Link traffic over the internet.");
         card.text(
@@ -284,8 +286,8 @@ impl Pages {
             "Notifications and copied text travel encrypted with a key only your phone and this PC hold (ChaCha20-Poly1305).",
         );
         card.text(ui, "Notifications and copied text", "Never written to disk on this PC. The notification list is forgotten when Lumen quits.");
-        card.text(ui, "Saved phones and these settings", &format!("{folder}\\settings.json"));
-        card.text(ui, "App icons from notifications", &format!("{folder}\\icons"));
+        card.text(ui, "Saved phones and these settings", &shown("settings.json"));
+        card.text(ui, "App icons from notifications", &shown("icons"));
         card.end(ui);
 
         page.space(ui, 22.0);
@@ -329,7 +331,7 @@ fn version(ui: &mut Ui, page: &Page, card: &mut Card, update: &UpdateState) -> b
     const MARK: f32 = 44.0;
     let (state, color) = match update {
         UpdateState::NotYet => ("New versions are found by themselves.".to_string(), FAINT),
-        UpdateState::Never => ("This copy doesn't update itself. One installed with Lumen Setup does.".to_string(), FAINT),
+        UpdateState::Never => (update::WORDS.never.to_string(), FAINT),
         UpdateState::Checking => ("Checking for updates…".to_string(), MUTED),
         UpdateState::Downloading { version } => (format!("Downloading Lumen {version}…"), MUTED),
         UpdateState::Current { checked } => {
@@ -338,7 +340,7 @@ fn version(ui: &mut Ui, page: &Page, card: &mut Card, update: &UpdateState) -> b
             (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), FAINT)
         }
         UpdateState::Failed(message) => (message.clone(), DANGER),
-        UpdateState::Ready { version } => (format!("Lumen {version} is ready to install"), AMBER),
+        UpdateState::Ready { version } => (format!("Lumen {version} {}", update::WORDS.ready.1), AMBER),
     };
     let look = Look::small(Kind::Ghost);
     let offered = !matches!(update, UpdateState::Never | UpdateState::Ready { .. });

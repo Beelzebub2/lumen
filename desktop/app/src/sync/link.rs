@@ -176,7 +176,7 @@ impl Links {
         let hello = Hello {
             name: pc_name.to_string(),
             model: String::new(),
-            system: "Windows".into(),
+            system: crate::system::NAME.into(),
             app: env!("CARGO_PKG_VERSION").into(),
             features: [
                 features::NOTIFICATIONS,

@@ -1,0 +1,157 @@
+//! Updates on Windows: Lumen downloads the release's Lumen Setup over HTTPS and checks it against the SHA-256 GitHub
+//! recorded for the upload. Restarting runs the setup in update mode on the folder Lumen is installed in; the setup
+//! waits for Lumen to close, replaces it and opens it again.
+
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use super::{parse_version, Words};
+
+const DOWNLOAD_PREFIX: &str = "https://github.com/Beelzebub2/lumen/releases/download/";
+const MAX_SETUP_BYTES: u64 = 200 * 1024 * 1024;
+/// Written next to Lumen.exe by Lumen Setup; its presence marks an installed copy.
+const UNINSTALLER: &str = "Uninstall Lumen.exe";
+
+pub const WORDS: Words = Words {
+    never: "This copy doesn't update itself. One installed with Lumen Setup does.",
+    ready: ("is ready", "is ready to install"),
+    get: ("Restart to install", "Restarting…"),
+};
+
+/// The checked setup, waiting to run.
+pub type Ready = PathBuf;
+
+/// A release's setup, as picked from the GitHub API.
+#[derive(Debug, PartialEq)]
+pub struct Download {
+    pub version: String,
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+/// The folder of this Lumen, if Lumen Setup installed it there.
+fn install_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.join(UNINSTALLER).is_file().then(|| dir.to_path_buf())
+}
+
+pub fn installed() -> bool {
+    install_dir().is_some()
+}
+
+/// Runs the downloaded setup on Lumen's folder, and has Lumen close, which the setup waits for.
+pub fn install(setup: &Ready) -> Result<bool, String> {
+    let dir = install_dir().ok_or("This copy of Lumen wasn't installed by Lumen Setup.")?;
+    std::process::Command::new(setup)
+        .arg("--update")
+        .arg("--install-dir")
+        .arg(&dir)
+        .current_dir(std::env::temp_dir())
+        .spawn()
+        .map_err(|error| format!("Couldn't start the update: {error}"))?;
+    Ok(true)
+}
+
+/// Downloads a release's setup to a folder of its own. Returns where it is.
+pub async fn get(client: &reqwest::Client, download: Download) -> Result<PathBuf, String> {
+    let folder = std::env::temp_dir().join("Lumen Update");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join(format!("Lumen-Setup-{}.exe", download.version));
+    fetch(client, &download, &path).await?;
+    Ok(path)
+}
+
+/// Downloads the setup to `path` and checks it, deleting it unless it matches.
+async fn fetch(client: &reqwest::Client, download: &Download, path: &Path) -> Result<(), String> {
+    let mut response = client
+        .get(&download.url)
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut bytes = Vec::with_capacity(download.size as usize);
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len() as u64 + chunk.len() as u64 > download.size.min(MAX_SETUP_BYTES) {
+            return Err("The download is bigger than GitHub said.".into());
+        }
+        hasher.update(&chunk);
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() as u64 != download.size {
+        return Err("The download stopped early.".into());
+    }
+    let actual: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if actual != download.sha256 {
+        return Err("The download doesn't match the release.".into());
+    }
+    std::fs::write(path, &bytes).map_err(|error| error.to_string())
+}
+
+/// The setup of a release, if it has one Lumen can trust: named `Lumen-Setup-<version>.exe`, from this
+/// repository's releases, with a SHA-256 digest.
+pub fn pick(release: &serde_json::Value) -> Option<Download> {
+    if release["draft"].as_bool().unwrap_or(false) || release["prerelease"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let version = release["tag_name"].as_str()?.strip_prefix('v')?.to_owned();
+    parse_version(&version)?;
+    let name = format!("Lumen-Setup-{version}.exe");
+    let asset = release["assets"].as_array()?.iter().find(|asset| asset["name"].as_str() == Some(name.as_str()))?;
+    let url = asset["browser_download_url"].as_str()?;
+    if !url.starts_with(DOWNLOAD_PREFIX) {
+        return None;
+    }
+    let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let size = asset["size"].as_u64().filter(|size| *size > 0)?;
+    Some(Download { version, url: url.to_owned(), size, sha256 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SHA: &str = "f92c6a5f5d6f473a288325bc4a6f3704d0437969b0aed32a53d867503d3653c5";
+
+    fn release(tag: &str, name: &str, url: &str, digest: &str) -> serde_json::Value {
+        json!({
+            "tag_name": tag, "draft": false, "prerelease": false,
+            "assets": [
+                { "name": "lumen-1.2.0.apk", "browser_download_url": url, "size": 21_000_000, "digest": digest },
+                { "name": name, "browser_download_url": url, "size": 4_900_000, "digest": digest }
+            ]
+        })
+    }
+
+    #[test]
+    fn picks_the_setup_of_the_release() {
+        let url = "https://github.com/Beelzebub2/lumen/releases/download/v1.2.0/Lumen-Setup-1.2.0.exe";
+        let picked = pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, &format!("sha256:{SHA}")));
+        assert_eq!(
+            picked,
+            Some(Download { version: "1.2.0".into(), url: url.into(), size: 4_900_000, sha256: SHA.into() })
+        );
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_trust() {
+        let url = "https://github.com/Beelzebub2/lumen/releases/download/v1.2.0/Lumen-Setup-1.2.0.exe";
+        let digest = format!("sha256:{SHA}");
+        assert_eq!(pick(&release("v1.3.0", "Lumen-Setup-1.2.0.exe", url, &digest)), None);
+        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", "https://example.com/x.exe", &digest)), None);
+        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, "")), None);
+        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, "sha256:abc")), None);
+        assert_eq!(pick(&release("nightly", "Lumen-Setup-1.2.0.exe", url, &digest)), None);
+        let mut draft = release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, &digest);
+        draft["draft"] = json!(true);
+        assert_eq!(pick(&draft), None);
+    }
+}
