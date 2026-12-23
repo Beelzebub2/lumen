@@ -1,6 +1,9 @@
 //! H.264 decoding through GStreamer: on the graphics card when one of its decoders works, or else on the processor.
 //! Pictures come out in the order they go in, one for one, as the phone's encoder never reorders them.
 
+#[path = "sps.rs"]
+mod sps;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Once};
 
@@ -150,7 +153,7 @@ impl Pipeline {
 
     fn decode(&mut self, data: &[u8], time_100ns: i64) -> Result<Vec<Frame>, String> {
         let time = gst::ClockTime::from_nseconds(time_100ns.max(0) as u64 * 100);
-        let mut buffer = gst::Buffer::from_slice(data.to_vec());
+        let mut buffer = gst::Buffer::from_slice(sps::in_order(data));
         buffer.get_mut().unwrap().set_pts(time);
         self.input.push_buffer(buffer).map_err(|error| self.problem().unwrap_or(error.to_string()))?;
         self.inside.push_back(time);
@@ -212,13 +215,15 @@ fn picture(sample: &gst::Sample) -> Result<(Frame, Option<gst::ClockTime>), Stri
 mod tests {
     use super::*;
 
-    /// A few pictures of one colour, encoded here.
-    fn encoded(count: u32) -> Option<Vec<Vec<u8>>> {
+    /// A few pictures of one colour, encoded here: in High profile, as phones do, or in Baseline.
+    fn encoded(count: u32, high: bool) -> Option<Vec<Vec<u8>>> {
         startup();
-        let encoder = ["x264enc tune=zerolatency", "openh264enc"].into_iter().find(|text| gst::ElementFactory::find(text.split(' ').next().unwrap()).is_some())?;
+        let encoder = if high { "x264enc tune=zerolatency ref=1" } else { "openh264enc" };
+        gst::ElementFactory::find(encoder.split(' ').next().unwrap())?;
+        let profile = if high { "high" } else { "constrained-baseline" };
         let text = format!(
             "videotestsrc num-buffers={count} pattern=red ! video/x-raw,format=I420,width=320,height=640,framerate=30/1 ! {encoder} \
-             ! h264parse ! appsink name=out sync=false caps=video/x-h264,stream-format=byte-stream,alignment=au"
+             ! video/x-h264,profile={profile} ! h264parse ! appsink name=out sync=false caps=video/x-h264,stream-format=byte-stream,alignment=au"
         );
         let pipeline = gst::parse::launch(&text).unwrap().downcast::<gst::Pipeline>().unwrap();
         let output = pipeline.by_name("out").unwrap().downcast::<AppSink>().unwrap();
@@ -233,23 +238,37 @@ mod tests {
 
     #[test]
     fn every_picture_comes_out_at_once_and_in_its_colour() {
-        let Some(pictures) = encoded(12) else { return eprintln!("no H.264 encoder here: nothing tested") };
-        assert_eq!(pictures.len(), 12);
         let gpu = Gpu::new().unwrap();
-        let mut decoder = Decoder::new(Arc::clone(&gpu)).unwrap();
-        for (index, data) in pictures.iter().enumerate() {
-            let frames = decoder.decode(data, index as i64 * 333_333).unwrap();
-            assert_eq!(frames.len(), 1, "picture {index} was kept back");
-            let (width, height, pixels) = crate::gfx::capture::read(&gpu, &frames[0]).unwrap();
-            assert_eq!((width, height), (320, 640));
-            let middle = &pixels[(320 * 320 + 160) * 4..][..3];
-            assert!(middle[0] > 240 && middle[1] < 15 && middle[2] < 15, "not red: {middle:?}");
+        let mut tried = 0;
+        for high in [true, false] {
+            let Some(pictures) = encoded(12, high) else { continue };
+            assert_eq!(pictures.len(), 12);
+            // OpenH264 waits for the next picture in every profile but Baseline, whatever the stream says.
+            for name in DECODERS.into_iter().filter(|name| gst::ElementFactory::find(name).is_some() && !(high && *name == "openh264dec")) {
+                let Ok(mut decoder) = Pipeline::open(name) else { continue };
+                for (index, data) in pictures.iter().enumerate() {
+                    let frames = match decoder.decode(data, index as i64 * 333_333) {
+                        Err(error) if index == 0 => {
+                            eprintln!("{name} does not work here: {error}");
+                            break;
+                        }
+                        frames => frames.unwrap(),
+                    };
+                    assert_eq!(frames.len(), 1, "{name} kept picture {index} back");
+                    let (width, height, pixels) = crate::gfx::capture::read(&gpu, &frames[0]).unwrap();
+                    assert_eq!((width, height), (320, 640));
+                    let middle = &pixels[(320 * 320 + 160) * 4..][..3];
+                    assert!(middle[0] > 240 && middle[1] < 15 && middle[2] < 15, "{name}: not red: {middle:?}");
+                    tried += 1;
+                }
+            }
         }
+        eprintln!("{tried} pictures decoded");
     }
 
     #[test]
     fn garbage_does_not_stop_later_pictures() {
-        let Some(pictures) = encoded(3) else { return eprintln!("no H.264 encoder here: nothing tested") };
+        let Some(pictures) = encoded(3, true).or_else(|| encoded(3, false)) else { return eprintln!("no H.264 encoder here: nothing tested") };
         let mut decoder = Decoder::new(Gpu::new().unwrap()).unwrap();
         let _ = decoder.decode(&[0, 0, 0, 1, 0x65, 1, 2, 3, 4, 5, 6, 7], 0);
         let shown: usize = pictures.iter().zip(1..).filter_map(|(data, time)| decoder.decode(data, time * 333_333).ok()).map(|frames| frames.len()).sum();

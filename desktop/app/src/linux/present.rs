@@ -34,9 +34,11 @@ struct Codec {
 }
 
 /// The encoders Lumen knows, best first. Key frames come when the phone asks, so none come by themselves for long.
-const ENCODERS: [Codec; 5] = [
+const ENCODERS: [Codec; 6] = [
     Codec { name: "vah264enc", unit: 1000, settings: &[("rate-control", "cbr"), ("b-frames", "0"), ("ref-frames", "1"), ("key-int-max", "1024"), ("target-usage", "6")] },
     Codec { name: "vah264lpenc", unit: 1000, settings: &[("rate-control", "cbr"), ("b-frames", "0"), ("ref-frames", "1"), ("key-int-max", "1024"), ("target-usage", "6")] },
+    Codec { name: "nvcudah264enc", unit: 1000, settings: &[("preset", "p2"), ("tune", "ultra-low-latency"), ("rate-control", "cbr"), ("b-frames", "0"), ("gop-size", "3600"), ("zero-reorder-delay", "true")] },
+    // For drivers from before 2020.
     Codec { name: "nvh264enc", unit: 1000, settings: &[("preset", "low-latency-hq"), ("zerolatency", "true"), ("rc-mode", "cbr"), ("bframes", "0"), ("gop-size", "3600")] },
     Codec { name: "x264enc", unit: 1000, settings: &[("tune", "zerolatency"), ("speed-preset", "superfast"), ("key-int-max", "3600")] },
     Codec { name: "openh264enc", unit: 1, settings: &[("complexity", "low"), ("rate-control", "bitrate"), ("gop-size", "3600"), ("multi-thread", "0")] },
@@ -241,12 +243,15 @@ fn problem_of(pipeline: &gst::Pipeline, wait: Duration) -> Option<String> {
 }
 
 impl Codec {
-    /// Whether it works here: graphics cards differ in what they can encode.
+    /// Whether it works here. Graphics cards and drivers differ in what they can encode, and some only say so at the
+    /// first picture.
     fn ready(&self) -> Result<(), String> {
-        let element = gst::ElementFactory::make(self.name).build().map_err(|error| error.to_string())?;
-        let opened = element.set_state(gst::State::Ready).map(drop).map_err(|_| "it does not start".to_string());
-        let _ = element.set_state(gst::State::Null);
-        opened
+        let (pipeline, output) = open("videotestsrc num-buffers=1 ! video/x-raw,format=BGRx,width=1280,height=720,framerate=60/1 ! identity name=source", self)?;
+        let started = pipeline.set_state(gst::State::Playing).map_err(|error| error.to_string());
+        let picture = started.and_then(|_| output.try_pull_sample(gst::ClockTime::from_seconds(3)).ok_or("it gave no picture".into()));
+        let result = picture.map(drop).map_err(|error| problem_of(&pipeline, Duration::ZERO).unwrap_or(error));
+        let _ = pipeline.set_state(gst::State::Null);
+        result
     }
 
     /// The element with its settings, as a pipeline's text wants it.
@@ -308,7 +313,11 @@ mod tests {
     fn every_encoder_here_gives_pictures_the_phone_can_start_from() {
         crate::media::h264::startup();
         let mut tried = 0;
-        for encoder in ENCODERS.iter().filter(|encoder| has(encoder.name) && encoder.ready().is_ok()) {
+        for encoder in ENCODERS.iter().filter(|encoder| has(encoder.name)) {
+            if let Err(error) = encoder.ready() {
+                eprintln!("{} does not work here: {error}", encoder.name);
+                continue;
+            }
             tried += 1;
             let source = "videotestsrc name=source is-live=true num-buffers=30 ! video/x-raw,format=BGRx,width=1001,height=777,framerate=60/1";
             let source = source.replace("videotestsrc name=source", "videotestsrc").replace("framerate=60/1", "framerate=60/1 ! identity name=source");

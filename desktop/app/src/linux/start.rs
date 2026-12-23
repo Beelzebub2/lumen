@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use super::message::State;
 use super::{StartEvent, Status};
 
+#[allow(dead_code)]
 pub struct Report {
     pub status: Arc<Mutex<Status>>,
     pub events: Arc<dyn Fn(StartEvent) + Send + Sync>,

@@ -67,7 +67,7 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up on the PC, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
@@ -84,7 +84,7 @@ A linked phone can play what the PC plays. Start it from either side:
 - On the PC: click **Use as speaker** on the phone's card in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
 - On the phone: tap **Play its sound here** under the PC's name on Lumen's home screen.
 
-The PC keeps its own default speakers and microphone. Lumen copies the sound Windows plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later.
+The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
 The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. The sound arrives later than on the PC, by about a third of a second, because the phone holds a short reserve against Wi-Fi hiccups and plays it the way it plays music, with its own sound effects: fine for music, and noticeable in videos and games. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
 

@@ -21,6 +21,7 @@ use crate::window::looks;
 use message::{Act, Phone, Picture, Recent, Screen, Speaker, State};
 
 /// How the panel is doing, for Lumen's settings.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     #[default]

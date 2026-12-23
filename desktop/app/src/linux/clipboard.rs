@@ -195,7 +195,9 @@ fn watch_wayland(changed: &dyn Fn()) -> X11Result<()> {
     // The registry's own events ask for a state that lives forever; what is copied is heard through a channel.
     let (sender, copied) = std::sync::mpsc::channel();
     let listening = std::thread::Builder::new().name("lumen-wayland".into()).spawn(move || -> Result<(), String> {
-        let tell = move || drop(sender.send(()));
+        let tell = move || {
+            let _ = sender.send(());
+        };
         let tell: &'static dyn Fn() = Box::leak(Box::new(tell));
         let (globals, mut queue) = registry_queue_init::<Watcher<'static>>(&wayland).map_err(|error| error.to_string())?;
         let handle = queue.handle();

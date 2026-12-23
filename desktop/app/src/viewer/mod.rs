@@ -967,7 +967,8 @@ impl State {
         }
         let scale = window.scale_factor() as f32;
         let inner = window.inner_size();
-        let Ok(outer) = window.outer_position() else { return };
+        // Wayland tells no one where a window is, and places it by itself.
+        let outer = window.outer_position().unwrap_or_default();
         let current = vec2(inner.width as f32 / scale, inner.height as f32 / scale);
         let room = work_area(window, scale);
         // The controls go on the right of an upright picture and below a wide one.

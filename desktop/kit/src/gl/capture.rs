@@ -49,7 +49,7 @@ mod tests {
 
     /// The first pixel of a picture in one colour, whose rows have room to spare.
     fn pixel([y, u, v]: [u8; 3], together: bool, color: Color) -> [u8; 3] {
-        let tint = if together { Bytes(vec![vec![y; 24], [u, v].repeat(4)], vec![8, 8]) } else { Bytes(vec![vec![y; 24], vec![u; 8], vec![v; 8]], vec![8, 4, 4]) };
+        let tint = if together { Bytes(vec![vec![y; 24], [u, v].repeat(8)], vec![8, 8]) } else { Bytes(vec![vec![y; 24], vec![u; 8], vec![v; 8]], vec![8, 4, 4]) };
         let frame = Frame { planes: Arc::new(tint), size: (3, 3), together, color };
         let (width, height, pixels) = read(&Gpu::default(), &frame).unwrap();
         assert_eq!((width, height, pixels.len()), (3, 3, 36));
