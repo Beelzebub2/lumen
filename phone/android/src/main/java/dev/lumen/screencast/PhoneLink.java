@@ -9,8 +9,6 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.graphics.Bitmap;
-import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
@@ -67,6 +65,8 @@ public final class PhoneLink {
     private static volatile long lastCopy;
     private static volatile long clipSetAt;
     private static final AtomicLong clipGeneration = new AtomicLong();
+    private static volatile long latestCaptureMs;
+    private static volatile String sentScreenshot;
     private static final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
         if (SystemClock.uptimeMillis() - clipSetAt >= OWN_CLIP_LISTENER_GUARD_MS) {
             clips.post(PhoneLink::readClip);
@@ -289,19 +289,27 @@ public final class PhoneLink {
         return CLIP_RETRY;
     }
 
-    /** Sends a screenshot image extracted from a system screenshot notification to linked PCs. */
-    static void sendNotificationPicture(Context loaderContext, Icon icon, Bitmap fallback) {
-        if (Bridge.clipWanted() == 0) return;
-        Context ctx = loaderContext != null ? loaderContext : context;
-        if (ctx == null) return;
-        long gen = clipGeneration.incrementAndGet();
-        pictureWorker.execute(() -> {
-            if (clipGeneration.get() != gen) return;
-            byte[] picture = ClipPictures.readNotificationPicture(ctx, icon, fallback);
-            if (picture != null && clipGeneration.get() == gen) {
+    /** A notification signals a save. Only the matching file can supply the pixels. */
+    static void sendScreenshot(Context ctx, String token, long captureMs) {
+        if (token.equals(sentScreenshot) || captureMs <= latestCaptureMs) return;
+        Uri tree = ScreenshotFolder.selected(ctx);
+        if (tree == null || Bridge.clipWanted() == 0) return;
+        long previousMs = latestCaptureMs;
+        latestCaptureMs = captureMs;
+        long gen = clipGeneration.get();
+        // Let the save finish without blocking ordinary copies. A later copy always wins.
+        long delay = Math.min(ScreenshotNotification.SAVE_GRACE_MS,
+            Math.max(0, captureMs + ScreenshotNotification.SAVE_GRACE_MS - System.currentTimeMillis()));
+        clips.postDelayed(() -> pictureWorker.execute(() -> {
+            if (latestCaptureMs != captureMs || clipGeneration.get() != gen || token.equals(sentScreenshot)) return;
+            if (Bridge.clipWanted() == 0 || !tree.equals(ScreenshotFolder.selected(ctx))) return;
+            byte[] picture = ScreenshotFolder.read(ctx, tree, captureMs, previousMs);
+            if (picture != null && latestCaptureMs == captureMs && tree.equals(ScreenshotFolder.selected(ctx))
+                    && Bridge.clipWanted() != 0 && clipGeneration.compareAndSet(gen, gen + 1)) {
+                sentScreenshot = token;
                 sentTo(Bridge.clipCopied(null, picture, false));
             }
-        });
+        }), delay);
     }
 
     private static void sentTo(String pcs) {

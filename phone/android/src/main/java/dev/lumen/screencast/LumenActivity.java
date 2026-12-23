@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import android.view.View;
@@ -26,6 +27,7 @@ public class LumenActivity extends NativeActivity {
 
     private static final int CAPTURE = 1;
     private static final int PERMISSIONS = 2;
+    private static final int SCREENSHOTS = 3;
 
     private static volatile LumenActivity shown;
 
@@ -161,9 +163,27 @@ public class LumenActivity extends NativeActivity {
         }
     }
 
+    static void chooseScreenshots() {
+        LumenActivity activity = shown;
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startActivityForResult(ScreenshotFolder.picker(), SCREENSHOTS);
+            } catch (android.content.ActivityNotFoundException e) {
+                Toast.makeText(activity, R.string.no_folder_picker, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SCREENSHOTS) {
+            if (resultCode == RESULT_OK && data != null && !ScreenshotFolder.allow(this, data.getData())) {
+                Toast.makeText(this, R.string.pick_screenshots, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (requestCode != CAPTURE) return;
         if (resultCode == RESULT_OK && data != null) {
             ShareService.start(this, resultCode, data);

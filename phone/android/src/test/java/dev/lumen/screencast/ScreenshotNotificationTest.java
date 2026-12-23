@@ -11,6 +11,33 @@ public class ScreenshotNotificationTest {
     private static final String BIG_PICTURE = "android.app.Notification$BigPictureStyle";
 
     @Test
+    public void selectsTheSavedCaptureInsteadOfTheNotificationPreview() {
+        long posted = 10_000;
+        ScreenshotNotification.Files files = new ScreenshotNotification.Files(posted, 0);
+        files.consider("old", "Screenshot_old.png", "image/png", posted - 8_000);
+        files.consider("camera", "IMG_123.jpg", "image/jpeg", posted);
+        files.consider("recording", "Screenshot_video.mp4", "video/mp4", posted);
+        files.consider("later", "Screenshot_next.jpg", "image/jpeg", posted + 4_000);
+        assertEquals(null, files.match());
+
+        files.consider("capture", "Screenshot_20260101_120000.jpg", "image/jpeg", posted - 273);
+        files.consider("previous", "Screenshot_previous.png", "image/png", posted - 1_800);
+        assertEquals("capture", files.match());
+
+        files.consider("ambiguous", "Screenshot_another.png", "image/png", posted - 273);
+        assertEquals(null, files.match());
+    }
+
+    @Test
+    public void aRapidSecondCaptureCannotReuseThePreviousSave() {
+        ScreenshotNotification.Files files = new ScreenshotNotification.Files(10_000, 9_100);
+        files.consider("old", "Screenshot_old.jpg", "image/jpeg", 9_000);
+        assertEquals(null, files.match());
+        files.consider("new", "Screenshot_new.png", "image/png", 10_400);
+        assertEquals("new", files.match());
+    }
+
+    @Test
     public void matchesKnownScreenshotNotifications() {
         assertTrue(ScreenshotNotification.matches("com.samsung.android.app.smartcapture", "samsung_capture", BIG_PICTURE, false, true));
         assertTrue(ScreenshotNotification.matches("com.android.systemui", "SCN", BIG_PICTURE, false, true));
@@ -48,7 +75,7 @@ public class ScreenshotNotificationTest {
         assertFalse(ScreenshotNotification.isFresh(now - ScreenshotNotification.MAX_AGE_MS - 1L, now, now));
         assertTrue(ScreenshotNotification.isFresh(0L, now - 1_000L, now));
         assertFalse(ScreenshotNotification.isFresh(0L, now - ScreenshotNotification.MAX_AGE_MS - 1L, now));
-        assertTrue(ScreenshotNotification.isFresh(0L, 0L, now));
+        assertFalse(ScreenshotNotification.isFresh(0L, 0L, now));
     }
 
     @Test

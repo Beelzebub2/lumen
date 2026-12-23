@@ -11,9 +11,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
@@ -72,10 +69,15 @@ public class ClipPictures extends ContentProvider {
 
     /** The copied picture at `address` as a file small enough to send, or null when it can't be read. */
     static byte[] read(Context context, Uri address) {
-        return read(context, address, true);
+        return read(context, address, LONGEST_SIDE);
     }
 
-    static byte[] read(Context context, Uri address, boolean allowAlpha) {
+    /** Keep a tall phone display at native resolution within a bounded decode budget. */
+    static byte[] readScreenshot(Context context, Uri address) {
+        return read(context, address, 4096);
+    }
+
+    private static byte[] read(Context context, Uri address, int longestSide) {
         try {
             byte[] file = openWithRetry(context, address);
             if (file == null) return null;
@@ -86,79 +88,14 @@ public class ClipPictures extends ContentProvider {
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 isJpeg[0] = "image/jpeg".equalsIgnoreCase(info.getMimeType());
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
-                float scale = (float) LONGEST_SIDE / Math.max(width, height);
+                float scale = (float) Math.min((double) longestSide / Math.max(width, height),
+                    Math.sqrt(5_000_000.0 / ((double) width * height)));
                 if (scale < 1) decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
             });
-            return shrink(decoded, allowAlpha && !isJpeg[0], true);
+            return shrink(decoded, !isJpeg[0]);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             // The app that copied it may be gone, or refuse.
             Log.w(TAG, "Could not read a copied picture", e);
-            return null;
-        }
-    }
-
-    /** Reads and compresses a screenshot image carried by a notification's picture icon or fallback bitmap. */
-    static byte[] readNotificationPicture(Context context, Icon icon, Bitmap fallback) {
-        if (icon != null) {
-            try {
-                int type = icon.getType();
-                if (type == Icon.TYPE_URI || type == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
-                    byte[] bytes = read(context, icon.getUri(), false);
-                    if (bytes != null) return bytes;
-                }
-                Drawable drawable = icon.loadDrawable(context);
-                if (drawable instanceof BitmapDrawable) {
-                    byte[] bytes = encode(((BitmapDrawable) drawable).getBitmap(), false);
-                    if (bytes != null) return bytes;
-                } else if (drawable != null) {
-                    int width = drawable.getIntrinsicWidth(), height = drawable.getIntrinsicHeight();
-                    if (width > 0 && height > 0) {
-                        float scale = (float) LONGEST_SIDE / Math.max(width, height);
-                        if (scale < 1) {
-                            width = Math.max(1, Math.round(width * scale));
-                            height = Math.max(1, Math.round(height * scale));
-                        }
-                        Bitmap rendered = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                        Canvas canvas = new Canvas(rendered);
-                        drawable.setBounds(0, 0, width, height);
-                        drawable.draw(canvas);
-                        return shrink(rendered, false, true);
-                    }
-                }
-            } catch (RuntimeException | OutOfMemoryError e) {
-                Log.w(TAG, "Could not load notification picture icon", e);
-            }
-        }
-        if (fallback != null) {
-            return encode(fallback, false);
-        }
-        Log.w(TAG, "Could not read screenshot picture from notification");
-        return null;
-    }
-
-    /** Encodes a caller-owned bitmap without recycling it. */
-    static byte[] encode(Bitmap source, boolean allowAlpha) {
-        if (source == null || source.isRecycled() || source.getWidth() <= 0 || source.getHeight() <= 0) return null;
-        Bitmap work = source;
-        try {
-            if (work.getConfig() == Bitmap.Config.HARDWARE) {
-                Bitmap copy = work.copy(Bitmap.Config.ARGB_8888, false);
-                if (copy == null) return null;
-                work = copy;
-            }
-            int width = work.getWidth(), height = work.getHeight();
-            float scale = (float) LONGEST_SIDE / Math.max(width, height);
-            if (scale < 1) {
-                Bitmap scaled = Bitmap.createScaledBitmap(work, Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), true);
-                if (scaled != work && work != source) {
-                    work.recycle();
-                }
-                work = scaled;
-            }
-            return shrink(work, allowAlpha, work != source);
-        } catch (RuntimeException | OutOfMemoryError e) {
-            if (work != source && !work.isRecycled()) work.recycle();
-            Log.w(TAG, "Could not encode bitmap", e);
             return null;
         }
     }
@@ -216,7 +153,7 @@ public class ClipPictures extends ContentProvider {
         return opaque;
     }
 
-    private static byte[] shrink(Bitmap picture, boolean allowAlpha, boolean recycleInput) {
+    private static byte[] shrink(Bitmap picture, boolean allowAlpha) {
         Bitmap current = picture;
         try {
             Bitmap.CompressFormat format = allowAlpha && seeThrough(current) ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
@@ -232,7 +169,7 @@ public class ClipPictures extends ContentProvider {
                     if (pngTries >= 2) {
                         Bitmap opaque = onWhite(current);
                         if (opaque != current) {
-                            if (recycleInput || current != picture) current.recycle();
+                            current.recycle();
                             current = opaque;
                         }
                         format = Bitmap.CompressFormat.JPEG;
@@ -248,13 +185,13 @@ public class ClipPictures extends ContentProvider {
                 int width = Math.max(1, (int) (current.getWidth() * scale)), height = Math.max(1, (int) (current.getHeight() * scale));
                 Bitmap next = Bitmap.createScaledBitmap(current, width, height, true);
                 if (next != current) {
-                    if (recycleInput || current != picture) current.recycle();
+                    current.recycle();
                     current = next;
                 }
             }
             return null;
         } finally {
-            if ((recycleInput || current != picture) && !current.isRecycled()) current.recycle();
+            if (!current.isRecycled()) current.recycle();
         }
     }
 

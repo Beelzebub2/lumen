@@ -47,9 +47,9 @@ fn should_skip_incoming_echo(state: &mut core::LinkState, h: u64) -> bool {
     false
 }
 
-fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool) -> Option<Clip> {
+fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool, settings: &crate::store::Settings) -> Option<Clip> {
     let (at, clip, _) = state.pending_clip.as_ref()?;
-    if now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
+    if !settings.sends_copy(clip.sensitive) || now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
         state.pending_clip = None;
         return None;
     }
@@ -317,7 +317,7 @@ impl Link<'_> {
                         self.send(&Message::Clip(Clip::text(text, false))).await?;
                     } else {
                         let takes_pictures = self.takes_pictures(core);
-                        let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures));
+                        let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures, &settings));
                         if let Some(clip) = pending {
                             log::info!("Sending pending clipboard copy after reconnect");
                             self.send(&Message::Clip(clip)).await?;
@@ -346,7 +346,7 @@ impl Link<'_> {
                     linked.pictures = pictures;
                 });
                 if self.wants.clipboard && pictures {
-                    let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true));
+                    let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
                     if let Some(clip) = pending {
                         log::info!("Sending pending image clipboard copy after hello");
                         self.send(&Message::Clip(clip)).await?;
@@ -404,7 +404,7 @@ impl Link<'_> {
             Message::NotificationRemoved { .. } if self.wants.notifications && settings.notifications => self.send(&message).await,
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
-            Message::Clip(_) if self.wants.clipboard && (settings.clipboard || shared) => self.send(&message).await,
+            Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
             _ => Ok(()),
         }
     }
@@ -667,7 +667,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     let sent = core::get().and_then(|core| {
         let settings = core.store.get();
         let sensitive = sensitive != 0;
-        if !(settings.link && settings.clipboard) || (sensitive && settings.clipboard_skip_sensitive) {
+        if !settings.sends_copy(sensitive) {
             return None;
         }
         let clip = if picture.is_null() {
@@ -754,6 +754,7 @@ mod tests {
 
     #[test]
     fn clip_echo_suppression_and_pending_queue() {
+        let mut settings = crate::store::Settings { clipboard: true, ..Default::default() };
         let mut state = core::LinkState::default();
         let now = Instant::now();
         let text = Clip::text("copied", false);
@@ -764,16 +765,20 @@ mod tests {
         assert!(!should_skip_incoming_echo(&mut state, clip_hash(&other)));
 
         state.pending_clip = Some((now, text.clone(), h));
-        assert_eq!(take_pending_clip(&mut state, now, false), Some(text.clone()));
+        assert_eq!(take_pending_clip(&mut state, now, false, &settings), Some(text.clone()));
         assert!(state.pending_clip.is_none());
 
         state.pending_clip = Some((now, text, h));
-        assert_eq!(take_pending_clip(&mut state, now + PENDING_CLIP_TTL, true), None);
+        assert_eq!(take_pending_clip(&mut state, now + PENDING_CLIP_TTL, true, &settings), None);
         assert!(state.pending_clip.is_none());
 
         let pic = Clip { text: String::new(), sensitive: false, picture: Some("iVBORw0KGgo=".into()) };
         state.pending_clip = Some((now, pic.clone(), clip_hash(&pic)));
-        assert_eq!(take_pending_clip(&mut state, now, false), None);
-        assert_eq!(take_pending_clip(&mut state, now, true), Some(pic));
+        assert_eq!(take_pending_clip(&mut state, now, false, &settings), None);
+        assert_eq!(take_pending_clip(&mut state, now, true, &settings), Some(pic.clone()));
+        state.pending_clip = Some((now, pic.clone(), clip_hash(&pic)));
+        settings.clipboard = false;
+        assert_eq!(take_pending_clip(&mut state, now, true, &settings), None);
+        assert!(state.pending_clip.is_none());
     }
 }

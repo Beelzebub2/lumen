@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -46,7 +45,6 @@ public class LumenNotifications extends NotificationListenerService {
      * already passed on (0 when it isn't a chat).
      */
     private final Map<String, Long> shown = new HashMap<>();
-    private volatile String lastScreenshotToken;
 
     static boolean isConnected() {
         return connected != null;
@@ -135,9 +133,7 @@ public class LumenNotifications extends NotificationListenerService {
             uri = String.valueOf(pictureIcon.getUri());
         }
         String token = ScreenshotNotification.dedupToken(posted.getKey(), uri, notification.when, posted.getPostTime());
-        if (Objects.equals(token, lastScreenshotToken)) return;
-        lastScreenshotToken = token;
-        PhoneLink.sendNotificationPicture(this, pictureIcon, pictureBitmap);
+        PhoneLink.sendScreenshot(getApplicationContext(), token, ScreenshotNotification.captureTime(notification.when, posted.getPostTime()));
     }
 
     private static Icon pictureIconOf(Bundle extras) {

@@ -17,6 +17,8 @@
 
     <string name="open_accessibility">Open Settings, then Accessibility, and turn on Lumen.</string>
     <string name="open_app_info">Open Settings, then Apps, then Lumen.</string>
+    <string name="pick_screenshots">Choose the Screenshots folder inside DCIM or Pictures on this phone.</string>
+    <string name="no_folder_picker">Android could not open the folder picker.</string>
 
     <string name="link_copied">Link copied</string>
     <string name="link_send">Send link to your PC</string>

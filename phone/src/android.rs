@@ -36,6 +36,7 @@ struct Said {
     at: Instant,
     /// Whether Lumen may read notifications.
     notification_access: bool,
+    screenshot_access: bool,
     /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
     max_fps: u32,
     restricted_settings: bool,
@@ -47,6 +48,7 @@ impl Said {
         Said {
             at: Instant::now(),
             notification_access: jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false),
+            screenshot_access: jvm::call_bool("screenshotAccess", "()Z", &[]).unwrap_or(false),
             max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
             restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
             battery_restricted: !jvm::call_bool("batteryUnrestricted", "()Z", &[]).unwrap_or(true),
@@ -405,6 +407,14 @@ impl Phone {
                 self.said = None;
                 jvm::call("openNotificationAccess", "()V", &[]);
             }
+            (Some(Action::ChooseScreenshots), _) => {
+                self.said = None;
+                jvm::call("chooseScreenshots", "()V", &[]);
+            }
+            (Some(Action::ForgetScreenshots), _) => {
+                jvm::call("forgetScreenshots", "()V", &[]);
+                self.said = None;
+            }
             (Some(Action::CopyLink), Some(core)) => {
                 if let Some(url) = core.url() {
                     call_with_texts("copyLink", &[&url]);
@@ -495,6 +505,7 @@ fn screen_view(said: Said) -> View {
         meter: state.meter,
         status: core.link_state().status,
         notification_access: said.notification_access,
+        screenshot_access: said.screenshot_access,
         battery_restricted: said.battery_restricted,
         apps: apps::read(),
         max_fps: said.max_fps,

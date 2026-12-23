@@ -38,8 +38,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - On the PC: hide the text of every notification (app name only), show nothing while Windows is presenting, in
   full screen or in focus mode, or while Lumen shows this PC on the phone, strip the text while the PC is locked,
   and play no sound if asked.
-- The phone's clipboard is read only when something was copied or Lumen is opened, and only while clipboard sync is on
-  and a PC that wants copies is linked. The accessibility service gets no events at all while clipboard sync is off.
+- The phone's clipboard is read only on a copy signal or when Lumen opens, with sync on and either a linked PC that
+  wants copies or a saved PC waiting to reconnect. The accessibility service gets no events while clipboard sync is off.
 - Copied passwords stay put. On the phone, copies an app marks sensitive stay there unless the
   person turns that off. Text a password manager marks as not for clipboard history
   (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Nothing
@@ -100,9 +100,13 @@ Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists
 pictures: `text` is empty and `picture` holds a PNG or JPEG file in base64, 700 KB at most so that it fits in a message.
 The side that sends a picture converts and shrinks it as needed; the phone writes photos anew, upright and without the
 place they were taken at. A side that does not list `pictures` never gets one, because it would read it as empty text.
-When clipboard sync and notification access are both enabled, screenshots posted as system screenshot notifications
-(such as Samsung capture or Android System UI) are also forwarded to linked PCs' clipboards, because Android does not
-place new screenshots on the system clipboard automatically.
+
+With clipboard sync and notification access on, tap **Set up** under **Copy screenshots to PC** on the home screen.
+Allow the **Screenshots** folder once (usually in **DCIM** on Samsung or **Pictures** on other phones).
+**Settings → Clipboard** lets you choose or forget the folder later. Lumen uses the system screenshot notification only to detect
+the save. Its preview can be cropped. Lumen looks for a uniquely closest image named `Screenshot…` in the
+selected folder, modified from two seconds before to one second after the capture time. If it cannot identify
+or read the file, it leaves the PC clipboard alone. The usual picture size limit applies.
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's

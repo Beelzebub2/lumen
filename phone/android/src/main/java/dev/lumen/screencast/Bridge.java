@@ -200,6 +200,18 @@ public final class Bridge {
         LumenActivity.leave();
     }
 
+    static boolean screenshotAccess() {
+        return ScreenshotFolder.selected(context) != null;
+    }
+
+    static void chooseScreenshots() {
+        LumenActivity.chooseScreenshots();
+    }
+
+    static void forgetScreenshots() {
+        ScreenshotFolder.forget(context);
+    }
+
     /** Puts the address for the PC's browser on the clipboard. */
     static void copyLink(String url) {
         PhoneLink.setClip(url, false, null);

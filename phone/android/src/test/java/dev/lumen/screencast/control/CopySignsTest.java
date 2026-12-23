@@ -62,8 +62,9 @@ public class CopySignsTest {
     public void clipboardOverlayAndBannerWindowClassesAreRecognised() {
         assertTrue(CopySigns.windowClass("com.android.systemui.clipboardoverlay.ClipboardOverlayView"));
         assertTrue(CopySigns.windowClass("com.samsung.android.honeyboard.clipboard.ClipboardPopup"));
-        assertTrue(CopySigns.windowClass("com.google.android.material.snackbar.Snackbar$SnackbarLayout"));
-        assertTrue(CopySigns.windowClass("android.widget.Toast"));
+        assertFalse(CopySigns.windowClass("com.google.android.material.snackbar.Snackbar$SnackbarLayout"));
+        assertFalse(CopySigns.windowClass("android.widget.Toast"));
+        assertTrue(CopySigns.message("Copied to your connected devices"));
         assertFalse(CopySigns.windowClass(null));
         assertFalse(CopySigns.windowClass(""));
         assertFalse(CopySigns.windowClass("android.widget.FrameLayout"));

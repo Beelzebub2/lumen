@@ -218,6 +218,8 @@ pub struct View {
     pub look: Option<Shape>,
     /// Whether Android lets Lumen read notifications.
     pub notification_access: bool,
+    /// Read access to the chosen Screenshots folder.
+    pub screenshot_access: bool,
     /// Whether Android's battery optimization may pause Lumen in the background.
     pub battery_restricted: bool,
     /// The apps on this phone, once they are read; only while the page that lists them is open.
@@ -237,6 +239,8 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
+    ChooseScreenshots,
+    ForgetScreenshots,
     /// Copy the address for the PC's browser, or send it with another app.
     CopyLink,
     SendLink,

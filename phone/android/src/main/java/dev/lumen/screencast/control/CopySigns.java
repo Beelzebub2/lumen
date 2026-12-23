@@ -50,11 +50,10 @@ final class CopySigns {
         return false;
     }
 
-    /** Whether a window/popup class name indicates a system clipboard overlay, snackbar, or toast. */
+    /** A generic toast or snackbar still needs a copy message. */
     static boolean windowClass(CharSequence className) {
         if (className == null) return false;
-        String lower = lower(className);
-        return lower.contains("clipboard") || lower.contains("snackbar") || lower.contains("toast");
+        return lower(className).contains("clipboard");
     }
 
     /** Whether a word of `text` starts with `word`, or is all of it when `whole`. */

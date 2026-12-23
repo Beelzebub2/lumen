@@ -421,6 +421,23 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Keep sensitive copies here", detail, settings.clipboard_skip_sensitive, enabled) {
         change(action, move |settings| settings.clipboard_skip_sensitive = on);
     }
+    if view.screenshot_access {
+        let detail = "New screenshots go to your linked PCs while clipboard sync and notification access are on.";
+        if card.icon(&icons::CHECK, true).button(ui, "screenshots", "Screenshots folder", detail, "Forget", true) {
+            *action = Some(Action::ForgetScreenshots);
+        }
+    } else {
+        let detail = "To copy new screenshots to your PCs, choose the Screenshots folder inside DCIM or Pictures.";
+        if card.icon(&icons::PRESENT, false).button(ui, "screenshots", "Copy screenshots", detail, "Choose", enabled) {
+            *action = Some(Action::ChooseScreenshots);
+        }
+    }
+    if enabled && view.screenshot_access && !view.notification_access {
+        let detail = "Lumen uses the screenshot notification to tell when a new file is saved.";
+        if card.icon(&icons::BELL, false).button(ui, "capture-access", "Notification access", detail, "Allow", true) {
+            *action = Some(Action::NotificationAccess);
+        }
+    }
     card.end(ui);
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);

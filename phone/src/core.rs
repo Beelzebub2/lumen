@@ -246,6 +246,13 @@ impl Core {
     /// Changes the settings for the person, then tells whoever watches them.
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
         self.store.update(change);
+        let settings = self.store.get();
+        self.link_state_mut(|state| {
+            if state.pending_clip.as_ref().is_some_and(|(_, clip, _)| !settings.sends_copy(clip.sensitive) || settings.pcs.is_empty()) {
+                state.pending_clip = None;
+                state.last_clip_hash = None;
+            }
+        });
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
         crate::link::sync_service(self);
