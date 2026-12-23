@@ -18,6 +18,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
+use crate::sync::data::Door;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -520,6 +521,13 @@ impl Links {
         }
     }
 
+    /// How to open a data connection to `phone`, while it is linked.
+    pub fn door(&self, phone: &str) -> Option<Door> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.get(phone).filter(|slot| slot.link.state == State::Linked)?;
+        Some(Door { phone: phone.into(), address: slot.address.clone()?, key: lumen_link::link_key(&slot.key)?, pc: self.pc_id.clone() })
+    }
+
     pub fn get(&self, phone: &str) -> Option<PhoneLink> {
         self.slots.lock().unwrap().get(phone).map(|slot| slot.link.clone())
     }
@@ -544,7 +552,7 @@ async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut
     }
 }
 
-fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
+pub(super) fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
     match frame {
         Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|_| "the phone sent an unreadable handshake".to_string()),
         Some(Ok(_)) => Err("the phone sent an unexpected handshake frame".into()),

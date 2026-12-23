@@ -3073,6 +3073,7 @@ dependencies = [
  "log",
  "lumen-kit",
  "lumen-link",
+ "lumen-phone",
  "mdns-sd",
  "pipewire",
  "png",

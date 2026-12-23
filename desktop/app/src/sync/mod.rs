@@ -4,6 +4,8 @@
 
 #[cfg_attr(target_os = "linux", path = "../linux/clipboard.rs")]
 pub mod clipboard;
+pub mod data;
+pub mod files;
 pub mod link;
 #[cfg_attr(target_os = "linux", path = "../linux/picture.rs")]
 mod picture;

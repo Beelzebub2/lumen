@@ -6,9 +6,13 @@
 //! PC with `cargo test -p lumen-phone`.
 
 pub mod command;
+pub mod data;
+pub mod folders;
 pub mod gate;
 pub mod meter;
 pub mod net;
+#[cfg(not(target_os = "android"))]
+pub mod pretend;
 pub mod privacy;
 pub mod rate;
 pub mod releases;
