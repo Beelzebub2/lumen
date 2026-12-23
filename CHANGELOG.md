@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
 ### Added
 
 - A package of the desktop app for Arch Linux, next to the ones for Ubuntu, Debian and Fedora.
@@ -149,7 +151,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
