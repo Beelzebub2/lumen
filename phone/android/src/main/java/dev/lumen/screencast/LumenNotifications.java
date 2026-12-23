@@ -10,8 +10,6 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.service.notification.NotificationListenerService;
@@ -275,19 +273,12 @@ public class LumenNotifications extends NotificationListenerService {
     }
 
     private byte[] iconOf(String app) {
-        try {
-            Drawable drawable = getPackageManager().getApplicationIcon(app);
-            Bitmap bitmap = Bitmap.createBitmap(ICON_SIZE, ICON_SIZE, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bitmap);
-            drawable.setBounds(0, 0, ICON_SIZE, ICON_SIZE);
-            drawable.draw(canvas);
-            ByteArrayOutputStream png = new ByteArrayOutputStream();
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
-            bitmap.recycle();
-            return png.toByteArray();
-        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-            return null;
-        }
+        Bitmap bitmap = Bridge.drawIcon(app, ICON_SIZE);
+        if (bitmap == null) return null;
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
+        bitmap.recycle();
+        return png.toByteArray();
     }
 
     private static String str(CharSequence text) {

@@ -7,9 +7,15 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -31,6 +37,9 @@ import android.view.RoundedCorner;
 import android.view.WindowManager;
 import android.widget.Toast;
 import dev.lumen.screencast.control.ControlService;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -195,7 +204,7 @@ public final class Bridge {
     }
 
     /** 20 ms of 48 kHz 16-bit stereo, for Rust to encode. */
-    static native void soundBlock(java.nio.ByteBuffer block);
+    static native void soundBlock(ByteBuffer block);
 
     // The screens.
 
@@ -246,6 +255,42 @@ public final class Bridge {
         } catch (RuntimeException e) {
             Intent list = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(list);
+        }
+    }
+
+    /** The apps the launcher shows, as a JSON array of [package name, label]. */
+    static String apps() {
+        PackageManager packages = context.getPackageManager();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        JSONArray apps = new JSONArray();
+        Set<String> listed = new HashSet<>();
+        for (ResolveInfo found : packages.queryIntentActivities(launcher, 0)) {
+            ApplicationInfo app = found.activityInfo.applicationInfo;
+            if (!listed.add(app.packageName)) continue;
+            apps.put(new JSONArray().put(app.packageName).put(app.loadLabel(packages).toString()));
+        }
+        return apps.toString();
+    }
+
+    /** An app's icon, size pixels wide and high: red, green, blue and alpha bytes, premultiplied. Null without one. */
+    static byte[] appIcon(String app, int size) {
+        Bitmap icon = drawIcon(app, size);
+        if (icon == null) return null;
+        ByteBuffer pixels = ByteBuffer.allocate(icon.getByteCount());
+        icon.copyPixelsToBuffer(pixels);
+        icon.recycle();
+        return pixels.array();
+    }
+
+    static Bitmap drawIcon(String app, int size) {
+        try {
+            Drawable drawable = context.getPackageManager().getApplicationIcon(app);
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            drawable.setBounds(0, 0, size, size);
+            drawable.draw(new Canvas(bitmap));
+            return bitmap;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return null;
         }
     }
 

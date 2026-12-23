@@ -30,8 +30,9 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - Off until turned on. Notifications need Android's notification access, which only the person can grant, and
   clipboard sync starts off in the phone's Lumen settings; the PC also has its own switch for each. "Send to PC"
   from the share sheet works with clipboard sync off, because sharing is a deliberate act.
-- Per app. The phone lists apps that posted notifications; each can be allowed or muted. Banks, payment apps,
-  password managers and authenticators start muted.
+- Per app. The phone lists its apps; either every app is sent but those turned off, or only those turned on. While
+  every app is sent, banks, payment apps, password managers and authenticators start turned off. The list of apps
+  stays on the phone.
 - Sensitive content. Notifications whose content was hidden on purpose (secret ones, ones the app wrote a
   separate lock-screen version for, and ones whose channel hides its content on the lock screen) and text that
   reads like a one-time code reach the PC as "Hidden" with no text unless the person allows it on the phone.
@@ -112,8 +113,9 @@ running behind other apps. Every switch takes effect at once:
 - Control from your PC: set up Android's accessibility service, then allow control or not.
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
-- Notifications: notification access (opens Android's switch for Lumen), send notifications, show private
-  content, and the list of apps with a switch each.
+- Notifications: notification access (opens Android's switch for Lumen), send notifications, choose apps, and show
+  private content. Choose apps has a switch for all apps and one for each app, the ones that sent notifications
+  first; the picked apps and the turned-off ones are both kept when the switch for all apps changes.
 - Clipboard: sync the clipboard, and keep sensitive copies on the phone.
 - About: version and what Lumen does with the data.
 
@@ -152,6 +154,7 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   use: the Opus codec, the mix for fewer speakers and the playback reserve.
 - `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
   clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
+  `phone/src/apps.rs`: reads the phone's apps and their icons for Choose apps.
   `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on
   the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
 - `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.

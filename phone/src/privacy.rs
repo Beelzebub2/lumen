@@ -1,4 +1,4 @@
-//! What of a phone notification goes to linked PCs. Nothing is sent for apps the person muted, for Lumen's
+//! What of a phone notification goes to linked PCs. Nothing is sent for apps the person left out, for Lumen's
 //! own and ongoing notifications (music players, running services), or when sending notifications is off.
 //! Notifications the app or the person marked private, and ones that hold a one-time code, are sent as
 //! "sensitive": without their title and text unless the person chose to send those too.
@@ -74,7 +74,7 @@ pub fn is_own(app: &str) -> bool {
 }
 
 pub fn shape(posted: Posted, settings: &Settings) -> Option<Notification> {
-    if !settings.notifications || posted.ongoing || is_own(&posted.app) || settings.muted_apps.contains_key(&posted.app) {
+    if !settings.notifications || posted.ongoing || is_own(&posted.app) || !settings.sends_app(&posted.app, &posted.app_name) {
         return None;
     }
     if posted.title.trim().is_empty() && posted.text.trim().is_empty() {
@@ -179,6 +179,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.muted_apps.insert("com.whatsapp".into(), "WhatsApp".into());
         assert!(shape(chat(), &settings).is_none());
+        let mut picked = Settings { only_picked_apps: true, ..Settings::default() };
+        assert!(shape(chat(), &picked).is_none());
+        picked.picked_apps.insert("com.whatsapp".into(), "WhatsApp".into());
+        assert!(shape(chat(), &picked).is_some());
         assert!(shape(Posted { ongoing: true, ..chat() }, &Settings::default()).is_none());
         assert!(shape(Posted { app: "dev.lumen.screencast".into(), ..chat() }, &Settings::default()).is_none());
         let off = Settings { notifications: false, ..Settings::default() };

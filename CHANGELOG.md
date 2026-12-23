@@ -6,6 +6,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- **Choose apps** in the phone app, under **Settings > Notifications**: every app on the phone with its icon and a switch, to pick whose notifications show on the PC. Before, an app was listed only after it had sent a notification. Turn **All apps** off to send only the apps you pick; apps you install later then stay off too. Apps you had muted stay muted.
 - **Check for updates** in both apps: in the desktop app under **Settings**, and in the phone app under **Settings > About**. Both still check by themselves; the button checks right away and says whether Lumen is up to date, and when it last checked. The desktop app downloads a newer version at once and offers **Restart to install**; the phone app offers **Update**.
 
 ### Fixed

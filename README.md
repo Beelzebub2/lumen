@@ -50,7 +50,7 @@ A phone and a saved PC stay linked while both run Lumen on the same network, eve
 
 **Remote Link** is optional. Pair on trusted Wi-Fi first, then [set up a self-hosted relay](docs/remote-link.md) and enroll both devices. Notifications, replies, shared text, clipboard, battery, Do Not Disturb, ring and PC speaker audio can then work away from home. Screen sharing and remote control still require the local network.
 
-Notifications need Android's notification access, which the phone app offers to open once a PC is saved.
+Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
 ### Your phone in the Start menu
 

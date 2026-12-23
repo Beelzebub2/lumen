@@ -9,7 +9,7 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
-use lumen::ui::{self, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
+use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
 use lumen_link::message::Look;
 
 /// Pixels a point takes, as on a sharp phone.
@@ -71,7 +71,15 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
 
     let checked = |check| View { check, ..home.clone() };
 
-    use Screen::{About, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
+    let mut listing = View { apps: Some(apps().into()), ..home.clone() };
+    listing.settings.notification_apps.insert("android".into(), "Android System".into());
+    let mut picking = listing.clone();
+    picking.settings.only_picked_apps = true;
+    picking.settings.picked_apps = [("c".to_string(), "Messages".to_string()), ("k".to_string(), "Tasks".to_string())].into();
+    let mut quiet = listing.clone();
+    quiet.settings.notifications = false;
+
+    use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
     vec![
         ("home-new", vec![], fresh.clone()),
         ("home", vec![], home.clone()),
@@ -91,6 +99,10 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("link", vec![Settings, Link], home.clone()),
         ("link-off", vec![Settings, Link], unlinked),
         ("notifications", vec![Settings, Notifications], home.clone()),
+        ("apps", vec![Settings, Notifications, Apps], listing),
+        ("apps-picked", vec![Settings, Notifications, Apps], picking),
+        ("apps-quiet", vec![Settings, Notifications, Apps], quiet),
+        ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
@@ -100,6 +112,43 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("about-found", vec![Settings, About], View { update: Some(Update::Available { version: "1.7.0".into() }), ..home.clone() }),
         ("about-updating", vec![Settings, About], updating),
     ]
+}
+
+/// Made-up apps, with plain round icons; one has none.
+fn apps() -> Vec<App> {
+    const SIDE: usize = 84;
+    let named = [
+        ("a", "Calendar"),
+        ("b", "Mail"),
+        ("c", "Messages"),
+        ("d", "My Bank"),
+        ("e", "Camera"),
+        ("f", "Clock"),
+        ("g", "Gallery"),
+        ("h", "An app with a name so long that it doesn't fit on one line"),
+        ("i", "Maps"),
+        ("j", "Password Vault"),
+        ("k", "Tasks"),
+        ("l", "Weather"),
+    ];
+    let icon = |index: usize| {
+        let color = egui::ecolor::Hsva::new(index as f32 / named.len() as f32, 0.55, 0.85, 1.0);
+        let mut image = ColorImage::filled([SIDE, SIDE], Color32::TRANSPARENT);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let from_middle = vec2(x as f32 + 0.5, y as f32 + 0.5) - vec2(SIDE as f32, SIDE as f32) / 2.0;
+                let cover = (SIDE as f32 / 2.0 - from_middle.length()).clamp(0.0, 1.0);
+                image[(x, y)] = Color32::from(color).gamma_multiply(cover);
+            }
+        }
+        image
+    };
+    let app = |(index, (app, label)): (usize, &(&str, &str))| App {
+        app: app.to_string(),
+        label: label.to_string(),
+        icon: (index != 5).then(|| icon(index).into()),
+    };
+    named.iter().enumerate().map(app).collect()
 }
 
 /// Runs the screen until its animations are over, and draws the last picture.

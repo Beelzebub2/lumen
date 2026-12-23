@@ -5,7 +5,10 @@
 mod home;
 mod settings;
 
-use egui::{pos2, vec2, CornerRadius, Rect, Ui, UiBuilder};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::{pos2, vec2, ColorImage, CornerRadius, Rect, TextureHandle, Ui, UiBuilder};
 use lumen_kit::ui::ago;
 use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
@@ -35,6 +38,7 @@ pub enum Screen {
     Pcs,
     Link,
     Notifications,
+    Apps,
     Clipboard,
     About,
 }
@@ -49,6 +53,7 @@ impl Screen {
             Screen::Pcs => "Saved PCs",
             Screen::Link => "Link",
             Screen::Notifications => "Notifications",
+            Screen::Apps => "Choose apps",
             Screen::Clipboard => "Clipboard",
             Screen::About => "About",
         }
@@ -64,11 +69,13 @@ pub struct Nav {
     forward: bool,
     /// Saved PCs is asking whether to forget every PC.
     confirm_forget_all: bool,
+    /// The app icons drawn so far on the page that lists apps, by package name.
+    icons: HashMap<String, TextureHandle>,
 }
 
 impl Default for Nav {
     fn default() -> Nav {
-        Nav { stack: vec![Screen::Home], since: f64::NEG_INFINITY, forward: true, confirm_forget_all: false }
+        Nav { stack: vec![Screen::Home], since: f64::NEG_INFINITY, forward: true, confirm_forget_all: false, icons: HashMap::new() }
     }
 }
 
@@ -95,6 +102,7 @@ impl Nav {
         self.since = now;
         self.forward = false;
         self.confirm_forget_all = false;
+        self.icons.clear();
         true
     }
 }
@@ -176,6 +184,16 @@ pub struct Linked {
     pub remote: bool,
 }
 
+/// An app on this phone.
+#[derive(Clone, Debug)]
+pub struct App {
+    /// Its package name.
+    pub app: String,
+    pub label: String,
+    /// Read after the names, one by one.
+    pub icon: Option<Arc<ColorImage>>,
+}
+
 /// What the screens show.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -201,6 +219,8 @@ pub struct View {
     pub look: Option<Shape>,
     /// Whether Android lets Lumen read notifications.
     pub notification_access: bool,
+    /// The apps on this phone, once they are read; only while the page that lists them is open.
+    pub apps: Option<Arc<Vec<App>>>,
     /// The screen's highest refresh rate, 0 when unknown.
     pub max_fps: u32,
     /// Milliseconds since the epoch.

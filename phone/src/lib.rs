@@ -19,6 +19,8 @@ pub mod ui;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod apps;
+#[cfg(target_os = "android")]
 mod audio_out;
 #[cfg(target_os = "android")]
 mod control;

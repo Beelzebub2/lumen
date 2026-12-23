@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo};
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, WidgetInfo,
+};
 
 use super::icons;
 use super::theme::{self, *};
@@ -23,7 +25,7 @@ pub struct Sizes {
     pub above_below: f32,
     pub radius: u8,
     /// The square behind a row's icon, and the icon in it.
-    tile: f32,
+    pub tile: f32,
     icon: f32,
     /// A switch's width and height.
     switch: (f32, f32),
@@ -152,14 +154,22 @@ pub struct Card {
     top: f32,
     rows: usize,
     sizes: Sizes,
-    /// The icon the next row starts with, and whether it is lit.
-    icon: Option<(&'static icons::Icon, bool)>,
+    /// What the next row starts with.
+    lead: Option<Lead>,
+}
+
+/// What a row starts with, before its text.
+enum Lead {
+    /// An icon on a square, and whether it is lit.
+    Icon(&'static icons::Icon, bool),
+    /// A picture, such as an app's icon; until there is one, the letter it is known by.
+    Picture(Option<TextureId>, char),
 }
 
 impl Card {
     pub fn begin(ui: &mut Ui, page: &Page) -> Card {
         let background = ui.painter().add(Shape::Noop);
-        Card { background, left: page.left, width: page.width, top: ui.cursor().min.y, rows: 0, sizes: page.sizes, icon: None }
+        Card { background, left: page.left, width: page.width, top: ui.cursor().min.y, rows: 0, sizes: page.sizes, lead: None }
     }
 
     /// Draws the card behind its rows. Returns where it is.
@@ -177,13 +187,19 @@ impl Card {
 
     /// Starts the next row with an icon on a square; `lit` when something is going on there.
     pub fn icon(&mut self, icon: &'static icons::Icon, lit: bool) -> &mut Card {
-        self.icon = Some((icon, lit));
+        self.lead = Some(Lead::Icon(icon, lit));
+        self
+    }
+
+    /// Starts the next row with a square picture, or with `letter` in its place while there is none.
+    pub fn picture(&mut self, picture: Option<TextureId>, letter: char) -> &mut Card {
+        self.lead = Some(Lead::Picture(picture, letter));
         self
     }
 
     /// The room the next row's icon takes before its text.
     fn lead(&self) -> f32 {
-        if self.icon.is_some() { self.sizes.tile + 12.0 } else { 0.0 }
+        if self.lead.is_some() { self.sizes.tile + 12.0 } else { 0.0 }
     }
 
     /// Lays out a row of `height` and draws the line between it and the row above.
@@ -214,12 +230,24 @@ impl Card {
         let top = rect.center().y - height / 2.0;
         let title_height = title.size().y;
         let left = rect.min.x + self.sizes.side + self.lead();
-        if let Some((icon, lit)) = self.icon.take() {
-            let side = self.sizes.tile;
-            let tile = Rect::from_min_size(pos2(rect.min.x + self.sizes.side - 2.0, rect.center().y - side / 2.0), vec2(side, side));
-            let fill = if lit { mix(SURFACE, AMBER, 0.2) } else { RAISED };
-            ui.painter().rect_filled(tile, CornerRadius::same((side * 0.31) as u8), fill);
-            icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, AMBER, 1.5);
+        let side = self.sizes.tile;
+        let tile = Rect::from_min_size(pos2(rect.min.x + self.sizes.side - 2.0, rect.center().y - side / 2.0), vec2(side, side));
+        let round = CornerRadius::same((side * 0.31) as u8);
+        match self.lead.take() {
+            Some(Lead::Icon(icon, lit)) => {
+                let fill = if lit { mix(SURFACE, AMBER, 0.2) } else { RAISED };
+                ui.painter().rect_filled(tile, round, fill);
+                icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, AMBER, 1.5);
+            }
+            Some(Lead::Picture(Some(picture), _)) => {
+                let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                ui.painter().image(picture, tile, whole, Color32::WHITE);
+            }
+            Some(Lead::Picture(None, letter)) => {
+                ui.painter().rect_filled(tile, round, RAISED);
+                ui.painter().text(tile.center(), Align2::CENTER_CENTER, letter, theme::semibold(self.sizes.title), MUTED);
+            }
+            None => {}
         }
         ui.painter().galley(pos2(left, top), title, TEXT);
         if !detail.text().is_empty() {
@@ -321,7 +349,7 @@ impl Card {
 impl Card {
     /// A row that opens another page: an icon, a title and detail, and a chevron. Returns true when tapped.
     pub fn link(&mut self, ui: &mut Ui, id: &str, icon: &'static icons::Icon, title: &str, detail: &str) -> bool {
-        self.icon = Some((icon, false));
+        self.icon(icon, false);
         let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 28.0, true);
         let rect = self.row(ui, (height + self.sizes.above_below).max(self.sizes.tile + 32.0));
         let id = Id::unique(("setting", id));
