@@ -4,7 +4,7 @@ pub mod brand;
 pub mod device;
 pub mod form;
 pub mod icons;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod shell;
 pub mod theme;
 pub mod widgets;

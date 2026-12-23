@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen
+GenericName=Phone screen and link
+Comment=See your Android phone's screen on this PC, and keep the two in touch
+Exec=lumen-desktop
+Icon=dev.lumen.desktop
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=phone;android;mirror;screen;cast;notifications;clipboard;
+StartupNotify=true
+StartupWMClass=dev.lumen.desktop
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit Lumen
+Exec=lumen-desktop --quit

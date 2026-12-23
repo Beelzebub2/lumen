@@ -25,12 +25,12 @@ fn start_module() {
 }
 
 fn main() {
-    start_module();
     println!("cargo:rerun-if-changed=../kit/assets/icon.ico");
     println!("cargo:rerun-if-changed=../kit/assets/lumen.manifest");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    start_module();
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../kit/assets/icon.ico")

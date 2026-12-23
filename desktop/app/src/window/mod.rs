@@ -23,7 +23,7 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, mix, IconLook, Kind, Look};
-use crate::update::UpdateState;
+use crate::update::{UpdateState, WORDS};
 
 const TITLE: f32 = 42.0;
 /// The list of pages, with names and with icons only.
@@ -78,12 +78,14 @@ pub struct View {
     /// How many notifications are listed this session.
     pub history: usize,
     pub update: UpdateState,
-    /// How the panel in the Start menu is doing. `None` where Windows has no place for it.
+    /// How the panel in the Start menu is doing. `None` where there is no place for it.
     pub start: Option<Status>,
 }
 
 pub struct MainWindow {
     pub shell: Shell,
+    #[cfg(target_os = "linux")]
+    shared: Arc<Shared>,
     state: State,
 }
 
@@ -93,8 +95,8 @@ struct State {
     since: Instant,
     phones: phones::Phones,
     settings: settings::Pages,
-    /// The update was asked for: Lumen is about to close.
-    restarting: bool,
+    /// The update was asked for: Lumen may be about to close.
+    getting: bool,
 }
 
 /// The window's starting size. A debug build takes LUMEN_WINDOW, such as "560x900", to see a page in that size.
@@ -108,22 +110,65 @@ fn start_size() -> (f64, f64) {
     (920.0, 640.0)
 }
 
+/// Opens the window itself, out of sight.
+fn open(event_loop: &ActiveEventLoop, shared: &Shared, size: impl Into<winit::dpi::Size>) -> Result<Shell, String> {
+    let attributes = Window::default_attributes()
+        .with_title("Lumen")
+        .with_inner_size(size)
+        .with_min_inner_size(winit::dpi::LogicalSize::new(460.0, 480.0));
+    Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())
+}
+
 impl MainWindow {
     pub fn new(event_loop: &ActiveEventLoop, shared: Arc<Shared>) -> Result<MainWindow, String> {
         let (width, height) = start_size();
-        let attributes = Window::default_attributes()
-            .with_title("Lumen")
-            .with_inner_size(winit::dpi::LogicalSize::new(width, height))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(460.0, 480.0));
-        let shell = Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())?;
+        let shell = open(event_loop, &shared, winit::dpi::LogicalSize::new(width, height))?;
         let state = State {
             tab: Tab::Phones,
             since: Instant::now(),
             phones: phones::Phones::new(Arc::clone(&shared), shell.window.id()),
-            settings: settings::Pages::new(shared),
-            restarting: false,
+            settings: settings::Pages::new(Arc::clone(&shared)),
+            getting: false,
         };
-        Ok(MainWindow { shell, state })
+        Ok(MainWindow {
+            shell,
+            #[cfg(target_os = "linux")]
+            shared,
+            state,
+        })
+    }
+
+    /// Lets the next `draw` show the window, and brings it forward.
+    pub fn show(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if self.shell.shows_anew() {
+            self.reopen(event_loop);
+        }
+        let _ = event_loop;
+        self.shell.show();
+    }
+
+    /// Takes the window out of sight until `show`.
+    pub fn hide(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if self.shell.hides_by_closing() {
+            self.reopen(event_loop);
+        }
+        let _ = event_loop;
+        self.shell.hide();
+    }
+
+    /// Closes the window and opens it again as it was, not in sight yet: Wayland has no other way to hide a window,
+    /// and none to bring one forward.
+    #[cfg(target_os = "linux")]
+    fn reopen(&mut self, event_loop: &ActiveEventLoop) {
+        match open(event_loop, &self.shared, self.shell.window.inner_size()) {
+            Ok(shell) => {
+                self.state.phones.moved(shell.window.id());
+                self.shell = shell;
+            }
+            Err(error) => log::error!("Could not open Lumen's window again: {error}"),
+        }
     }
 
     /// Opens saved phones that just went live, when that is on. Called whenever the list changes.
@@ -135,9 +180,9 @@ impl MainWindow {
         self.state.open(tab);
     }
 
-    /// The update could not start: its button can be pressed again.
-    pub fn update_failed(&mut self) {
-        self.state.restarting = false;
+    /// The update could not start, or goes on elsewhere: its button can be pressed again.
+    pub fn update_over(&mut self) {
+        self.state.getting = false;
     }
 
     pub fn draw(&mut self, view: &View) -> Vec<Request> {
@@ -242,20 +287,20 @@ impl State {
             let clicked = if narrow {
                 let button = Rect::from_min_size(pos2(rect.min.x + side, bottom - 8.0 - HEIGHT), vec2(HEIGHT, HEIGHT));
                 let look = IconLook { size: HEIGHT, icon: 18.0, radius: 11, stroke: 1.8, border: false, danger: false, on: true, dim: false };
-                let label = if self.restarting { "Restarting…".to_string() } else { format!("Restart to install Lumen {version}") };
+                let label = if self.getting { WORDS.get.1.to_string() } else { format!("{}: Lumen {version}", WORDS.get.0) };
                 widgets::icon_button(ui, Id::unique("sidebar-update"), button, &icons::DOWNLOAD, look, &label).clicked()
             } else {
                 let card = Rect::from_min_max(pos2(rect.min.x + side, bottom - 12.0 - 98.0), pos2(rect.max.x - side, bottom - 12.0));
                 let painter = ui.painter();
                 painter.rect_filled(card, CornerRadius::same(14), SURFACE);
                 painter.rect_stroke(card, CornerRadius::same(14), Stroke::new(1.0, AMBER.gamma_multiply(0.35)), StrokeKind::Inside);
-                painter.text(card.min + vec2(14.0, 12.0), Align2::LEFT_TOP, format!("Lumen {version} is ready"), theme::semibold(13.5), TEXT);
+                painter.text(card.min + vec2(14.0, 12.0), Align2::LEFT_TOP, format!("Lumen {version} {}", WORDS.ready.0), theme::semibold(13.5), TEXT);
                 let button = Rect::from_min_max(pos2(card.min.x + 10.0, card.max.y - 10.0 - 36.0), card.max - vec2(10.0, 10.0));
-                let label = if self.restarting { "Restarting…" } else { "Restart to install" };
-                widgets::button_in(ui, button, label, &Look::small(Kind::Primary), !self.restarting).clicked()
+                let label = if self.getting { WORDS.get.1 } else { WORDS.get.0 };
+                widgets::button_in(ui, button, label, &Look::small(Kind::Primary), !self.getting).clicked()
             };
-            if clicked && !self.restarting {
-                self.restarting = true;
+            if clicked && !self.getting {
+                self.getting = true;
                 requests.push(Request::InstallUpdate);
             }
         }

@@ -5,7 +5,37 @@ use std::path::PathBuf;
 use windows::core::PWSTR;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 
+use winit::window::Window;
+
 pub use lumen_kit::system::{hwnd, work_area};
+
+/// What Lumen calls the system it runs on.
+pub const NAME: &str = "Windows";
+
+/// Where the system keeps icons such as Lumen's.
+pub const TRAY: &str = "notification area";
+
+/// What happens to text a phone sends, besides being copied.
+pub const RECEIVED_TEXT: &str = "It is kept out of Windows' cloud clipboard.";
+
+/// Gets the window's thread ready for what Windows is asked there: COM.
+pub fn prepare() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
+/// Whether windows can be kept on top of others here.
+pub fn keeps_on_top(_window: &Window) -> bool {
+    true
+}
+
+/// The local date and time: year, month, day, hour, minute, second.
+pub fn local_time() -> [i32; 6] {
+    let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    [time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond].map(i32::from)
+}
 
 /// The computer's name as Windows shows it under Settings > System > About.
 pub fn computer_name() -> Option<String> {

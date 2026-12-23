@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0e0d0b">
   <title>Lumen: your phone's screen on your PC</title>
-  <meta name="description" content="Lumen sends an Android phone's screen and sound to a PC on the same Wi-Fi, in a browser or in the Lumen app for Windows. Free and open source.">
+  <meta name="description" content="Lumen sends an Android phone's screen and sound to a PC on the same Wi-Fi, in a browser or in the Lumen app for Windows and Linux. Free and open source.">
   <link rel="canonical" href="https://lumen.rrmtools.uk/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lumen.rrmtools.uk/">
@@ -27,7 +27,7 @@
     <a class="brand" href="/" aria-label="Lumen home"><img src="/assets/icon.svg" alt="" width="28" height="28">Lumen</a>
     <nav aria-label="Main">
       <a href="#features">Features</a>
-      <a href="#windows">Windows app</a>
+      <a href="#windows">PC app</a>
       <a href="https://github.com/Beelzebub2/lumen">GitHub</a>
       <a class="nav-cta" href="#download">Download</a>
     </nav>
@@ -74,15 +74,15 @@
         </article>
         <article class="cell cell-wide cell-tint reveal">
           <h3>Your PC, on your phone</h3>
-          <p>The Windows app works the other way too: pick a screen or a window and it shows full screen on the phone.</p>
+          <p>The PC app works the other way too: pick a screen or a window and it shows full screen on the phone.</p>
         </article>
         <article class="cell cell-speaker reveal">
           <h3>Your phone as a speaker</h3>
-          <p>The Windows app can play the PC's sound on a linked phone, while your headset stays the one for calls.</p>
+          <p>The PC app can play the PC's sound on a linked phone, while your headset stays the one for calls.</p>
         </article>
         <article class="cell cell-linked reveal">
           <h3>Linked, even when you aren't sharing</h3>
-          <p>The phone's notifications show up in Windows with a reply box, and the two can share one clipboard. Each part has its own switch.</p>
+          <p>The phone's notifications show up on the PC, with a reply box on Windows and KDE, and the two can share one clipboard. Each part has its own switch.</p>
         </article>
         <article class="cell cell-lines reveal">
           <h3>It stays on your network</h3>
@@ -98,11 +98,11 @@
         <img src="/assets/setup-ready.webp" width="540" height="380" alt="Lumen Setup on Windows, showing that Lumen is installed and listed in Settings." loading="lazy">
       </figure>
       <div class="windows-copy reveal">
-        <h2 id="windows-title">Lumen for Windows</h2>
+        <h2 id="windows-title">Lumen for Windows and Linux</h2>
         <p>It finds the phones on your network and opens each one in its own window. Move it, resize it, keep it on top or go full screen. Saved phones open by themselves when they go live.</p>
         <ul class="facts">
-          <li>Installs for your account, without administrator rights</li>
-          <li>Updates itself when a new release is out</li>
+          <li>On Windows it installs for your account, without administrator rights, and updates itself</li>
+          <li>On Linux it comes as a package, and tells you when a new release is out</li>
           <li>A browser works too, with nothing to install</li>
         </ul>
       </div>
@@ -128,12 +128,26 @@
           <p class="meta" data-meta><span class="skeleton"></span></p>
           <p class="note">The setup isn't code-signed yet. If SmartScreen warns, choose More info, then Run anyway.</p>
         </article>
+        <article class="get reveal" data-asset="deb">
+          <h3>Ubuntu and Debian</h3>
+          <p class="needs">Ubuntu 24.04 or Debian 13, or later</p>
+          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the .deb</a>
+          <p class="meta" data-meta><span class="skeleton"></span></p>
+          <p class="note">For 64-bit PCs, on Wayland or X11.</p>
+        </article>
+        <article class="get reveal" data-asset="rpm">
+          <h3>Fedora</h3>
+          <p class="needs">Fedora 40 or later</p>
+          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the .rpm</a>
+          <p class="meta" data-meta><span class="skeleton"></span></p>
+          <p class="note">For 64-bit PCs, on Wayland or X11.</p>
+        </article>
       </div>
 
       <ol class="start reveal" aria-label="Getting started">
         <li><strong>Install</strong> Lumen on the phone, and on the PC if you like.</li>
         <li><strong>Go live</strong> on the phone and allow screen capture.</li>
-        <li><strong>Watch</strong> in the Windows app, or open the address the phone shows in a browser and type the PIN.</li>
+        <li><strong>Watch</strong> in the PC app, or open the address the phone shows in a browser and type the PIN.</li>
       </ol>
     </div>
   </section>
@@ -141,7 +155,7 @@
 
 <footer class="footer">
   <div class="wrap footer-inner">
-    <p>Lumen is free software under the GPL-3.0. Both apps check GitHub for updates and verify each download.</p>
+    <p>Lumen is free software under the GPL-3.0. The apps check GitHub for updates, and those that update themselves verify each download.</p>
     <nav aria-label="Footer">
       <a href="https://github.com/Beelzebub2/lumen">Source code</a>
       <a href="https://github.com/Beelzebub2/lumen/releases">All releases</a>

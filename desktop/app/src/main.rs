@@ -1,26 +1,34 @@
-//! Lumen for Windows: one window for the phones on the network and every setting, and each phone's screen in a
+//! Lumen for Windows and Linux: one window for the phones on the network and every setting, and each phone's screen in a
 //! window of its own, in that phone's shape.
-//! Native throughout: winit windows, Direct3D 11 drawing, Media Foundation decoding and WebRTC from str0m.
+//! Native throughout: winit windows and WebRTC from str0m, with Direct3D 11 drawing and Media Foundation decoding on
+//! Windows, OpenGL and GStreamer on Linux. What each system does its own way has a file for Linux in `linux`, under the
+//! name of the one for Windows, with the same things in it.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod discovery;
+mod events;
+#[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
 mod instance;
+#[cfg(windows)]
 mod legacy;
 mod media;
 mod net;
+#[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
 mod shared;
 mod start;
 mod store;
 mod sync;
+#[cfg_attr(target_os = "linux", path = "linux/system.rs")]
 mod system;
+#[cfg_attr(target_os = "linux", path = "linux/tray.rs")]
 mod tray;
 mod update;
 mod viewer;
 mod window;
 
-use lumen_kit::{gfx, ui};
+use lumen_kit::{gfx, picture, ui};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,7 +100,7 @@ impl App {
             main.open_tab(tab);
         }
         self.shared.discovery.set_active(true);
-        main.shell.show();
+        main.show(event_loop);
         // A hidden window gets no paint messages: drawing it here shows it.
         self.draw_main(event_loop);
     }
@@ -174,7 +182,7 @@ impl App {
         if self.shared.store.get().background && self.tray.is_some() {
             self.shared.discovery.set_active(false);
             if let Some(main) = &mut self.main {
-                main.shell.hide();
+                main.hide(event_loop);
             }
         } else {
             event_loop.exit();
@@ -289,11 +297,13 @@ impl App {
                     self.redraw_main();
                 }
                 Request::InstallUpdate => match self.shared.updater.install() {
-                    Ok(()) => event_loop.exit(),
-                    Err(error) => {
-                        log::error!("{error}");
+                    Ok(true) => event_loop.exit(),
+                    result => {
+                        if let Err(error) = result {
+                            log::error!("{error}");
+                        }
                         if let Some(main) = &mut self.main {
-                            main.update_failed();
+                            main.update_over();
                         }
                         self.refresh();
                     }
@@ -326,7 +336,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.hub = Some(Hub::new(Arc::clone(&self.shared), Arc::clone(&self.shared.links), tray.window(), toasts));
                     self.tray = Some(tray);
                 }
-                Err(error) => log::warn!("No notification-area icon: {error}"),
+                Err(error) => log::warn!("No icon in the {}: {error}", system::TRAY),
             }
             self.refresh();
         }
@@ -334,7 +344,7 @@ impl ApplicationHandler<UserEvent> for App {
             match MainWindow::new(event_loop, Arc::clone(&self.shared)) {
                 Ok(mut main) if self.background && self.tray.is_some() => {
                     self.shared.discovery.set_active(false);
-                    main.shell.hide();
+                    main.hide(event_loop);
                     self.main = Some(main);
                 }
                 Ok(mut main) => {
@@ -349,7 +359,7 @@ impl ApplicationHandler<UserEvent> for App {
                         _ => {}
                     }
                     // A hidden window gets no paint messages, so the first frame is drawn here; it shows the window.
-                    main.shell.show();
+                    main.show(event_loop);
                     self.main = Some(main);
                     self.draw_main(event_loop);
                 }
@@ -501,17 +511,16 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,str0m=warn,mdns_sd=warn")).init();
     let background = std::env::args().any(|arg| arg == "--background");
     let Some(_only) = instance::claim(!background) else { return };
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-    }
+    system::prepare();
     media::h264::startup();
     let gpu = match Gpu::new() {
         Ok(gpu) => gpu,
         Err(error) => {
-            log::error!("No Direct3D 11 device: {error}");
+            log::error!("No graphics: {error}");
             return;
         }
     };
+    #[cfg(windows)]
     log::info!("Graphics ready (hardware: {}, tearing: {})", gpu.hardware, gpu.tearing);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -524,6 +533,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let store = Arc::new(Store::open());
+    #[cfg(windows)]
     legacy::import(&store);
     let links_ref: Arc<std::sync::OnceLock<std::sync::Weak<Links>>> = Arc::new(std::sync::OnceLock::new());
     let notify: Arc<dyn Fn() + Send + Sync> = {
@@ -545,7 +555,7 @@ fn main() {
         })
     };
     let discovery = Discovery::start(Arc::clone(&store), runtime.handle().clone(), Arc::clone(&notify), on_network_change);
-    let pc_name: String = system::computer_name().unwrap_or_else(|| "Windows PC".into()).chars().take(48).collect();
+    let pc_name: String = system::computer_name().unwrap_or_else(|| format!("{} PC", system::NAME)).chars().take(48).collect();
     let links = {
         let proxy = proxy.clone();
         let events: Arc<dyn Fn(LinkEvent) + Send + Sync> = Arc::new(move |event| {

@@ -1,10 +1,13 @@
-//! What Lumen does with linked phones, on the window thread: their notifications become Windows notifications,
+//! What Lumen does with linked phones, on the window thread: their notifications become the PC's,
 //! copied text and pictures go both ways, and what the person does on this PC goes back to the phone. Every privacy
 //! setting is applied here, at the last moment, so changing one takes effect at once.
 
+#[cfg_attr(target_os = "linux", path = "../linux/clipboard.rs")]
 pub mod clipboard;
 pub mod link;
+#[cfg_attr(target_os = "linux", path = "../linux/picture.rs")]
 mod picture;
+#[cfg_attr(target_os = "linux", path = "../linux/toast.rs")]
 pub mod toast;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -17,7 +20,6 @@ use std::time::{Duration, Instant};
 
 use lumen_link::message::{base64, features, Clip};
 use lumen_link::{Message, Notification};
-use windows::Win32::Foundation::HWND;
 
 use crate::shared::Shared;
 use crate::start::message::{Recent, RECENT};
@@ -162,8 +164,8 @@ pub struct Hub {
     shared: Arc<Shared>,
     pub links: Arc<Links>,
     toaster: Option<Toaster>,
-    /// The hidden window that owns what Lumen puts on the clipboard.
-    window: HWND,
+    /// Who owns what Lumen puts on the clipboard.
+    window: clipboard::Owner,
     pub history: VecDeque<Entry>,
     locked: bool,
     /// This PC is shown on a phone now.
@@ -178,7 +180,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: HWND, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
+    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: clipboard::Owner, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
         let toaster = match Toaster::new(toast_events) {
             Ok(toaster) => Some(toaster),
             Err(error) => {
@@ -196,9 +198,8 @@ impl Hub {
             let clip_state = Arc::clone(&clip_state);
             let last_written_seq = Arc::clone(&last_written_seq);
             let copies = Arc::clone(&copies);
-            let hwnd_raw = window.0 as isize;
             let _ = std::thread::Builder::new().name("lumen-clipboard".into()).spawn(move || {
-                clipboard_worker(clip_rx, links, clip_state, last_written_seq, copies, hwnd_raw);
+                clipboard_worker(clip_rx, links, clip_state, last_written_seq, copies, window);
             });
         }
         let hub = Hub {
@@ -475,7 +476,7 @@ fn clipboard_worker(
     clip_state: Arc<Mutex<ClipState>>,
     last_written_seq: Arc<AtomicU32>,
     copies: Arc<AtomicU64>,
-    hwnd_raw: isize,
+    window: clipboard::Owner,
 ) {
     let mut last_read_seq = 0u32;
     while let Ok(job) = rx.recv() {
@@ -498,6 +499,9 @@ fn clipboard_worker(
                         continue;
                     }
                     ReadResult::Empty => {
+                        if !cfg!(windows) {
+                            continue;
+                        }
                         // Retry once for delayed-rendered images (screenshots, browsers, Electron).
                         if generation != copies.load(Ordering::Relaxed) {
                             continue;
@@ -558,12 +562,11 @@ fn clipboard_worker(
                 if generation != copies.load(Ordering::Relaxed) {
                     continue;
                 }
-                let hwnd = HWND(hwnd_raw as *mut _);
-                let mut dib_cache = None;
+                let mut paste_cache = None;
                 let file_cache = if clip.picture.is_some() {
                     let Some(file) = clip.picture_file() else { continue };
-                    let Some(dib) = picture::to_dib(&file) else { continue };
-                    dib_cache = Some(dib);
+                    let Some(paste) = picture::to_paste(&file) else { continue };
+                    paste_cache = Some(paste);
                     Some(file)
                 } else {
                     None
@@ -573,9 +576,9 @@ fn clipboard_worker(
                     if generation != copies.load(Ordering::Relaxed) {
                         break;
                     }
-                    seq = match (&file_cache, &dib_cache) {
-                        (Some(file), Some(dib)) => clipboard::write_picture(hwnd, file, dib, clip.sensitive),
-                        _ => clipboard::write_text(hwnd, &clip.text, clip.sensitive),
+                    seq = match (&file_cache, &paste_cache) {
+                        (Some(file), Some(paste)) => clipboard::write_picture(window, file, paste, clip.sensitive),
+                        _ => clipboard::write_text(window, &clip.text, clip.sensitive),
                     };
                     if seq.is_some() || attempt == 1 || generation != copies.load(Ordering::Relaxed) {
                         break;
@@ -583,8 +586,10 @@ fn clipboard_worker(
                     std::thread::sleep(Duration::from_millis(250));
                 }
                 if let Some(seq) = seq {
-                    last_written_seq.store(seq, Ordering::Release);
-                    last_read_seq = seq;
+                    if seq != 0 {
+                        last_written_seq.store(seq, Ordering::Release);
+                        last_read_seq = seq;
+                    }
                 }
             }
         }

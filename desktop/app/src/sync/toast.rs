@@ -15,36 +15,11 @@ use windows::UI::Notifications::{
     ToastNotifier,
 };
 
+pub use crate::events::{Shown, ToastEvent};
 use crate::store;
 
 /// Lumen's app id: the same as its data folder.
 pub const APP_ID: &str = "dev.lumen.desktop";
-
-/// What the person did with one of Lumen's notifications.
-#[derive(Debug)]
-pub enum ToastEvent {
-    /// Clicked the notification itself.
-    Open { phone: String, key: String },
-    /// Pressed button `index` of the phone's buttons, with the typed reply for a reply button.
-    Act { phone: String, key: String, index: usize, reply: Option<String> },
-    /// Closed it on this PC.
-    Dismissed { phone: String, key: String },
-}
-
-/// A notification as this PC shows it, once the privacy settings have been applied.
-pub struct Shown<'a> {
-    pub phone: &'a str,
-    pub phone_name: &'a str,
-    pub key: &'a str,
-    pub app_name: &'a str,
-    pub title: &'a str,
-    pub body: &'a str,
-    /// A PNG of the app's icon on disk.
-    pub icon: Option<&'a std::path::Path>,
-    /// The phone's buttons: (title, takes typed text).
-    pub actions: Vec<(&'a str, bool)>,
-    pub sound: bool,
-}
 
 pub struct Toaster {
     notifier: ToastNotifier,

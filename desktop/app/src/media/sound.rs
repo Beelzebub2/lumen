@@ -17,7 +17,9 @@ fn now() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
-/// Whether a phone's sound came out of this PC within the last `time`.
+/// Whether a phone's sound came out of this PC within the last `time`. On Linux, Lumen's own sound is never captured,
+/// so no one asks.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn heard_within(time: Duration) -> bool {
     let heard = HEARD.load(Ordering::Relaxed);
     heard != 0 && now().saturating_sub(heard) < time.as_millis() as u64

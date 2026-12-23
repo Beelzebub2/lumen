@@ -6,6 +6,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- The desktop app for Linux, as packages for Ubuntu 24.04, Debian 13 and Fedora 40 or later, on Wayland and X11. It does what the app for Windows does, except for the panel in the Start menu: phones in their own windows with sound and control, notifications, the shared clipboard, the PC's sound on the phone and the PC's screen on the phone.
 - **Choose apps** in the phone app, under **Settings > Notifications**: every app on the phone with its icon and a switch, to pick whose notifications show on the PC. Before, an app was listed only after it had sent a notification. Turn **All apps** off to send only the apps you pick; apps you install later then stay off too. Apps you had muted stay muted.
 - Copies go from the phone to the PC as you make them, in any app, without opening Lumen. Turn it on in the phone app under **Settings > Clipboard > Send copies right away**: it needs Lumen's accessibility service, because Android hides the clipboard from apps in the background. Until then, copies still go out when you open Lumen.
 - Copied pictures go both ways, not only text. Large ones are shrunk. Both apps need this version.
