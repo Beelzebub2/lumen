@@ -387,7 +387,8 @@ async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account
 
 /// Notices changes made from the command line within a second, and writes down the traffic twice a minute.
 async fn housekeeping(state: Shared) {
-    let mut version = None;
+    // Read before the first wait, or a change made in the first second would go unnoticed.
+    let mut version = state.store.lock().unwrap().version().ok();
     let mut turn = 0u32;
     loop {
         sleep(Duration::from_secs(1)).await;
