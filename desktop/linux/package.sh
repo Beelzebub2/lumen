@@ -94,6 +94,9 @@ Recommends: xdg-desktop-portal
 %description
 $description
 
+%install
+cp -a "$files/." "%{buildroot}/"
+
 %files
 /usr/bin/$name
 /usr/share/applications/$id.desktop
@@ -107,7 +110,6 @@ rpmbuild -bb --quiet \
   --define "_topdir $work/rpm" --define "_rpmdir $out" --define "_rpmfilename %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm" \
   --define "_build_id_links none" --define "debug_package %{nil}" --define "__brp_mangle_shebangs %{nil}" \
   --define "_licensedir /usr/share/licenses" --target x86_64 \
-  --define "__spec_install_pre %{___build_pre}; cp -a '$files/.' '%{buildroot}/'" \
   "$work/lumen.spec"
 
 ls -l "$out"
