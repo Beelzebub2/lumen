@@ -39,12 +39,15 @@ Windows may ask whether Lumen can use the network the first time it starts. Lume
 
 ### Desktop app (Linux)
 
-Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, or Fedora 40 or later, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
+Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
 
 ```sh
-sudo apt install ./lumen-desktop_<version>_amd64.deb      # Ubuntu, Debian
-sudo dnf install ./lumen-desktop-<version>-1.x86_64.rpm   # Fedora
+sudo apt install ./lumen-desktop_<version>_amd64.deb            # Ubuntu, Debian
+sudo dnf install ./lumen-desktop-<version>-1.x86_64.rpm         # Fedora
+sudo pacman -U ./lumen-desktop-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
+
+On Arch Linux, bring the system up to date first (`sudo pacman -Syu`): the package is made for Arch as it is on the day of the release.
 
 It works like the app for Windows, described above, and this is different:
 
@@ -178,13 +181,13 @@ On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config clang libssl-dev libasound2-dev libpipewire-0.3-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg zstd \
   gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire
 cargo run -p lumen-desktop
 desktop/linux/package.sh
 ```
 
-The script builds the app and writes a `.deb` and an `.rpm` to `target/packages`. They run on systems with the same C library or a newer one, so releases are built on Ubuntu 24.04.
+The script builds the app and writes a `.deb`, an `.rpm` and a `.pkg.tar.zst` for Arch Linux to `target/packages`. They run on systems with the same C library or a newer one, so releases are built on Ubuntu 24.04.
 
 ## Releases
 

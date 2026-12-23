@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- A package of the desktop app for Arch Linux, next to the ones for Ubuntu, Debian and Fedora.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added

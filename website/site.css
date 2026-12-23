@@ -238,9 +238,11 @@ p { margin: 0; text-wrap: pretty; }
 /* ---------- Download ---------- */
 .download { padding: 96px 0 112px; }
 .download-lede { margin-top: 14px; color: var(--muted); min-height: 1.6em; }
-.downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 40px; }
+.downloads { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; margin-top: 40px; }
 .get {
   display: grid;
+  grid-column: span 2;
+  align-content: start;
   justify-items: start;
   gap: 6px;
   padding: 32px;
@@ -248,6 +250,8 @@ p { margin: 0; text-wrap: pretty; }
   background: var(--surface);
   border: 1px solid rgba(46, 43, 38, 0.7);
 }
+/* The phone and Windows on top, the packages for Linux below. */
+.get:nth-child(-n + 2) { grid-column: span 3; }
 .get h3 { font-size: 26px; }
 .needs { color: var(--muted); margin-bottom: 18px; }
 .meta { margin-top: 12px; min-height: 1.6em; color: var(--faint); font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -309,6 +313,7 @@ p { margin: 0; text-wrap: pretty; }
   .cell-lines { flex-direction: column; gap: 10px; }
   .windows-grid { grid-template-columns: 1fr; gap: 40px; }
   .downloads { grid-template-columns: 1fr; }
+  .get, .get:nth-child(-n + 2) { grid-column: auto; }
   .start { grid-template-columns: 1fr; gap: 20px; }
   .features { padding-top: 80px; }
 }
