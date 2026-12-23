@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
@@ -53,7 +53,8 @@ pub async fn run(core: &'static Core) {
     };
     log::info!("Listening on port {port}");
     core.change(|state| state.port = Some(port));
-    crate::link::announce(core, port);
+    core.sync_announcement();
+    tokio::spawn(udp_discovery(core));
     loop {
         match listener.accept().await {
             Ok((stream, remote)) => {
@@ -68,6 +69,29 @@ pub async fn run(core: &'static Core) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
+    }
+}
+
+/// Answers single-packet LAN discovery probes with the same JSON as `/info`.
+async fn udp_discovery(core: &'static Core) {
+    let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, lumen_link::DISCOVERY_PORT)).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            log::warn!("UDP discovery unavailable on port {}: {error}", lumen_link::DISCOVERY_PORT);
+            return;
+        }
+    };
+    let mut buf = [0u8; 64];
+    loop {
+        let Ok((len, remote)) = socket.recv_from(&mut buf).await else { continue };
+        if !crate::net::is_discovery_query(&buf[..len]) || !crate::net::allows_discovery_peer(remote.ip()) {
+            continue;
+        }
+        if !core.sharing() && !core.store.get().link {
+            continue;
+        }
+        let payload = core.info();
+        let _ = socket.send_to(payload.as_bytes(), remote).await;
     }
 }
 

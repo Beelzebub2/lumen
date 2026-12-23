@@ -23,6 +23,11 @@
     <string name="link_subject">Watch my phone screen</string>
     <string name="link_text">Open %1$s in your browser and enter PIN %2$s</string>
 
+    <string name="link_channel_name">Phone link</string>
+    <string name="link_channel_description">Keeps this phone linked to your PCs in the background</string>
+    <string name="link_ready_title">Ready to link</string>
+    <string name="link_ready_text">Your saved PCs can connect on Wi-Fi</string>
+
     <string name="speaker_channel_name">PC sound</string>
     <string name="speaker_channel_description">Shown while this phone plays a PC\'s sound</string>
     <string name="speaker_ask_channel_name">PC sound requests</string>

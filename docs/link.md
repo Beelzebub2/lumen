@@ -59,27 +59,37 @@ Decided by the person, enforced where the data starts, and again where it ends:
 ## How the phone and the PC talk
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
-for connections, and a phone has no firewall to pass. Only PCs the phone saved ("Remember this PC" after the PIN)
-can link. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
+after entering the PIN during screen sharing, or straight from the **Phones** page on the PC without sharing the
+screen. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
 the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
 phone and that PC know the hash. "key" below means that hash.
 
-1. The phone announces `_lumen._tcp` over mDNS while Link is on, with `live=1` in the TXT record while it also
-   shares its screen. `/info` gains `"live": true|false` and `"link": 1`.
-2. The PC opens `ws://<phone>/link`. The phone sends
+1. While Link or screen sharing is on, the phone announces `_lumen._tcp` over mDNS and answers the single-packet
+   LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. `/info` reports
+   `"live": true|false`, `"link": 1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
+   addresses and sends the UDP probe immediately on startup, wake, unlock, and network changes, falling back to a
+   `/24` TCP sweep only when a phone is still missing.
+2. To pair without sharing the screen, the PC opens `ws://<phone>/link`, receives `challenge`, and sends
+   `{"type":"pair","v":1,"pin":<6 digits>,"pc":<pc id>,"name":<pc name>}`. The phone checks the PIN with the same
+   rate limiter as screen sharing and answers `{"type":"paired","key":<64 hex bytes>}` or `error` (`bad-pin`,
+   `locked` with `retry_after`, `off`, or `version`).
+3. To link, the PC opens `ws://<phone>/link`. The phone sends
    `{"type":"challenge","v":1,"phone":<phone id>,"nonce":<32 hex bytes>}`.
-3. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
+4. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
    HMAC-SHA256(key, `"lumen link 1 pc" || phone nonce || pc nonce`).
-4. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
+5. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
    `"lumen link 1 phone" || …`, so the PC knows it reached the real phone. An unknown PC gets
    `{"type":"error","code":"unknown-pc"}`: the phone forgot it, and the PC stops trying until it is saved again.
-5. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
+6. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
    per direction from HKDF-SHA256(key, salt = phone nonce || pc nonce, info = `"lumen link 1 pc>phone"` or
    `"lumen link 1 phone>pc"`), and the 96-bit nonce holding a counter that starts at 0 and grows by one per frame.
    A frame that does not open, or comes out of order, ends the connection.
 
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
-it does not know. Each side sends `ping` after 20 seconds of silence and drops the link after 45.
+it does not know. Each side sends `ping` after 10 seconds of silence (expecting `pong` within 5 seconds) and drops
+the link after 24 seconds without hearing anything. Network changes trigger an immediate `ping` probe with a
+2-second deadline, and a fresh link from the same PC supersedes any stale connection.
 
 ### Clipboard
 
@@ -116,9 +126,11 @@ stutters. When the link drops, both sides remember: the sound goes on if the PC 
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
   Before Android 13 the system shows no message of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
-- Link runs while Lumen's process runs. With notification access on, Android keeps the listener, and so the
-  process, alive; without it, Android may stop Lumen some time after it leaves the screen. A foreground "linked"
-  service is still to come.
+- When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
+  service (`LinkService`) and restarts it after reboot or an app update. On Android 12 and later, if the system
+  blocks starting that service from the background, it starts the next time Lumen opens or one of its bound
+  services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
+  background links.
 
 ## Settings on the phone
 

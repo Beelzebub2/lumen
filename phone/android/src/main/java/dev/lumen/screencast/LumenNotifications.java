@@ -51,6 +51,7 @@ public class LumenNotifications extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         connected = this;
+        LinkService.syncIfNeeded(this);
         Log.i(TAG, "Reading notifications");
     }
 

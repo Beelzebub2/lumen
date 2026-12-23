@@ -28,6 +28,9 @@ const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
 const WTS_SESSION_LOCK: usize = 7;
 const WTS_SESSION_UNLOCK: usize = 8;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
 const OPEN: usize = 1;
 const SETTINGS: usize = 2;
@@ -50,6 +53,8 @@ pub enum TrayEvent {
     Clipboard,
     /// The PC was locked (true) or unlocked (false).
     Locked(bool),
+    /// The PC resumed from sleep or hibernation.
+    Resumed,
 }
 
 /// A linked phone, and what the menu offers for it.
@@ -252,6 +257,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 WTS_SESSION_LOCK => send(TrayEvent::Locked(true)),
                 WTS_SESSION_UNLOCK => send(TrayEvent::Locked(false)),
                 _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if matches!(wparam.0, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
+                send(TrayEvent::Resumed);
             }
             LRESULT(0)
         }

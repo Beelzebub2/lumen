@@ -261,6 +261,10 @@ impl App {
                     if let Some(hub) = &self.hub {
                         hub.apply_settings();
                     }
+                    self.shared.links.wake();
+                    if self.shared.store.get().link {
+                        self.shared.discovery.nudge();
+                    }
                     self.refresh();
                 }
                 Request::ClearNotifications => {
@@ -363,6 +367,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Phones => {
+                self.shared.links.wake();
                 self.auto_open(event_loop);
                 self.refresh();
             }
@@ -392,6 +397,15 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Some(hub) = &mut self.hub {
                         hub.on_locked(locked);
                     }
+                    if !locked {
+                        self.shared.discovery.nudge();
+                        self.shared.links.verify_and_wake();
+                    }
+                    self.refresh();
+                }
+                TrayEvent::Resumed => {
+                    self.shared.discovery.nudge();
+                    self.shared.links.verify_and_wake();
                     self.refresh();
                 }
             },
@@ -507,15 +521,28 @@ fn main() {
 
     let store = Arc::new(Store::open());
     legacy::import(&store);
+    let links_ref: Arc<std::sync::OnceLock<std::sync::Weak<Links>>> = Arc::new(std::sync::OnceLock::new());
     let notify: Arc<dyn Fn() + Send + Sync> = {
         let proxy = proxy.clone();
+        let links_ref = Arc::clone(&links_ref);
         Arc::new(move || {
+            if let Some(links) = links_ref.get().and_then(std::sync::Weak::upgrade) {
+                links.wake();
+            }
             let _ = proxy.send_event(UserEvent::Phones);
+        })
+    };
+    let on_network_change: Arc<dyn Fn() + Send + Sync> = {
+        let links_ref = Arc::clone(&links_ref);
+        Arc::new(move || {
+            if let Some(links) = links_ref.get().and_then(std::sync::Weak::upgrade) {
+                links.verify_and_wake();
+            }
         })
     };
     let discovery = {
         let _guard = runtime.enter();
-        Discovery::start(Arc::clone(&notify))
+        Discovery::start(Arc::clone(&store), Arc::clone(&notify), on_network_change)
     };
     let pc_name: String = system::computer_name().unwrap_or_else(|| "Windows PC".into()).chars().take(48).collect();
     let links = {
@@ -525,26 +552,11 @@ fn main() {
         });
         Links::start(Arc::clone(&store), Arc::clone(&discovery), runtime.handle(), &pc_name, events)
     };
+    let _ = links_ref.set(Arc::downgrade(&links));
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();
         Updater::start(Arc::clone(&updater), Arc::clone(&notify));
-    }
-    // Phones added by hand are looked for again while they are away; mDNS may never see them.
-    {
-        let discovery = Arc::clone(&discovery);
-        let store = Arc::clone(&store);
-        runtime.spawn(async move {
-            loop {
-                let listed: HashSet<String> = discovery.phones().into_iter().map(|phone| phone.address).collect();
-                for address in store.get().addresses {
-                    if !listed.contains(&address) {
-                        let _ = discovery.add(&address).await;
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-        });
     }
 
     let start = start::available().then(|| {

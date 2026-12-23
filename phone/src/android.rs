@@ -39,6 +39,7 @@ struct Said {
     /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
     max_fps: u32,
     restricted_settings: bool,
+    battery_restricted: bool,
 }
 
 impl Said {
@@ -48,6 +49,7 @@ impl Said {
             notification_access: jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false),
             max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
             restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
+            battery_restricted: !jvm::call_bool("batteryUnrestricted", "()Z", &[]).unwrap_or(true),
         }
     }
 }
@@ -426,6 +428,10 @@ impl Phone {
             (Some(Action::AppInfo), _) => {
                 jvm::call("openAppInfo", "()V", &[]);
             }
+            (Some(Action::BatteryOptimization), _) => {
+                self.said = None;
+                jvm::call("requestBatteryUnrestricted", "()V", &[]);
+            }
             _ => {}
         }
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
@@ -488,6 +494,7 @@ fn screen_view(said: Said) -> View {
         meter: state.meter,
         status: core.link_state().status,
         notification_access: said.notification_access,
+        battery_restricted: said.battery_restricted,
         apps: apps::read(),
         max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),

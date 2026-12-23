@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, ROUND};
+use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -248,6 +248,18 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
             format!("Linked now: {}.", view.linked.iter().map(|linked| linked.name.as_str()).collect::<Vec<_>>().join(", "))
         };
         page.note(ui, &linked, theme::MUTED);
+        if view.battery_restricted {
+            page.space(ui, GAP);
+            let mut card = Card::begin(ui, page);
+            let detail = "Android may pause Lumen while the screen is off. Unrestricted battery keeps your PC linked at all times.";
+            if entry(ui, &mut card, "battery-bg", (&icons::BATTERY, true), "Keep running in the background", detail, &[(None, "Allow", Kind::Primary)])
+                .1
+                .is_some()
+            {
+                *action = Some(Action::BatteryOptimization);
+            }
+            card.end(ui);
+        }
     }
     page.space(ui, APART);
     page.subheading(ui, "What linked PCs get");

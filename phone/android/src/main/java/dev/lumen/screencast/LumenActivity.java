@@ -70,6 +70,8 @@ public class LumenActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         shown = this;
+        LinkService.syncIfNeeded(this);
+        PhoneLink.reportStatus();
         confirmUpdate();
     }
 

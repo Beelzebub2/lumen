@@ -2,13 +2,14 @@
 //! viewers and linked PCs connect to. Started once, by `Bridge.start` from the Application, before any activity or
 //! service; the UI and the services read it and change it.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::encoder::Frame;
 use crate::gate::PinGuard;
@@ -40,9 +41,12 @@ pub struct Core {
     pub to_viewer: broadcast::Sender<(u64, ToViewer)>,
     /// What goes to linked PCs.
     pub link_out: broadcast::Sender<Out>,
+    pub link_cancels: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
     link_state: Mutex<LinkState>,
     /// Counts changes the person made to the settings, so running links and viewers can react.
     settings_changed: watch::Sender<u64>,
+    /// Counts network changes reported by Android, so active links probe immediately.
+    network_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -124,6 +128,10 @@ pub struct LinkState {
     pub from_pc: Option<String>,
     /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
     pub shared: Option<(Instant, String)>,
+    /// Last notification sent to Android's LinkService, to avoid redundant JNI calls.
+    pub service_notice: Option<(bool, String, String)>,
+    /// Port currently announced over mDNS, or `None` when not announced.
+    pub announced: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -160,8 +168,10 @@ pub fn start(files: PathBuf, name: String) {
         control: watch::channel(Control::Setup).0,
         to_viewer: broadcast::channel(32).0,
         link_out: broadcast::channel(64).0,
+        link_cancels: Mutex::new(HashMap::new()),
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
+        network_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -170,6 +180,7 @@ pub fn start(files: PathBuf, name: String) {
     }
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
+    crate::link::sync_service(core);
     log::info!("Core started for {}", core.name);
 }
 
@@ -235,11 +246,24 @@ impl Core {
         self.store.update(change);
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
+        crate::link::sync_service(self);
+        self.sync_announcement();
         self.notify();
     }
 
     pub fn watch_settings(&self) -> watch::Receiver<u64> {
         self.settings_changed.subscribe()
+    }
+
+    pub fn watch_network(&self) -> watch::Receiver<u64> {
+        self.network_epoch.subscribe()
+    }
+
+    pub fn network_changed(&self) {
+        *self.addresses.lock().unwrap() = (None, Vec::new());
+        self.network_epoch.send_modify(|count| *count += 1);
+        crate::link::sync_service(self);
+        self.notify();
     }
 
     pub fn sharing(&self) -> bool {
@@ -253,7 +277,27 @@ impl Core {
 
     pub fn set_sharing(&self, on: bool) {
         self.sharing.send_replace(on);
+        self.sync_announcement();
         self.notify();
+    }
+
+    pub(crate) fn sync_announcement(&self) {
+        let desired = (self.store.get().link || self.sharing()).then(|| self.state().port).flatten();
+        let changed = self.link_state_mut(|state| {
+            if state.announced == desired {
+                false
+            } else {
+                state.announced = desired;
+                true
+            }
+        });
+        if !changed {
+            return;
+        }
+        match desired {
+            Some(port) => crate::link::announce(self, port),
+            None => crate::link::unannounce(),
+        }
     }
 
     /// The phone's local network addresses, best first; looked up again at most every two seconds.
@@ -275,14 +319,18 @@ impl Core {
     /// `/info`: what the PC app reads to know a phone; only what mDNS announces anyway.
     pub fn info(&self) -> String {
         let settings = self.store.get();
-        serde_json::json!({
+        let mut info = serde_json::json!({
             "app": "lumen",
             "version": 1,
             "name": self.name,
             "id": settings.id,
             "live": self.sharing(),
             "link": if settings.link { 1 } else { 0 },
-        })
-        .to_string()
+            "pair": settings.link,
+        });
+        if let Some(port) = self.state().port {
+            info["port"] = serde_json::json!(port);
+        }
+        info.to_string()
     }
 }

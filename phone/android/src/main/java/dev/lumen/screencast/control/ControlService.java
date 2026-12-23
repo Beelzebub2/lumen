@@ -19,6 +19,7 @@ import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import dev.lumen.screencast.Bridge;
+import dev.lumen.screencast.LinkService;
 import dev.lumen.screencast.control.ControlMath.Drag;
 import dev.lumen.screencast.control.ControlMath.Spot;
 import dev.lumen.screencast.control.ControlMath.TextChange;
@@ -122,6 +123,7 @@ public class ControlService extends AccessibilityService {
         handler = new Handler(thread.getLooper());
         running = this;
         Bridge.controlReady(true);
+        LinkService.syncIfNeeded(this);
     }
 
     @Override

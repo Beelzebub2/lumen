@@ -174,7 +174,7 @@ mod tests {
     }
 
     fn shared(id: &str, live: bool) -> discovery::Phone {
-        discovery::Phone { id: id.into(), name: id.into(), address: "192.0.2.1:1".into(), via: discovery::Via::Nearby, live, link: true }
+        discovery::Phone { id: id.into(), name: id.into(), address: "192.0.2.1:1".into(), via: discovery::Via::Nearby, live, link: true, pair: false }
     }
 
     fn settings(ids: &[&str]) -> Settings {

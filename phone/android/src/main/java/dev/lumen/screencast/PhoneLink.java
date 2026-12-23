@@ -13,6 +13,11 @@ import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.Uri;
@@ -40,12 +45,21 @@ public final class PhoneLink {
     private static final Handler main = new Handler(Looper.getMainLooper());
     /** Apart from `main`, which stopping the ringing empties. */
     private static final Handler clips = new Handler(Looper.getMainLooper());
+    private static final Runnable stopRingTask = PhoneLink::stopRinging;
+    private static final Runnable reannounceTask = PhoneLink::registerAnnouncement;
+    private static final Runnable retryAnnounceTask = PhoneLink::registerAnnouncement;
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
     private static volatile long lastCopy;
     private static volatile long clipSetAt;
     private static Ringtone ringtone;
     private static int volumeBefore = -1;
     private static NsdManager.RegistrationListener registration;
+    private static boolean unregistering;
+    private static boolean announceActive;
+    private static int announcePort;
+    private static String announceName;
+    private static String announceId;
+    private static boolean announceRetried;
 
     private PhoneLink() {
     }
@@ -63,9 +77,48 @@ public final class PhoneLink {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         context.registerReceiver(receiver, filter);
+        watchNetworks();
     }
 
-    private static void reportStatus() {
+    private static void watchNetworks() {
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        if (connectivity == null) return;
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                onNetworkChanged();
+            }
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                onNetworkChanged();
+            }
+            @Override public void onLost(Network network) {
+                onNetworkChanged();
+            }
+        };
+        try {
+            NetworkRequest request = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build();
+            connectivity.registerNetworkCallback(request, callback);
+        } catch (RuntimeException e) {
+            try {
+                connectivity.registerDefaultNetworkCallback(callback);
+            } catch (RuntimeException ignored) {
+                Log.w(TAG, "Could not watch network changes", ignored);
+            }
+        }
+    }
+
+    private static void onNetworkChanged() {
+        Bridge.networkChanged();
+        main.post(() -> {
+            if (!announceActive) return;
+            main.removeCallbacks(reannounceTask);
+            main.postDelayed(reannounceTask, 300);
+        });
+    }
+
+    static void reportStatus() {
         BatteryManager battery = context.getSystemService(BatteryManager.class);
         int level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         boolean charging = battery.isCharging();
@@ -166,12 +219,12 @@ public final class PhoneLink {
             ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
             if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
             ringtone.play();
-            main.postDelayed(PhoneLink::stopRinging, RING_FOR_MS);
+            main.postDelayed(stopRingTask, RING_FOR_MS);
         });
     }
 
     static void stopRinging() {
-        main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(stopRingTask);
         if (ringtone != null) {
             ringtone.stop();
             ringtone = null;
@@ -185,31 +238,109 @@ public final class PhoneLink {
     /** Announces Lumen on the local network, as "_lumen._tcp" with the phone's id. */
     static void announce(int port, String name, String id) {
         main.post(() -> {
-            NsdManager manager = context.getSystemService(NsdManager.class);
-            if (registration != null) {
-                try {
-                    manager.unregisterService(registration);
-                } catch (IllegalArgumentException ignored) {
-                    // Never registered.
-                }
-            }
-            NsdServiceInfo info = new NsdServiceInfo();
-            info.setServiceName(name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) : name);
-            info.setServiceType(SERVICE_TYPE);
-            info.setPort(port);
-            info.setAttribute("v", "1");
-            info.setAttribute("id", id);
-            registration = new NsdManager.RegistrationListener() {
-                @Override public void onServiceRegistered(NsdServiceInfo registered) {
-                    Log.i(TAG, "Announced as \"" + registered.getServiceName() + "\" on port " + port);
-                }
-                @Override public void onRegistrationFailed(NsdServiceInfo failed, int error) {
-                    Log.w(TAG, "Not announced: " + error);
-                }
-                @Override public void onServiceUnregistered(NsdServiceInfo gone) { }
-                @Override public void onUnregistrationFailed(NsdServiceInfo gone, int error) { }
-            };
-            manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
+            announceActive = true;
+            announcePort = port;
+            announceName = name;
+            announceId = id;
+            announceRetried = false;
+            main.removeCallbacks(reannounceTask);
+            main.removeCallbacks(retryAnnounceTask);
+            registerAnnouncement();
         });
+    }
+
+    static void unannounce() {
+        main.post(() -> {
+            announceActive = false;
+            main.removeCallbacks(reannounceTask);
+            main.removeCallbacks(retryAnnounceTask);
+            unregisterCurrent();
+        });
+    }
+
+    private static void unregisterCurrent() {
+        NsdManager.RegistrationListener current = registration;
+        if (current == null || unregistering) return;
+        NsdManager manager = context.getSystemService(NsdManager.class);
+        if (manager == null) {
+            registration = null;
+            return;
+        }
+        unregistering = true;
+        try {
+            manager.unregisterService(current);
+        } catch (IllegalArgumentException ignored) {
+            registration = null;
+            unregistering = false;
+        }
+    }
+
+    private static void registerAnnouncement() {
+        if (!announceActive || announceName == null || announceId == null) return;
+        if (registration != null) {
+            unregisterCurrent();
+            if (unregistering) {
+                // Wait briefly in case onServiceUnregistered is delayed by Android's NSD daemon.
+                main.removeCallbacks(reannounceTask);
+                main.postDelayed(reannounceTask, 250);
+                return;
+            }
+        }
+        NsdManager manager = context.getSystemService(NsdManager.class);
+        if (manager == null) return;
+        int port = announcePort;
+        String name = announceName;
+        String id = announceId;
+        NsdServiceInfo info = new NsdServiceInfo();
+        info.setServiceName(name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) : name);
+        info.setServiceType(SERVICE_TYPE);
+        info.setPort(port);
+        info.setAttribute("v", "1");
+        info.setAttribute("id", id);
+        NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(NsdServiceInfo registered) {
+                main.post(() -> main.removeCallbacks(reannounceTask));
+                announceRetried = false;
+                Log.i(TAG, "Announced as \"" + registered.getServiceName() + "\" on port " + port);
+            }
+            @Override public void onRegistrationFailed(NsdServiceInfo failed, int error) {
+                Log.w(TAG, "Not announced: " + error);
+                main.post(() -> {
+                    if (registration == this) registration = null;
+                    if (announceActive && !announceRetried) {
+                        announceRetried = true;
+                        main.removeCallbacks(retryAnnounceTask);
+                        main.postDelayed(retryAnnounceTask, 2_000);
+                    }
+                });
+            }
+            @Override public void onServiceUnregistered(NsdServiceInfo gone) {
+                main.post(() -> {
+                    if (registration == this) {
+                        registration = null;
+                        unregistering = false;
+                    }
+                    main.removeCallbacks(reannounceTask);
+                    if (announceActive) {
+                        main.post(reannounceTask);
+                    }
+                });
+            }
+            @Override public void onUnregistrationFailed(NsdServiceInfo gone, int error) {
+                main.post(() -> {
+                    if (registration == this) {
+                        registration = null;
+                        unregistering = false;
+                    }
+                });
+            }
+        };
+        registration = listener;
+        try {
+            manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (RuntimeException e) {
+            registration = null;
+            Log.w(TAG, "Could not register NSD service", e);
+        }
     }
 }
