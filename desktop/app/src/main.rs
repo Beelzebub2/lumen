@@ -540,10 +540,7 @@ fn main() {
             }
         })
     };
-    let discovery = {
-        let _guard = runtime.enter();
-        Discovery::start(Arc::clone(&store), Arc::clone(&notify), on_network_change)
-    };
+    let discovery = Discovery::start(Arc::clone(&store), runtime.handle().clone(), Arc::clone(&notify), on_network_change);
     let pc_name: String = system::computer_name().unwrap_or_else(|| "Windows PC".into()).chars().take(48).collect();
     let links = {
         let proxy = proxy.clone();

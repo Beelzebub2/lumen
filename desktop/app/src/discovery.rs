@@ -170,6 +170,7 @@ impl Entry {
 
 pub struct Discovery {
     store: Arc<Store>,
+    runtime: tokio::runtime::Handle,
     notify: Arc<dyn Fn() + Send + Sync>,
     on_network_change: Arc<dyn Fn() + Send + Sync>,
     client: reqwest::Client,
@@ -183,6 +184,7 @@ pub struct Discovery {
 impl Discovery {
     pub fn start(
         store: Arc<Store>,
+        runtime: tokio::runtime::Handle,
         notify: Arc<dyn Fn() + Send + Sync>,
         on_network_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Arc<Self> {
@@ -196,6 +198,7 @@ impl Discovery {
             .expect("HTTP client without TLS always builds");
         let discovery = Arc::new(Self {
             store,
+            runtime,
             notify,
             on_network_change,
             client,
@@ -205,13 +208,13 @@ impl Discovery {
             probing: AtomicBool::new(false),
             mdns_restart: Arc::new(Notify::new()),
         });
-        tokio::spawn(discovery.clone().browse());
-        tokio::spawn(discovery.clone().keep_checking());
+        discovery.runtime.spawn(discovery.clone().browse());
+        discovery.runtime.spawn(discovery.clone().keep_checking());
         // Probe remembered addresses and send a single-packet UDP discovery query immediately.
         discovery.nudge();
         // If mDNS and UDP stay silent (blocked by a firewall or the router), look around once by address.
         let first_search = discovery.clone();
-        tokio::spawn(async move {
+        discovery.runtime.spawn(async move {
             tokio::time::sleep(FIRST_SWEEP_DELAY).await;
             if first_search.is_empty() || first_search.missing_saved_link_phone() {
                 first_search.search().await;
@@ -286,7 +289,7 @@ impl Discovery {
             return;
         }
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             this.probe_fast().await;
             this.probing.store(false, Ordering::SeqCst);
         });
@@ -295,8 +298,8 @@ impl Discovery {
     async fn probe_fast(self: &Arc<Self>) {
         let known = Arc::clone(self);
         let udp = Arc::clone(self);
-        let known_task = tokio::spawn(async move { known.probe_known().await });
-        let udp_task = tokio::spawn(async move { udp.udp_probe().await });
+        let known_task = self.runtime.spawn(async move { known.probe_known().await });
+        let udp_task = self.runtime.spawn(async move { udp.udp_probe().await });
         let _ = tokio::join!(known_task, udp_task);
     }
 
@@ -346,7 +349,7 @@ impl Discovery {
                 continue;
             }
             let this = Arc::clone(self);
-            tokio::spawn(async move {
+            self.runtime.spawn(async move {
                 if let Some(info) = this.probe(address).await {
                     this.remember(info, address, Via::Nearby, None);
                 }
@@ -426,7 +429,7 @@ impl Discovery {
                             let addresses: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
                             let instance = service.fullname.clone();
                             let this = self.clone();
-                            tokio::spawn(async move {
+                            self.runtime.spawn(async move {
                                 for ip in addresses {
                                     let address = SocketAddr::new(IpAddr::V4(ip), port);
                                     if let Some(info) = this.probe(address).await {
@@ -741,5 +744,24 @@ mod tests {
         assert_eq!(fallback_port, FIRST_PORT);
         assert!(parse_udp_reply(br#"{"app":"other","id":"p1","name":"X"}"#).is_none());
         assert!(parse_udp_reply(br#"{"app":"lumen","id":"p1","name":"X","port":0}"#).is_none());
+    }
+
+    #[test]
+    fn nudge_works_from_non_tokio_thread() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let store = Arc::new(Store::open_memory_for_test());
+        let discovery = Discovery::start(store, runtime.handle().clone(), Arc::new(|| {}), Arc::new(|| {}));
+        let wait_idle = |d: &Arc<Discovery>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while d.probing.load(Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline, "probe did not finish in time");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_idle(&discovery);
+        // Calling nudge from a thread without an entered Tokio runtime must not panic.
+        discovery.nudge();
+        wait_idle(&discovery);
+        runtime.shutdown_background();
     }
 }
