@@ -22,7 +22,7 @@ use windows::Win32::Foundation::HWND;
 use crate::shared::Shared;
 use crate::start::message::{Recent, RECENT};
 use crate::store::{self, Settings};
-use clipboard::Content;
+use clipboard::{Content, ReadResult};
 use link::{LinkEvent, Links, Wants};
 use toast::{Shown, ToastEvent, Toaster};
 
@@ -488,7 +488,36 @@ fn clipboard_worker(
                 if seq != 0 && (seq == last_read_seq || seq == last_written_seq.load(Ordering::Acquire)) {
                     continue;
                 }
-                let Some(content) = clipboard::read(skip_secret, pictures) else { continue };
+                let content = match clipboard::read_checked(skip_secret, pictures) {
+                    ReadResult::Content(content) => content,
+                    ReadResult::Secret => {
+                        let read_seq = clipboard::sequence_number();
+                        if read_seq != 0 {
+                            last_read_seq = read_seq;
+                        }
+                        continue;
+                    }
+                    ReadResult::Empty => {
+                        // Retry once for delayed-rendered images (screenshots, browsers, Electron).
+                        if generation != copies.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
+                        if generation != copies.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        match clipboard::read_checked(skip_secret, pictures) {
+                            ReadResult::Content(content) => content,
+                            ReadResult::Secret | ReadResult::Empty => {
+                                let read_seq = clipboard::sequence_number();
+                                if read_seq != 0 {
+                                    last_read_seq = read_seq;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                };
                 let read_seq = clipboard::sequence_number();
                 if read_seq != 0 {
                     last_read_seq = read_seq;
@@ -530,16 +559,29 @@ fn clipboard_worker(
                     continue;
                 }
                 let hwnd = HWND(hwnd_raw as *mut _);
-                let seq = if clip.picture.is_some() {
+                let mut dib_cache = None;
+                let file_cache = if clip.picture.is_some() {
                     let Some(file) = clip.picture_file() else { continue };
                     let Some(dib) = picture::to_dib(&file) else { continue };
-                    if generation != copies.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    clipboard::write_picture(hwnd, &file, &dib, clip.sensitive)
+                    dib_cache = Some(dib);
+                    Some(file)
                 } else {
-                    clipboard::write_text(hwnd, &clip.text, clip.sensitive)
+                    None
                 };
+                let mut seq = None;
+                for attempt in 0..2 {
+                    if generation != copies.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    seq = match (&file_cache, &dib_cache) {
+                        (Some(file), Some(dib)) => clipboard::write_picture(hwnd, file, dib, clip.sensitive),
+                        _ => clipboard::write_text(hwnd, &clip.text, clip.sensitive),
+                    };
+                    if seq.is_some() || attempt == 1 || generation != copies.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
                 if let Some(seq) = seq {
                     last_written_seq.store(seq, Ordering::Release);
                     last_read_seq = seq;

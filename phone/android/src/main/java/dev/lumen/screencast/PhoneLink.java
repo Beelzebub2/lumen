@@ -9,6 +9,8 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
@@ -31,6 +33,7 @@ import android.util.Log;
 import android.widget.Toast;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** What linking needs from Android besides notifications: battery and Do Not Disturb, the clipboard, ringing, and being found on the network. */
 public final class PhoneLink {
@@ -63,6 +66,7 @@ public final class PhoneLink {
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
     private static volatile long lastCopy;
     private static volatile long clipSetAt;
+    private static final AtomicLong clipGeneration = new AtomicLong();
     private static final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
         if (SystemClock.uptimeMillis() - clipSetAt >= OWN_CLIP_LISTENER_GUARD_MS) {
             clips.post(PhoneLink::readClip);
@@ -154,15 +158,24 @@ public final class PhoneLink {
 
     /** Puts text on the clipboard, from the PC called `pc` unless that is null. */
     static void setClip(String text, boolean sensitive, String pc) {
-        clips.post(() -> putClip(ClipData.newPlainText(CLIP_LABEL, text), sensitive, pc));
+        long gen = clipGeneration.incrementAndGet();
+        clips.post(() -> {
+            if (clipGeneration.get() != gen) return;
+            putClip(ClipData.newPlainText(CLIP_LABEL, text), sensitive, pc);
+        });
     }
 
     /** Puts a PC's copied picture on the clipboard: the bytes of a PNG or JPEG file. */
     static void setPicture(byte[] file, boolean sensitive, String pc) {
+        long gen = clipGeneration.incrementAndGet();
         pictureWorker.execute(() -> {
+            if (clipGeneration.get() != gen) return;
             Uri address = ClipPictures.keep(context, file);
-            if (address == null) return;
-            clips.post(() -> putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc));
+            if (address == null || clipGeneration.get() != gen) return;
+            clips.post(() -> {
+                if (clipGeneration.get() != gen) return;
+                putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc);
+            });
         });
     }
 
@@ -208,6 +221,16 @@ public final class PhoneLink {
      * later then says "Lumen pasted from your clipboard"; before that, Lumen says where the copy went. Call it on the
      * main thread.
      */
+    private static boolean isImageUri(ClipDescription about, Uri address) {
+        if (about.hasMimeType("image/*")) return true;
+        try {
+            String type = context.getContentResolver().getType(address);
+            return type != null && type.startsWith("image/");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     public static int readClip() {
         int wanted = Bridge.clipWanted();
         if (wanted == 0) return CLIP_UNCHANGED;
@@ -239,15 +262,17 @@ public final class PhoneLink {
         ClipData.Item item = clip.getItemAt(0);
         Uri address = item.getUri();
         boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
-        if (file && about.hasMimeType("image/*")) {
+        if (file && isImageUri(about, address)) {
             // A PC's own picture does not go back.
             if (ClipPictures.authority(context).equals(address.getAuthority())) {
                 lastCopy = copy;
                 return CLIP_SENT;
             }
+            long gen = clipGeneration.incrementAndGet();
             pictureWorker.execute(() -> {
+                if (clipGeneration.get() != gen) return;
                 byte[] picture = ClipPictures.read(context, address);
-                if (picture != null) {
+                if (picture != null && clipGeneration.get() == gen) {
                     lastCopy = copy;
                     sentTo(Bridge.clipCopied(null, picture, sensitive));
                 }
@@ -256,11 +281,27 @@ public final class PhoneLink {
         }
         CharSequence text = file ? item.getText() : item.coerceToText(context);
         if (text != null && text.length() > 0) {
+            clipGeneration.incrementAndGet();
             lastCopy = copy;
             sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
             return CLIP_SENT;
         }
         return CLIP_RETRY;
+    }
+
+    /** Sends a screenshot image extracted from a system screenshot notification to linked PCs. */
+    static void sendNotificationPicture(Context loaderContext, Icon icon, Bitmap fallback) {
+        if (Bridge.clipWanted() == 0) return;
+        Context ctx = loaderContext != null ? loaderContext : context;
+        if (ctx == null) return;
+        long gen = clipGeneration.incrementAndGet();
+        pictureWorker.execute(() -> {
+            if (clipGeneration.get() != gen) return;
+            byte[] picture = ClipPictures.readNotificationPicture(ctx, icon, fallback);
+            if (picture != null && clipGeneration.get() == gen) {
+                sentTo(Bridge.clipCopied(null, picture, false));
+            }
+        });
     }
 
     private static void sentTo(String pcs) {

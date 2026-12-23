@@ -45,7 +45,7 @@ Decided by the person, enforced where the data starts, and again where it ends:
   (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Nothing
   copied on the phone goes to Windows' cloud clipboard, and what the phone marks sensitive stays out of clipboard
   history too.
-- The phone keeps the last two pictures from PCs in its cache, because Android's clipboard holds only their address.
+- The phone keeps the last four pictures from PCs in its cache, because Android's clipboard holds only their address.
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
 
@@ -100,6 +100,9 @@ Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists
 pictures: `text` is empty and `picture` holds a PNG or JPEG file in base64, 700 KB at most so that it fits in a message.
 The side that sends a picture converts and shrinks it as needed; the phone writes photos anew, upright and without the
 place they were taken at. A side that does not list `pictures` never gets one, because it would read it as empty text.
+When clipboard sync and notification access are both enabled, screenshots posted as system screenshot notifications
+(such as Samsung capture or Android System UI) are also forwarded to linked PCs' clipboards, because Android does not
+place new screenshots on the system clipboard automatically.
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's

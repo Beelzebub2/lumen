@@ -340,10 +340,18 @@ impl Link<'_> {
                 jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
             }
             Message::Hello(hello) => {
+                let pictures = hello.can(features::PICTURES);
                 self.know(core, |linked| {
                     linked.plays = hello.can(features::SPEAKER);
-                    linked.pictures = hello.can(features::PICTURES);
+                    linked.pictures = pictures;
                 });
+                if self.wants.clipboard && pictures {
+                    let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true));
+                    if let Some(clip) = pending {
+                        log::info!("Sending pending image clipboard copy after hello");
+                        self.send(&Message::Clip(clip)).await?;
+                    }
+                }
             }
             Message::Speaker { on: true } => {
                 if !speaker::start(core, self.id, &self.pc, &self.name) {

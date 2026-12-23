@@ -1,12 +1,19 @@
 package dev.lumen.screencast;
 
 import android.content.ContentProvider;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
@@ -20,6 +27,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Copied pictures. The clipboard holds only a picture's address, so a PC's picture is kept in the app's cache and
@@ -34,8 +42,10 @@ public class ClipPictures extends ContentProvider {
     private static final int MAX_READ = 48 * 1024 * 1024;
     private static final int LONGEST_SIDE = 2048;
     private static final int JPEG_QUALITY = 90;
-    /** An app may still be pasting the one before. */
-    private static final int KEPT = 2;
+    private static final int JPEG_FALLBACK_QUALITY = 82;
+    /** An app may still be pasting an earlier picture. */
+    private static final int KEPT = 4;
+    private static final AtomicInteger keepSeq = new AtomicInteger();
 
     static String authority(Context context) {
         return context.getPackageName() + ".clip";
@@ -45,7 +55,7 @@ public class ClipPictures extends ContentProvider {
     static Uri keep(Context context, byte[] file) {
         File dir = dir(context);
         dir.mkdirs();
-        String name = System.currentTimeMillis() + (isPng(file) ? ".png" : ".jpg");
+        String name = System.currentTimeMillis() + "-" + keepSeq.incrementAndGet() + (isPng(file) ? ".png" : ".jpg");
         try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
             out.write(file);
         } catch (IOException e) {
@@ -62,11 +72,12 @@ public class ClipPictures extends ContentProvider {
 
     /** The copied picture at `address` as a file small enough to send, or null when it can't be read. */
     static byte[] read(Context context, Uri address) {
+        return read(context, address, true);
+    }
+
+    static byte[] read(Context context, Uri address, boolean allowAlpha) {
         try {
-            byte[] file;
-            try (InputStream in = context.getContentResolver().openInputStream(address)) {
-                file = in == null ? null : readAll(in);
-            }
+            byte[] file = openWithRetry(context, address);
             if (file == null) return null;
             // Photos are always written anew: upright, and without the place they were taken at.
             if (file.length <= MAX_FILE && isPng(file)) return file;
@@ -78,7 +89,7 @@ public class ClipPictures extends ContentProvider {
                 float scale = (float) LONGEST_SIDE / Math.max(width, height);
                 if (scale < 1) decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
             });
-            return shrink(decoded, !isJpeg[0]);
+            return shrink(decoded, allowAlpha && !isJpeg[0], true);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             // The app that copied it may be gone, or refuse.
             Log.w(TAG, "Could not read a copied picture", e);
@@ -86,27 +97,164 @@ public class ClipPictures extends ContentProvider {
         }
     }
 
-    private static byte[] shrink(Bitmap picture, boolean allowAlpha) {
+    /** Reads and compresses a screenshot image carried by a notification's picture icon or fallback bitmap. */
+    static byte[] readNotificationPicture(Context context, Icon icon, Bitmap fallback) {
+        if (icon != null) {
+            try {
+                int type = icon.getType();
+                if (type == Icon.TYPE_URI || type == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+                    byte[] bytes = read(context, icon.getUri(), false);
+                    if (bytes != null) return bytes;
+                }
+                Drawable drawable = icon.loadDrawable(context);
+                if (drawable instanceof BitmapDrawable) {
+                    byte[] bytes = encode(((BitmapDrawable) drawable).getBitmap(), false);
+                    if (bytes != null) return bytes;
+                } else if (drawable != null) {
+                    int width = drawable.getIntrinsicWidth(), height = drawable.getIntrinsicHeight();
+                    if (width > 0 && height > 0) {
+                        float scale = (float) LONGEST_SIDE / Math.max(width, height);
+                        if (scale < 1) {
+                            width = Math.max(1, Math.round(width * scale));
+                            height = Math.max(1, Math.round(height * scale));
+                        }
+                        Bitmap rendered = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        Canvas canvas = new Canvas(rendered);
+                        drawable.setBounds(0, 0, width, height);
+                        drawable.draw(canvas);
+                        return shrink(rendered, false, true);
+                    }
+                }
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Log.w(TAG, "Could not load notification picture icon", e);
+            }
+        }
+        if (fallback != null) {
+            return encode(fallback, false);
+        }
+        Log.w(TAG, "Could not read screenshot picture from notification");
+        return null;
+    }
+
+    /** Encodes a caller-owned bitmap without recycling it. */
+    static byte[] encode(Bitmap source, boolean allowAlpha) {
+        if (source == null || source.isRecycled() || source.getWidth() <= 0 || source.getHeight() <= 0) return null;
+        Bitmap work = source;
+        try {
+            if (work.getConfig() == Bitmap.Config.HARDWARE) {
+                Bitmap copy = work.copy(Bitmap.Config.ARGB_8888, false);
+                if (copy == null) return null;
+                work = copy;
+            }
+            int width = work.getWidth(), height = work.getHeight();
+            float scale = (float) LONGEST_SIDE / Math.max(width, height);
+            if (scale < 1) {
+                Bitmap scaled = Bitmap.createScaledBitmap(work, Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), true);
+                if (scaled != work && work != source) {
+                    work.recycle();
+                }
+                work = scaled;
+            }
+            return shrink(work, allowAlpha, work != source);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            if (work != source && !work.isRecycled()) work.recycle();
+            Log.w(TAG, "Could not encode bitmap", e);
+            return null;
+        }
+    }
+
+    private static byte[] openOnce(Context context, Uri address) throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        try (InputStream in = resolver.openInputStream(address)) {
+            return in == null ? null : readAll(in);
+        } catch (FileNotFoundException first) {
+            String mime = null;
+            try {
+                mime = resolver.getType(address);
+            } catch (RuntimeException ignored) {
+                // Fall back to wildcard image MIME type below.
+            }
+            String filter = mime != null && mime.startsWith("image/") ? mime : "image/*";
+            try (AssetFileDescriptor afd = resolver.openTypedAssetFileDescriptor(address, filter, null)) {
+                if (afd == null) throw first;
+                try (InputStream in = afd.createInputStream()) {
+                    return in == null ? null : readAll(in);
+                }
+            } catch (IOException | RuntimeException fallbackFailed) {
+                first.addSuppressed(fallbackFailed);
+                throw first;
+            }
+        }
+    }
+
+    private static byte[] openWithRetry(Context context, Uri address) throws IOException {
+        long[] waitsMs = {100, 200};
+        for (int attempt = 0; attempt <= waitsMs.length; attempt++) {
+            try {
+                byte[] file = openOnce(context, address);
+                if (file != null && file.length > 0) return file;
+            } catch (IOException | SecurityException e) {
+                if (attempt == waitsMs.length) throw e;
+            }
+            if (attempt < waitsMs.length) {
+                try {
+                    Thread.sleep(waitsMs[attempt]);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap onWhite(Bitmap source) {
+        Bitmap opaque = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(opaque);
+        canvas.drawColor(Color.WHITE);
+        canvas.drawBitmap(source, 0, 0, null);
+        return opaque;
+    }
+
+    private static byte[] shrink(Bitmap picture, boolean allowAlpha, boolean recycleInput) {
         Bitmap current = picture;
         try {
             Bitmap.CompressFormat format = allowAlpha && seeThrough(current) ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
+            int quality = JPEG_QUALITY;
+            int pngTries = 0;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             for (int tries = 0; tries < 8; tries++) {
                 out.reset();
-                if (!current.compress(format, JPEG_QUALITY, out)) return null;
+                if (!current.compress(format, quality, out)) return null;
                 if (out.size() <= MAX_FILE) return out.toByteArray();
+                if (format == Bitmap.CompressFormat.PNG) {
+                    pngTries++;
+                    if (pngTries >= 2) {
+                        Bitmap opaque = onWhite(current);
+                        if (opaque != current) {
+                            if (recycleInput || current != picture) current.recycle();
+                            current = opaque;
+                        }
+                        format = Bitmap.CompressFormat.JPEG;
+                        quality = JPEG_QUALITY;
+                        continue;
+                    }
+                } else if (quality == JPEG_QUALITY && out.size() <= MAX_FILE * 2) {
+                    quality = JPEG_FALLBACK_QUALITY;
+                    continue;
+                }
                 // A picture's file shrinks about as its area does.
                 double scale = Math.sqrt((double) MAX_FILE / out.size()) * 0.95;
                 int width = Math.max(1, (int) (current.getWidth() * scale)), height = Math.max(1, (int) (current.getHeight() * scale));
                 Bitmap next = Bitmap.createScaledBitmap(current, width, height, true);
                 if (next != current) {
-                    current.recycle();
+                    if (recycleInput || current != picture) current.recycle();
                     current = next;
                 }
             }
             return null;
         } finally {
-            if (!current.isRecycled()) current.recycle();
+            if ((recycleInput || current != picture) && !current.isRecycled()) current.recycle();
         }
     }
 
@@ -144,7 +292,7 @@ public class ClipPictures extends ContentProvider {
     /** The kept file an address names, by its last part alone, so no address reaches outside the folder. */
     private File file(Uri address) throws FileNotFoundException {
         String name = address.getLastPathSegment();
-        if (name == null || !name.matches("[0-9]+\\.(png|jpg)")) throw new FileNotFoundException(String.valueOf(address));
+        if (name == null || !name.matches("[0-9]+(-[0-9]+)?\\.(png|jpg)")) throw new FileNotFoundException(String.valueOf(address));
         return new File(dir(getContext()), name);
     }
 

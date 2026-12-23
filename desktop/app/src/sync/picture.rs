@@ -20,6 +20,8 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 pub enum Copied {
     /// A PNG file.
     Png(Vec<u8>),
+    /// A JPEG file (`JFIF` or `image/jpeg`).
+    Jpeg(Vec<u8>),
     /// A device-independent bitmap: its header, its colours, its pixels.
     Dib(Vec<u8>),
 }
@@ -62,7 +64,21 @@ fn dib_has_transparency(dib: &[u8]) -> bool {
     let start = header + masks;
     let total = (width as usize).saturating_mul(height as usize).saturating_mul(4);
     let Some(pixels) = dib.get(start..start.saturating_add(total)) else { return false };
-    pixels.chunks_exact(4).any(|px| px[3] < 255)
+    let (mut any_nonzero, mut any_below_255) = (false, false);
+    for px in pixels.chunks_exact(4) {
+        let a = px[3];
+        if a > 0 {
+            any_nonzero = true;
+        }
+        if a < 255 {
+            any_below_255 = true;
+        }
+        if any_nonzero && any_below_255 {
+            return true;
+        }
+    }
+    // Classic 32-bit BGRX screenshots leave every alpha byte 0: treat them as opaque.
+    false
 }
 
 /// The picture as a PNG, or a JPEG when that would be too large to send, shrunk if even that is.
@@ -71,6 +87,9 @@ pub fn to_send(copied: Copied) -> Option<Vec<u8>> {
         Copied::Png(file) if !file.starts_with(PNG) => return None,
         Copied::Png(file) if file.len() <= MAX_PICTURE => return Some(file),
         Copied::Png(file) => (file, false),
+        Copied::Jpeg(file) if !file.starts_with(JPEG) => return None,
+        Copied::Jpeg(file) if file.len() <= MAX_PICTURE => return Some(file),
+        Copied::Jpeg(file) => (file, true),
         Copied::Dib(dib) => {
             let (width, height, bpp) = dib_info(&dib)?;
             let skip_png = (width as u64).saturating_mul(height as u64) > DIRECT_JPEG_PIXELS
@@ -354,6 +373,26 @@ mod tests {
         let back = to_dib(&sent).unwrap();
         let side = |at: usize| u32::from_le_bytes(back[at..at + 4].try_into().unwrap());
         assert_eq!((side(4), side(8)), (800, 700));
+    }
+
+    #[test]
+    fn bgrx_all_zero_alpha_dib_is_treated_as_opaque() {
+        let bgrx = dib(800, 700, |x, y| [(x / 4) as u8, (y / 4) as u8, 128, 0]);
+        assert!(!dib_has_transparency(&bgrx));
+        let sent = to_send(Copied::Dib(bgrx)).unwrap();
+        assert!(sent.starts_with(JPEG));
+        // A mix of 0 and 255 alpha is genuine transparency.
+        let mixed = dib(2, 1, |x, _| [10, 20, 30, if x == 0 { 0 } else { 255 }]);
+        assert!(dib_has_transparency(&mixed));
+    }
+
+    #[test]
+    fn jpeg_copied_fits_without_reencoding_and_rejects_bad_magic() {
+        let solid = |x: u32, y: u32| [(x / 4) as u8, (y / 4) as u8, 128, 255];
+        let jpeg = to_send(Copied::Dib(dib(800, 700, solid))).unwrap();
+        assert!(jpeg.starts_with(JPEG));
+        assert_eq!(to_send(Copied::Jpeg(jpeg.clone())), Some(jpeg));
+        assert_eq!(to_send(Copied::Jpeg(b"not a jpeg".to_vec())), None);
     }
 
     #[test]

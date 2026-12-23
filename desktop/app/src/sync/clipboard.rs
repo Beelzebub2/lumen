@@ -63,6 +63,21 @@ fn png_format() -> u32 {
     cached_format(&ID, w!("PNG"))
 }
 
+fn image_png_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("image/png"))
+}
+
+fn jfif_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("JFIF"))
+}
+
+fn image_jpeg_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("image/jpeg"))
+}
+
 fn exclude_monitor_format() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     cached_format(&ID, w!("ExcludeClipboardContentFromMonitorProcessing"))
@@ -125,22 +140,43 @@ pub fn owned_by(window: HWND) -> bool {
     unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window)
 }
 
+/// Result of reading the clipboard, distinguishing secret entries (never retry) from empty/delayed ones.
+pub enum ReadResult {
+    Content(Content),
+    Secret,
+    Empty,
+}
+
 /// What the clipboard holds, unless it is nothing Lumen shares, it is too large, or `skip_secret` is set and it is
 /// marked secret. What a program offers as text and as a picture, such as cells of a table, counts as text.
-pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
-    let _open = Open::new(None)?;
+pub fn read_checked(skip_secret: bool, pictures: bool) -> ReadResult {
+    let Some(_open) = Open::new(None) else { return ReadResult::Empty };
     if skip_secret && marked_secret() {
-        return None;
+        return ReadResult::Secret;
     }
     if available(CF_UNICODETEXT.0 as u32) {
-        return text().map(Content::Text);
+        if let Some(text) = text() {
+            return ReadResult::Content(Content::Text(text));
+        }
     }
     if !pictures {
-        return None;
+        return ReadResult::Empty;
     }
-    // The PNG keeps what is see-through.
-    let copied = bytes(png_format()).map(Copied::Png).or_else(|| bytes(CF_DIB.0 as u32).map(Copied::Dib));
-    copied.map(Content::Picture)
+    // Prefer PNG to keep transparency, then direct JPEG, then raw DIB.
+    let copied = bytes(png_format())
+        .or_else(|| bytes(image_png_format()))
+        .map(Copied::Png)
+        .or_else(|| bytes(jfif_format()).or_else(|| bytes(image_jpeg_format())).map(Copied::Jpeg))
+        .or_else(|| bytes(CF_DIB.0 as u32).map(Copied::Dib));
+    copied.map_or(ReadResult::Empty, |c| ReadResult::Content(Content::Picture(c)))
+}
+
+#[cfg(test)]
+pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
+    match read_checked(skip_secret, pictures) {
+        ReadResult::Content(content) => Some(content),
+        ReadResult::Secret | ReadResult::Empty => None,
+    }
 }
 
 /// The bytes stored under `format`, when there are any.
@@ -217,14 +253,22 @@ pub fn write_picture(window: HWND, file: &[u8], dib: &[u8], sensitive: bool) -> 
 /// nothing from a phone goes to the cloud clipboard.
 fn write(window: HWND, formats: &[(u32, &[u8])], sensitive: bool) -> Option<u32> {
     {
-        let _open = Open::new(Some(window))?;
+        let Some(_open) = Open::new(Some(window)) else {
+            log::warn!("Could not open clipboard for writing");
+            return None;
+        };
         unsafe {
-            if EmptyClipboard().is_err() {
+            if let Err(error) = EmptyClipboard() {
+                log::warn!("Could not empty clipboard: {error}");
                 return None;
             }
             for (format, bytes) in formats {
-                let memory = global(bytes)?;
-                if SetClipboardData(*format, Some(memory)).is_err() {
+                let Some(memory) = global(bytes) else {
+                    log::warn!("Could not allocate clipboard buffer for format {format}");
+                    return None;
+                };
+                if let Err(error) = SetClipboardData(*format, Some(memory)) {
+                    log::warn!("Could not set clipboard data for format {format}: {error}");
                     return None;
                 }
             }

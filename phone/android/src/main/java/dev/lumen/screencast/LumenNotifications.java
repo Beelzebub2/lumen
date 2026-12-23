@@ -10,6 +10,8 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.drawable.Icon;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.service.notification.NotificationListenerService;
@@ -22,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -43,6 +46,7 @@ public class LumenNotifications extends NotificationListenerService {
      * already passed on (0 when it isn't a chat).
      */
     private final Map<String, Long> shown = new HashMap<>();
+    private volatile String lastScreenshotToken;
 
     static boolean isConnected() {
         return connected != null;
@@ -97,6 +101,7 @@ public class LumenNotifications extends NotificationListenerService {
             replies[i] = inputs != null && inputs.length > 0;
         }
         String app = posted.getPackageName();
+        maybeSendScreenshot(posted, notification, extras, ranking, app);
         byte[] icon = null;
         if (iconsGiven.add(app)) icon = iconOf(app);
         Bridge.notificationPosted(key, app, labelOf(app), str(title), str(text), posted.getPostTime(),
@@ -107,6 +112,53 @@ public class LumenNotifications extends NotificationListenerService {
     public void onNotificationRemoved(StatusBarNotification removed) {
         shown.remove(removed.getKey());
         Bridge.notificationRemoved(removed.getKey());
+    }
+
+    /** Forwards screenshots from system screenshot notifications when clipboard sync is enabled. */
+    private void maybeSendScreenshot(StatusBarNotification posted, Notification notification, Bundle extras, Ranking ranking, String app) {
+        if (extras == null || Bridge.clipWanted() == 0) return;
+        Icon pictureIcon = pictureIconOf(extras);
+        Bitmap pictureBitmap = pictureBitmapOf(extras);
+        String channelId = notification.getChannelId();
+        if (channelId == null && ranking != null && ranking.getChannel() != null) {
+            channelId = ranking.getChannel().getId();
+        }
+        String template = extras.getString(Notification.EXTRA_TEMPLATE);
+        if (!ScreenshotNotification.matches(app, channelId, template, posted.isOngoing(), pictureIcon != null || pictureBitmap != null)) {
+            return;
+        }
+        if (!ScreenshotNotification.isFresh(notification.when, posted.getPostTime(), System.currentTimeMillis())) {
+            return;
+        }
+        String uri = null;
+        if (pictureIcon != null && (pictureIcon.getType() == Icon.TYPE_URI || pictureIcon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP)) {
+            uri = String.valueOf(pictureIcon.getUri());
+        }
+        String token = ScreenshotNotification.dedupToken(posted.getKey(), uri, notification.when, posted.getPostTime());
+        if (Objects.equals(token, lastScreenshotToken)) return;
+        lastScreenshotToken = token;
+        PhoneLink.sendNotificationPicture(this, pictureIcon, pictureBitmap);
+    }
+
+    private static Icon pictureIconOf(Bundle extras) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
+        }
+        return legacyParcelable(extras, Notification.EXTRA_PICTURE_ICON, Icon.class);
+    }
+
+    private static Bitmap pictureBitmapOf(Bundle extras) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
+        }
+        return legacyParcelable(extras, Notification.EXTRA_PICTURE, Bitmap.class);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static <T extends Parcelable> T legacyParcelable(Bundle extras, String key, Class<T> type) {
+        Parcelable value = extras.getParcelable(key);
+        return type.isInstance(value) ? type.cast(value) : null;
     }
 
     static void dismiss(String key) {
