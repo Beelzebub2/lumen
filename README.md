@@ -29,7 +29,7 @@ They ask GitHub only for the latest release, with no identifiers beyond the app'
 
 Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
-The desktop app is one window: your phones, their notifications, the clipboard, screen and sound, and Lumen's settings, each on a page of its own at the side. **Phones** lists the phones that are live on your network. Click **Open screen** to watch a phone in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Phones that haven't saved the PC never open by themselves, since any phone on the same Wi-Fi can show up in the list.
+The desktop app is one window: your phones, their notifications, the clipboard, screen and sound, and Lumen's settings, each on a page of its own at the side. **Phones** lists your saved phones. To add one, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** to watch a phone in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
 Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. The wallpaper itself stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
 
@@ -67,9 +67,11 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
+
+New screenshots can go to the PC by themselves, ready to paste. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. This works on phones that show a notification for each screenshot, such as Samsung's; phones with plain Android 11 or later may show none.
 
 ### Your phone in the Start menu
 
