@@ -82,6 +82,12 @@ public class LinkService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        syncIfNeeded(getApplicationContext());
+    }
+
+    @Override
     public void onDestroy() {
         if (running == this) running = null;
         super.onDestroy();

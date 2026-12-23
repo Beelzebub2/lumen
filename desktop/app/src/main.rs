@@ -91,6 +91,7 @@ impl App {
         if let Some(tab) = tab {
             main.open_tab(tab);
         }
+        self.shared.discovery.set_active(true);
         main.shell.show();
         // A hidden window gets no paint messages: drawing it here shows it.
         self.draw_main(event_loop);
@@ -171,6 +172,7 @@ impl App {
     /// The window's close button: Lumen keeps running in the notification area when that is on.
     fn close_main(&mut self, event_loop: &ActiveEventLoop) {
         if self.shared.store.get().background && self.tray.is_some() {
+            self.shared.discovery.set_active(false);
             if let Some(main) = &mut self.main {
                 main.shell.hide();
             }
@@ -331,10 +333,12 @@ impl ApplicationHandler<UserEvent> for App {
         if self.main.is_none() {
             match MainWindow::new(event_loop, Arc::clone(&self.shared)) {
                 Ok(mut main) if self.background && self.tray.is_some() => {
+                    self.shared.discovery.set_active(false);
                     main.shell.hide();
                     self.main = Some(main);
                 }
                 Ok(mut main) => {
+                    self.shared.discovery.set_active(true);
                     // For testing a debug build: LUMEN_PAGE=clipboard opens the window at that page.
                     #[cfg(debug_assertions)]
                     match std::env::var("LUMEN_PAGE").unwrap_or_default().as_str() {

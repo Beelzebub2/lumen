@@ -58,6 +58,7 @@ public class ControlService extends AccessibilityService {
     /** Stands in for the viewer while a wheel step runs, so a press from any viewer takes over. */
     private static final long SCROLLER = -1;
 
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile ControlService running;
 
     private HandlerThread thread;
@@ -70,7 +71,7 @@ public class ControlService extends AccessibilityService {
     // Called by libLumen.so, from any thread.
 
     public static void watchCopies(boolean on) {
-        new Handler(Looper.getMainLooper()).post(() -> {
+        main.post(() -> {
             ControlService service = running;
             if (service != null) service.copies.watch(on);
         });

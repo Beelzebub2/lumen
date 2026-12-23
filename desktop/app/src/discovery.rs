@@ -23,7 +23,9 @@ const SERVICE_TYPE: &str = "_lumen._tcp.local.";
 /// The phone serves on the first free port of this range, almost always the first.
 const FIRST_PORT: u16 = 8080;
 const LAST_PORT: u16 = 8090;
-const CHECK_EVERY: Duration = Duration::from_secs(3);
+const ACTIVE_CHECK: Duration = Duration::from_secs(5);
+const IDLE_CHECK: Duration = Duration::from_secs(15);
+const NUDGE_BACKOFF_SECS: [u64; 5] = [3, 6, 12, 20, 30];
 const FIRST_SWEEP_DELAY: Duration = Duration::from_millis(1200);
 const UDP_WINDOW: Duration = Duration::from_millis(400);
 /// A phone is dropped after this many failed checks in a row.
@@ -178,7 +180,10 @@ pub struct Discovery {
     revision: AtomicU64,
     searching: AtomicBool,
     probing: AtomicBool,
+    active: AtomicBool,
     mdns_restart: Arc<Notify>,
+    check_wake: Arc<Notify>,
+    nudge_failures: Mutex<u32>,
 }
 
 impl Discovery {
@@ -206,7 +211,10 @@ impl Discovery {
             revision: AtomicU64::new(0),
             searching: AtomicBool::new(false),
             probing: AtomicBool::new(false),
+            active: AtomicBool::new(true),
             mdns_restart: Arc::new(Notify::new()),
+            check_wake: Arc::new(Notify::new()),
+            nudge_failures: Mutex::new(0),
         });
         discovery.runtime.spawn(discovery.clone().browse());
         discovery.runtime.spawn(discovery.clone().keep_checking());
@@ -283,8 +291,22 @@ impl Discovery {
         settings.addresses.iter().any(|address| !listed.contains(address))
     }
 
+    /// Switches between foreground (5 s, all phones) and tray (15 s, saved phones only) discovery checks.
+    pub fn set_active(&self, active: bool) {
+        let was = self.active.swap(active, Ordering::SeqCst);
+        if active && !was {
+            *self.nudge_failures.lock().unwrap() = 0;
+            self.check_wake.notify_one();
+        }
+    }
+
     /// Triggers an immediate probe of remembered addresses and a LAN UDP discovery broadcast.
     pub fn nudge(self: &Arc<Self>) {
+        *self.nudge_failures.lock().unwrap() = 0;
+        self.nudge_inner();
+    }
+
+    fn nudge_inner(self: &Arc<Self>) {
         if self.probing.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -393,6 +415,7 @@ impl Discovery {
             self.store.remember_address(&id, &address.to_string());
         }
         if changed {
+            *self.nudge_failures.lock().unwrap() = 0;
             self.publish();
         }
     }
@@ -477,20 +500,45 @@ impl Discovery {
 
     async fn keep_checking(self: Arc<Self>) {
         let mut last_sig = local_v4_signature();
+        let mut next_nudge = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(CHECK_EVERY).await;
+            let interval = if self.active.load(Ordering::SeqCst) { ACTIVE_CHECK } else { IDLE_CHECK };
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = self.check_wake.notified() => {}
+            }
+            let active = self.active.load(Ordering::SeqCst);
             let sig = local_v4_signature();
             if sig != last_sig {
                 last_sig = sig;
                 self.mdns_restart.notify_one();
                 (self.on_network_change)();
+                next_nudge = tokio::time::Instant::now();
                 self.nudge();
-            } else if self.missing_saved_link_phone() || self.missing_manual_address() {
-                self.nudge();
+            } else if self.missing_saved_link_phone() || (active && self.missing_manual_address()) {
+                let now = tokio::time::Instant::now();
+                if now >= next_nudge {
+                    let delay = {
+                        let mut failures = self.nudge_failures.lock().unwrap();
+                        let delay = nudge_backoff(*failures);
+                        *failures = failures.saturating_add(1);
+                        delay
+                    };
+                    next_nudge = now + delay;
+                    self.nudge_inner();
+                }
+            } else {
+                *self.nudge_failures.lock().unwrap() = 0;
+                next_nudge = tokio::time::Instant::now();
             }
             let known: Vec<(String, SocketAddr)> = {
+                let saved = self.store.get().phones;
                 let phones = self.phones.lock().unwrap();
-                phones.iter().map(|(id, entry)| (id.clone(), entry.address)).collect()
+                phones
+                    .iter()
+                    .filter(|(id, _)| active || saved.contains_key(*id))
+                    .map(|(id, entry)| (id.clone(), entry.address))
+                    .collect()
             };
             let mut checks = JoinSet::new();
             for (id, address) in known {
@@ -583,6 +631,11 @@ impl Discovery {
 pub fn window_label(id: &str) -> String {
     let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
     format!("phone-{safe}")
+}
+
+fn nudge_backoff(failures: u32) -> Duration {
+    let index = (failures as usize).min(NUDGE_BACKOFF_SECS.len() - 1);
+    Duration::from_secs(NUDGE_BACKOFF_SECS[index])
 }
 
 fn clean_name(name: &str) -> String {
@@ -763,5 +816,15 @@ mod tests {
         discovery.nudge();
         wait_idle(&discovery);
         runtime.shutdown_background();
+    }
+
+    #[test]
+    fn nudge_backoff_grows_and_caps() {
+        assert_eq!(nudge_backoff(0), Duration::from_secs(3));
+        assert_eq!(nudge_backoff(1), Duration::from_secs(6));
+        assert_eq!(nudge_backoff(2), Duration::from_secs(12));
+        assert_eq!(nudge_backoff(3), Duration::from_secs(20));
+        assert_eq!(nudge_backoff(4), Duration::from_secs(30));
+        assert_eq!(nudge_backoff(99), Duration::from_secs(30));
     }
 }

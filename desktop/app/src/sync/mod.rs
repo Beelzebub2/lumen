@@ -7,11 +7,13 @@ pub mod link;
 mod picture;
 pub mod toast;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use lumen_link::message::{base64, features, Clip};
 use lumen_link::{Message, Notification};
@@ -28,6 +30,8 @@ use toast::{Shown, ToastEvent, Toaster};
 const HISTORY: usize = 100;
 /// How much of a notification goes to the Start menu's panel, which shows two lines of it.
 const RECENT_TEXT: usize = 160;
+/// How long a copy waits in memory for phones that reconnect.
+const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
 
 /// A notification as it arrived, for the list in Settings.
 #[derive(Clone)]
@@ -86,6 +90,65 @@ fn hash(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+fn clip_hash(clip: &Clip) -> u64 {
+    hash(&(&clip.text, clip.picture.as_deref()))
+}
+
+#[derive(Default)]
+struct ClipState {
+    /// Hash of the last copy sent from this PC or received from a phone, to avoid echo loops.
+    last_hash: Option<u64>,
+    /// Most recent outgoing PC copy kept in memory so phones that reconnect receive it.
+    pending: Option<(Instant, Clip, u64)>,
+    /// Phone IDs that already received `pending` (mapped to the clip hash sent).
+    sent_to: HashMap<String, u64>,
+}
+
+impl ClipState {
+    fn record_outgoing(&mut self, now: Instant, clip: Clip, copy_hash: u64) {
+        self.last_hash = Some(copy_hash);
+        self.pending = Some((now, clip, copy_hash));
+        self.sent_to.clear();
+    }
+
+    fn record_incoming(&mut self, copy_hash: u64) {
+        self.last_hash = Some(copy_hash);
+        self.pending = None;
+        self.sent_to.clear();
+    }
+
+    fn targets_for_pending(&mut self, now: Instant, peers: &[(String, bool)]) -> Option<Clip> {
+        let (at, clip, copy_hash) = self.pending.as_ref()?;
+        if now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
+            self.pending = None;
+            self.sent_to.clear();
+            return None;
+        }
+        let is_picture = clip.picture.is_some();
+        let copy_hash = *copy_hash;
+        let clip_clone = clip.clone();
+        let mut any = false;
+        for (id, takes_pictures) in peers {
+            if is_picture && !*takes_pictures {
+                continue;
+            }
+            if self.sent_to.get(id) != Some(&copy_hash) {
+                any = true;
+            }
+        }
+        any.then_some(clip_clone)
+    }
+
+    fn mark_sent(&mut self, phone: &str, copy_hash: u64) {
+        self.sent_to.insert(phone.to_string(), copy_hash);
+    }
+}
+
+enum ClipJob {
+    Read { generation: u64, skip_secret: bool, pictures: bool },
+    Write { generation: u64, clip: Clip },
+}
+
 /// What this PC wants phones to send, from the settings.
 pub fn wants(settings: &Settings) -> Wants {
     Wants {
@@ -105,11 +168,12 @@ pub struct Hub {
     locked: bool,
     /// This PC is shown on a phone now.
     pub presenting: bool,
-    /// What was last sent from this PC's clipboard or came from a phone, as a hash, so the same copy is not sent
-    /// twice.
-    last_copy: Option<u64>,
-    /// Counts copies either way. A picture takes a moment to convert: by then a newer copy may have taken its place.
+    clip_state: Arc<Mutex<ClipState>>,
+    /// Sequence number of the last clipboard write performed by Lumen, to ignore self-echoes.
+    last_written_seq: Arc<AtomicU32>,
+    /// Counts copies either way. Newer copies supersede older queued reads/writes.
     copies: Arc<AtomicU64>,
+    clip_tx: Sender<ClipJob>,
     icons: Option<PathBuf>,
 }
 
@@ -123,6 +187,20 @@ impl Hub {
             }
         };
         let icons = store::data_dir().map(|dir| dir.join("icons"));
+        let clip_state = Arc::new(Mutex::new(ClipState::default()));
+        let last_written_seq = Arc::new(AtomicU32::new(0));
+        let copies = Arc::new(AtomicU64::new(0));
+        let (clip_tx, clip_rx) = mpsc::channel();
+        {
+            let links = Arc::clone(&links);
+            let clip_state = Arc::clone(&clip_state);
+            let last_written_seq = Arc::clone(&last_written_seq);
+            let copies = Arc::clone(&copies);
+            let hwnd_raw = window.0 as isize;
+            let _ = std::thread::Builder::new().name("lumen-clipboard".into()).spawn(move || {
+                clipboard_worker(clip_rx, links, clip_state, last_written_seq, copies, hwnd_raw);
+            });
+        }
         let hub = Hub {
             shared,
             links,
@@ -131,8 +209,10 @@ impl Hub {
             history: VecDeque::new(),
             locked: false,
             presenting: false,
-            last_copy: None,
-            copies: Arc::default(),
+            clip_state,
+            last_written_seq,
+            copies,
+            clip_tx,
             icons,
         };
         hub.apply_settings();
@@ -148,12 +228,16 @@ impl Hub {
                 toaster.clear();
             }
         }
+        if settings.link && settings.clipboard && settings.clipboard_send {
+            self.flush_pending_clips();
+        }
     }
 
     /// Handles what a link reported. Returns true when the windows should draw again.
     pub fn on_link(&mut self, event: LinkEvent) -> bool {
         let LinkEvent::Message { phone, message } = event else {
             self.prune();
+            self.flush_pending_clips();
             return true;
         };
         let settings = self.shared.store.get();
@@ -244,75 +328,72 @@ impl Hub {
         let _ = std::fs::write(dir.join(format!("{app}.png")), png);
     }
 
-    /// The clipboard changed on this PC.
+    /// The clipboard changed on this PC. Work runs on the dedicated clipboard worker thread so the UI never blocks.
     pub fn on_clipboard(&mut self) {
         let settings = self.shared.store.get();
-        if !(settings.link && settings.clipboard && settings.clipboard_send) || clipboard::owned_by(self.window) {
+        if !(settings.link && settings.clipboard && settings.clipboard_send) || settings.phones.is_empty() {
             return;
         }
-        if self.links.linked().is_empty() {
+        if clipboard::owned_by(self.window) {
             return;
         }
-        let phones = self.takes_pictures();
-        let Some(content) = clipboard::read(settings.clipboard_skip_secret, !phones.is_empty()) else { return };
-        let copy = match &content {
-            Content::Text(text) => hash(text),
-            Content::Picture(copied) => hash(copied),
-        };
-        if self.last_copy == Some(copy) {
+        let seq = clipboard::sequence_number();
+        if seq != 0 && seq == self.last_written_seq.load(Ordering::Acquire) {
             return;
         }
-        let turn = self.next_copy();
-        match content {
-            Content::Text(text) => {
-                if self.links.broadcast(&Message::Clip(Clip::text(text, false))) > 0 {
-                    self.last_copy = Some(copy);
-                }
-            }
-            Content::Picture(copied) => {
-                self.last_copy = Some(copy);
-                let (links, copies) = (Arc::clone(&self.links), Arc::clone(&self.copies));
-                std::thread::spawn(move || {
-                    let Some(clip) = picture::to_send(&copied).and_then(|file| Clip::picture(&file, false)) else { return };
-                    if copies.load(Ordering::Relaxed) == turn {
-                        for phone in phones {
-                            links.send(&phone, Message::Clip(clip.clone()));
-                        }
-                    }
-                });
-            }
-        }
+        let generation = self.next_copy();
+        let _ = self.clip_tx.send(ClipJob::Read { generation, skip_secret: settings.clipboard_skip_secret, pictures: true });
     }
 
     /// Puts what was copied on a phone on this PC's clipboard.
     fn take_copy(&mut self, clip: Clip) {
-        if clip.picture.is_some() {
-            let turn = self.next_copy();
-            let (copies, window) = (Arc::clone(&self.copies), self.window.0 as isize);
-            std::thread::spawn(move || {
-                let Some(file) = clip.picture_file() else { return };
-                let Some(dib) = picture::to_dib(&file) else { return };
-                if copies.load(Ordering::Relaxed) == turn {
-                    clipboard::write_picture(HWND(window as *mut _), &file, &dib, clip.sensitive);
-                }
-            });
-            self.last_copy = None;
-        } else if !clip.text.is_empty() && clip.text.len() <= clipboard::MAX_TEXT {
-            self.next_copy();
-            if clipboard::write_text(self.window, &clip.text, clip.sensitive) {
-                // Copying it back to the phone would only echo it.
-                self.last_copy = Some(hash(&clip.text));
+        let valid = clip.picture.is_some() || (!clip.text.is_empty() && clip.text.len() <= clipboard::MAX_TEXT);
+        if !valid {
+            return;
+        }
+        let copy_hash = clip_hash(&clip);
+        self.clip_state.lock().unwrap().record_incoming(copy_hash);
+        let generation = self.next_copy();
+        let _ = self.clip_tx.send(ClipJob::Write { generation, clip });
+    }
+
+    fn flush_pending_clips(&self) {
+        let settings = self.shared.store.get();
+        if !(settings.link && settings.clipboard && settings.clipboard_send) {
+            return;
+        }
+        let linked = self.links.linked();
+        let ready: Vec<(String, bool)> = linked
+            .into_iter()
+            .filter(|(_, link)| link.hello.is_some())
+            .map(|(id, link)| (id, link.can(features::PICTURES)))
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        let (clip, copy_hash) = {
+            let mut state = self.clip_state.lock().unwrap();
+            let Some(clip) = state.targets_for_pending(Instant::now(), &ready) else { return };
+            let Some((_, _, copy_hash)) = state.pending.as_ref() else { return };
+            (clip, *copy_hash)
+        };
+        let is_picture = clip.picture.is_some();
+        for (id, takes_pictures) in ready {
+            if is_picture && !takes_pictures {
+                continue;
+            }
+            let already_sent = self.clip_state.lock().unwrap().sent_to.get(&id) == Some(&copy_hash);
+            if already_sent {
+                continue;
+            }
+            if self.links.send(&id, Message::Clip(clip.clone())) {
+                self.clip_state.lock().unwrap().mark_sent(&id, copy_hash);
             }
         }
     }
 
     fn next_copy(&self) -> u64 {
         self.copies.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    /// The linked phones that take pictures.
-    fn takes_pictures(&self) -> Vec<String> {
-        self.links.linked().into_iter().filter(|(_, link)| link.can(features::PICTURES)).map(|(phone, _)| phone).collect()
     }
 
     pub fn on_locked(&mut self, locked: bool) {
@@ -385,6 +466,86 @@ impl Hub {
     /// Apps that posted, newest first, for muting: package name and name.
     pub fn apps(&self) -> BTreeMap<String, String> {
         self.history.iter().map(|entry| (entry.notification.app.clone(), entry.notification.app_name.clone())).collect()
+    }
+}
+
+fn clipboard_worker(
+    rx: mpsc::Receiver<ClipJob>,
+    links: Arc<Links>,
+    clip_state: Arc<Mutex<ClipState>>,
+    last_written_seq: Arc<AtomicU32>,
+    copies: Arc<AtomicU64>,
+    hwnd_raw: isize,
+) {
+    let mut last_read_seq = 0u32;
+    while let Ok(job) = rx.recv() {
+        match job {
+            ClipJob::Read { generation, skip_secret, pictures } => {
+                if generation != copies.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let seq = clipboard::sequence_number();
+                if seq != 0 && (seq == last_read_seq || seq == last_written_seq.load(Ordering::Acquire)) {
+                    continue;
+                }
+                let Some(content) = clipboard::read(skip_secret, pictures) else { continue };
+                let read_seq = clipboard::sequence_number();
+                if read_seq != 0 {
+                    last_read_seq = read_seq;
+                }
+                let clip = match content {
+                    Content::Text(text) => Clip::text(text, false),
+                    Content::Picture(copied) => {
+                        if generation != copies.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let Some(file) = picture::to_send(copied) else { continue };
+                        let Some(clip) = Clip::picture(&file, false) else { continue };
+                        clip
+                    }
+                };
+                if generation != copies.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let copy_hash = clip_hash(&clip);
+                {
+                    let mut state = clip_state.lock().unwrap();
+                    if state.last_hash == Some(copy_hash) {
+                        continue;
+                    }
+                    state.record_outgoing(Instant::now(), clip.clone(), copy_hash);
+                }
+                let is_picture = clip.picture.is_some();
+                for (id, link) in links.linked() {
+                    if is_picture && !link.can(features::PICTURES) {
+                        continue;
+                    }
+                    if links.send(&id, Message::Clip(clip.clone())) {
+                        clip_state.lock().unwrap().mark_sent(&id, copy_hash);
+                    }
+                }
+            }
+            ClipJob::Write { generation, clip } => {
+                if generation != copies.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let hwnd = HWND(hwnd_raw as *mut _);
+                let seq = if clip.picture.is_some() {
+                    let Some(file) = clip.picture_file() else { continue };
+                    let Some(dib) = picture::to_dib(&file) else { continue };
+                    if generation != copies.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    clipboard::write_picture(hwnd, &file, &dib, clip.sensitive)
+                } else {
+                    clipboard::write_text(hwnd, &clip.text, clip.sensitive)
+                };
+                if let Some(seq) = seq {
+                    last_written_seq.store(seq, Ordering::Release);
+                    last_read_seq = seq;
+                }
+            }
+        }
     }
 }
 
@@ -467,5 +628,33 @@ mod tests {
         assert_eq!(wants(&settings), Wants { notifications: false, clipboard: false, status: true });
         settings.link = false;
         assert_eq!(wants(&settings), Wants::default());
+    }
+
+    #[test]
+    fn clip_state_flushes_pending_dedups_expires_and_clears_on_incoming() {
+        let mut state = ClipState::default();
+        let now = Instant::now();
+        let clip = Clip::text("hello", false);
+        let h = clip_hash(&clip);
+        state.record_outgoing(now, clip.clone(), h);
+        let peers = vec![("p1".into(), true), ("p2".into(), false)];
+        assert_eq!(state.targets_for_pending(now, &peers), Some(clip.clone()));
+        state.mark_sent("p1", h);
+        assert_eq!(state.targets_for_pending(now, &peers), Some(clip.clone()));
+        state.mark_sent("p2", h);
+        assert_eq!(state.targets_for_pending(now, &peers), None);
+        // A newly connected peer still gets the pending clip.
+        let with_p3 = vec![("p1".into(), true), ("p3".into(), false)];
+        assert_eq!(state.targets_for_pending(now, &with_p3), Some(clip));
+        // Incoming clip clears pending and records incoming hash.
+        let incoming = Clip::text("from phone", false);
+        let ih = clip_hash(&incoming);
+        state.record_incoming(ih);
+        assert_eq!(state.last_hash, Some(ih));
+        assert_eq!(state.targets_for_pending(now, &with_p3), None);
+        // Expired pending clip is dropped.
+        let old = Clip::text("stale", false);
+        state.record_outgoing(now, old, 42);
+        assert_eq!(state.targets_for_pending(now + PENDING_CLIP_TTL, &with_p3), None);
     }
 }

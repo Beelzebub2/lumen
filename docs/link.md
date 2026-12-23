@@ -87,9 +87,12 @@ phone and that PC know the hash. "key" below means that hash.
    A frame that does not open, or comes out of order, ends the connection.
 
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
-it does not know. Each side sends `ping` after 10 seconds of silence (expecting `pong` within 5 seconds) and drops
-the link after 24 seconds without hearing anything. Network changes trigger an immediate `ping` probe with a
-2-second deadline, and a fresh link from the same PC supersedes any stale connection.
+it does not know. Each side sends `ping` after 25 seconds of silence (expecting `pong` within 5 seconds) and drops
+the link after 60 seconds without hearing anything. Network changes, wake, and unlock events trigger an immediate
+`ping` probe with a 2-second deadline, and a fresh link from the same PC supersedes any stale connection.
+Both sides keep the most recent outgoing clipboard copy in memory for up to 5 minutes so copies made during a brief
+disconnect are flushed on reconnect. On Android, `CopyWatch` listens for system clipboard overlays, snackbars, and
+toasts (never status-bar notifications) so clipboard sync continues while Lumen's activity is closed.
 
 ### Clipboard
 

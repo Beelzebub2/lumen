@@ -57,4 +57,17 @@ public class CopySignsTest {
         assertFalse(CopySigns.message("Lumen pasted from your clipboard"));
         assertFalse(CopySigns.message("Photocopied"));
     }
+
+    @Test
+    public void clipboardOverlayAndBannerWindowClassesAreRecognised() {
+        assertTrue(CopySigns.windowClass("com.android.systemui.clipboardoverlay.ClipboardOverlayView"));
+        assertTrue(CopySigns.windowClass("com.samsung.android.honeyboard.clipboard.ClipboardPopup"));
+        assertTrue(CopySigns.windowClass("com.google.android.material.snackbar.Snackbar$SnackbarLayout"));
+        assertTrue(CopySigns.windowClass("android.widget.Toast"));
+        assertFalse(CopySigns.windowClass(null));
+        assertFalse(CopySigns.windowClass(""));
+        assertFalse(CopySigns.windowClass("android.widget.FrameLayout"));
+        assertFalse(CopySigns.windowClass("com.android.systemui.volume.VolumeDialog"));
+        assertFalse(CopySigns.windowClass("com.android.systemui.qs.QSPanel"));
+    }
 }

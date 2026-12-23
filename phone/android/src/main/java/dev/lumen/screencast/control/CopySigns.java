@@ -50,6 +50,13 @@ final class CopySigns {
         return false;
     }
 
+    /** Whether a window/popup class name indicates a system clipboard overlay, snackbar, or toast. */
+    static boolean windowClass(CharSequence className) {
+        if (className == null) return false;
+        String lower = lower(className);
+        return lower.contains("clipboard") || lower.contains("snackbar") || lower.contains("toast");
+    }
+
     /** Whether a word of `text` starts with `word`, or is all of it when `whole`. */
     private static boolean word(String text, String word, boolean whole) {
         if (word.isEmpty()) return false;

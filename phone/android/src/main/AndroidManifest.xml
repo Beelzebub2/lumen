@@ -131,6 +131,7 @@
         <service
             android:name=".LinkService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice" />
 
         <!-- Restarts the background Link service after reboot or an app update. -->

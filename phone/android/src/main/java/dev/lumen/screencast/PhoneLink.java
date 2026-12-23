@@ -29,14 +29,21 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** What linking needs from Android besides notifications: battery and Do Not Disturb, the clipboard, ringing, and being found on the network. */
 public final class PhoneLink {
+
+    public static final int CLIP_UNCHANGED = 0;
+    public static final int CLIP_SENT = 1;
+    public static final int CLIP_RETRY = 2;
 
     private static final String TAG = "LumenLink";
     private static final String SERVICE_TYPE = "_lumen._tcp";
     private static final int MAX_NAME_LENGTH = 40;
     private static final long RING_FOR_MS = 30_000;
+    private static final long OWN_CLIP_LISTENER_GUARD_MS = 200;
     private static final String CLIP_LABEL = "Lumen";
     /** ClipDescription.EXTRA_IS_SENSITIVE. Android itself knows it since 13, but password managers set it before too. */
     private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
@@ -45,12 +52,22 @@ public final class PhoneLink {
     private static final Handler main = new Handler(Looper.getMainLooper());
     /** Apart from `main`, which stopping the ringing empties. */
     private static final Handler clips = new Handler(Looper.getMainLooper());
+    private static final ExecutorService pictureWorker = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "lumen-picture");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Runnable stopRingTask = PhoneLink::stopRinging;
     private static final Runnable reannounceTask = PhoneLink::registerAnnouncement;
     private static final Runnable retryAnnounceTask = PhoneLink::registerAnnouncement;
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
     private static volatile long lastCopy;
     private static volatile long clipSetAt;
+    private static final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
+        if (SystemClock.uptimeMillis() - clipSetAt >= OWN_CLIP_LISTENER_GUARD_MS) {
+            clips.post(PhoneLink::readClip);
+        }
+    };
     private static Ringtone ringtone;
     private static int volumeBefore = -1;
     private static NsdManager.RegistrationListener registration;
@@ -77,6 +94,14 @@ public final class PhoneLink {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         context.registerReceiver(receiver, filter);
+        ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+        if (clipboard != null) {
+            try {
+                clipboard.addPrimaryClipChangedListener(clipListener);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not listen for clipboard changes", e);
+            }
+        }
         watchNetworks();
     }
 
@@ -134,9 +159,11 @@ public final class PhoneLink {
 
     /** Puts a PC's copied picture on the clipboard: the bytes of a PNG or JPEG file. */
     static void setPicture(byte[] file, boolean sensitive, String pc) {
-        Uri address = ClipPictures.keep(context, file);
-        if (address == null) return;
-        clips.post(() -> putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc));
+        pictureWorker.execute(() -> {
+            Uri address = ClipPictures.keep(context, file);
+            if (address == null) return;
+            clips.post(() -> putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc));
+        });
     }
 
     private static void putClip(ClipData clip, boolean sensitive, String pc) {
@@ -145,9 +172,24 @@ public final class PhoneLink {
         if (sensitive) extras.putBoolean(SENSITIVE, true);
         if (pc != null && Build.VERSION.SDK_INT >= 34) extras.putBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, true);
         if (!extras.isEmpty()) clip.getDescription().setExtras(extras);
+        ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
         clipSetAt = SystemClock.uptimeMillis();
-        context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-        if (pc != null && !showsCopies()) say(context.getString(R.string.clip_from_pc, pc));
+        try {
+            clipboard.setPrimaryClip(clip);
+            ClipDescription written = clipboard.getPrimaryClipDescription();
+            if (written != null) lastCopy = written.getTimestamp();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not update clipboard", e);
+            return;
+        }
+        if (pc != null && !showsCopies()) {
+            try {
+                say(context.getString(R.string.clip_from_pc, pc));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not show clipboard toast", e);
+            }
+        }
     }
 
     /** When Lumen last put something on the clipboard itself, on the clock of SystemClock.uptimeMillis(). */
@@ -166,34 +208,59 @@ public final class PhoneLink {
      * later then says "Lumen pasted from your clipboard"; before that, Lumen says where the copy went. Call it on the
      * main thread.
      */
-    public static void readClip() {
+    public static int readClip() {
         int wanted = Bridge.clipWanted();
-        if (wanted == 0) return;
+        if (wanted == 0) return CLIP_UNCHANGED;
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-        ClipDescription about = clipboard.getPrimaryClipDescription();
-        if (about == null || about.getTimestamp() == lastCopy) return;
+        if (clipboard == null) return CLIP_UNCHANGED;
+        ClipDescription about;
+        try {
+            about = clipboard.getPrimaryClipDescription();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not inspect clipboard description", e);
+            return CLIP_RETRY;
+        }
+        if (about == null || about.getTimestamp() == lastCopy) return CLIP_UNCHANGED;
         long copy = about.getTimestamp();
-        lastCopy = copy;
         boolean sensitive = about.getExtras() != null && about.getExtras().getBoolean(SENSITIVE, false);
         // Passwords that stay here are not even read.
-        if (sensitive && wanted == 1) return;
-        ClipData clip = clipboard.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) return;
+        if (sensitive && wanted == 1) {
+            lastCopy = copy;
+            return CLIP_SENT;
+        }
+        ClipData clip;
+        try {
+            clip = clipboard.getPrimaryClip();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read clipboard", e);
+            return CLIP_RETRY;
+        }
+        if (clip == null || clip.getItemCount() == 0) return CLIP_RETRY;
         ClipData.Item item = clip.getItemAt(0);
         Uri address = item.getUri();
         boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
         if (file && about.hasMimeType("image/*")) {
             // A PC's own picture does not go back.
-            if (ClipPictures.authority(context).equals(address.getAuthority())) return;
-            new Thread(() -> {
+            if (ClipPictures.authority(context).equals(address.getAuthority())) {
+                lastCopy = copy;
+                return CLIP_SENT;
+            }
+            pictureWorker.execute(() -> {
                 byte[] picture = ClipPictures.read(context, address);
-                // Something else may have been copied in the meantime.
-                if (picture != null && lastCopy == copy) sentTo(Bridge.clipCopied(null, picture, sensitive));
-            }, "lumen-picture").start();
-            return;
+                if (picture != null) {
+                    lastCopy = copy;
+                    sentTo(Bridge.clipCopied(null, picture, sensitive));
+                }
+            });
+            return CLIP_SENT;
         }
         CharSequence text = file ? item.getText() : item.coerceToText(context);
-        if (text != null && text.length() > 0) sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+        if (text != null && text.length() > 0) {
+            lastCopy = copy;
+            sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+            return CLIP_SENT;
+        }
+        return CLIP_RETRY;
     }
 
     private static void sentTo(String pcs) {

@@ -53,7 +53,7 @@ pub async fn run(core: &'static Core) {
     };
     log::info!("Listening on port {port}");
     core.change(|state| state.port = Some(port));
-    core.sync_announcement();
+    core.sync_announcement(false);
     tokio::spawn(udp_discovery(core));
     loop {
         match listener.accept().await {

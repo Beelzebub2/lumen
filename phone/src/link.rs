@@ -3,6 +3,7 @@
 //! its request to ring. Each PC first says what it wants; settings on the phone decide what may go at all.
 
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -29,6 +30,34 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long text shared while no PC is linked waits for one.
 const SHARED_WAITS: Duration = Duration::from_secs(30);
+/// How long a regular copy waits in memory while no PC is linked.
+const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
+
+fn clip_hash(clip: &Clip) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&clip.text, clip.picture.as_deref()).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn should_skip_incoming_echo(state: &mut core::LinkState, h: u64) -> bool {
+    if state.last_clip_hash == Some(h) {
+        return true;
+    }
+    state.last_clip_hash = Some(h);
+    false
+}
+
+fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool) -> Option<Clip> {
+    let (at, clip, _) = state.pending_clip.as_ref()?;
+    if now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
+        state.pending_clip = None;
+        return None;
+    }
+    if clip.picture.is_some() && !takes_pictures {
+        return None;
+    }
+    state.pending_clip.take().map(|(_, clip, _)| clip)
+}
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
@@ -286,6 +315,13 @@ impl Link<'_> {
                     if let Some((when, text)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
                         self.send(&Message::Clip(Clip::text(text, false))).await?;
+                    } else {
+                        let takes_pictures = self.takes_pictures(core);
+                        let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures));
+                        if let Some(clip) = pending {
+                            log::info!("Sending pending clipboard copy after reconnect");
+                            self.send(&Message::Clip(clip)).await?;
+                        }
                     }
                 }
             }
@@ -442,6 +478,11 @@ fn with_strings(method: &str, texts: &[&str], rest: &[JValue]) {
 
 /// Puts what a PC copied on the phone's clipboard.
 fn set_clip(core: &Core, clip: &Clip, pc: &str) {
+    let h = clip_hash(clip);
+    core.link_state_mut(|state| {
+        state.last_clip_hash = Some(h);
+        state.pending_clip = None;
+    });
     if let Some(file) = clip.picture_file() {
         jvm::with_env(|env| {
             let class = jvm::bridge(env)?;
@@ -455,7 +496,6 @@ fn set_clip(core: &Core, clip: &Clip, pc: &str) {
     if clip.text.is_empty() || clip.text.len() > lumen_link::MAX_MESSAGE {
         return;
     }
-    core.link_state_mut(|state| state.from_pc = Some(clip.text.clone()));
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
         let (text, pc) = (env.new_string(&clip.text)?, env.new_string(pc)?);
@@ -593,18 +633,21 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_status(_env: JNIEnv, _class:
     }
 }
 
-/// Whether a copy made now would go to a PC: 0 when not, 1 unless an app marked it sensitive, 2 in any case. Lumen
-/// leaves the clipboard alone otherwise.
+/// Whether a copy made now would go to a PC (or wait briefly for a saved PC to reconnect):
+/// 0 when not, 1 unless an app marked it sensitive, 2 in any case. Lumen leaves the clipboard alone otherwise.
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_clipWanted(_env: JNIEnv, _class: JClass) -> jint {
-    match core::get() {
-        Some(core) if !copies_go_to(core, false).is_empty() => 2 - core.store.get().clipboard_skip_sensitive as jint,
-        _ => 0,
+    let Some(core) = core::get() else { return 0 };
+    let settings = core.store.get();
+    if !(settings.link && settings.clipboard) {
+        return 0;
     }
+    let has_target = !copies_go_to(core, false).is_empty() || (core.state().linked.is_empty() && !settings.pcs.is_empty());
+    if has_target { 2 - settings.clipboard_skip_sensitive as jint } else { 0 }
 }
 
 /// Sends what was copied on this phone: a text, or a picture's file. Returns the names of the PCs it went to, or
-/// null when it went nowhere.
+/// null when it went nowhere (or was queued for reconnect).
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     mut env: JNIEnv<'a>,
@@ -614,8 +657,9 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     sensitive: jboolean,
 ) -> JString<'a> {
     let sent = core::get().and_then(|core| {
+        let settings = core.store.get();
         let sensitive = sensitive != 0;
-        if sensitive && core.store.get().clipboard_skip_sensitive {
+        if !(settings.link && settings.clipboard) || (sensitive && settings.clipboard_skip_sensitive) {
             return None;
         }
         let clip = if picture.is_null() {
@@ -623,27 +667,26 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
             if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
                 return None;
             }
-            // Text a PC just put there is not sent back.
-            let echo = core.link_state_mut(|state| {
-                let echo = state.from_pc.as_deref() == Some(text.as_str());
-                if !echo {
-                    state.from_pc = None;
-                }
-                echo
-            });
-            if echo {
-                return None;
-            }
             Clip::text(text, sensitive)
         } else {
             Clip::picture(&env.convert_byte_array(&picture).ok()?, sensitive)?
         };
-        let names = copies_go_to(core, clip.picture.is_some());
-        if names.is_empty() {
+        let h = clip_hash(&clip);
+        let echo = core.link_state_mut(|state| should_skip_incoming_echo(state, h));
+        if echo {
             return None;
         }
-        let _ = core.link_out.send(Out::new(Message::Clip(clip)));
-        Some(names.join(", "))
+        let names = copies_go_to(core, clip.picture.is_some());
+        if !names.is_empty() {
+            core.link_state_mut(|state| state.pending_clip = None);
+            let _ = core.link_out.send(Out::new(Message::Clip(clip)));
+            Some(names.join(", "))
+        } else if core.state().linked.is_empty() && !settings.pcs.is_empty() {
+            core.link_state_mut(|state| state.pending_clip = Some((Instant::now(), clip, h)));
+            None
+        } else {
+            None
+        }
     });
     sent.and_then(|names| env.new_string(names).ok()).unwrap_or_default()
 }
@@ -699,5 +742,30 @@ mod tests {
         assert_eq!(service_notice(&[], true), ("Ready to link".into(), "Waiting for your PC on Wi-Fi".into()));
         assert_eq!(service_notice(&[pc("Desk")], true), ("Linked with Desk".into(), "Connected on Wi-Fi".into()));
         assert_eq!(service_notice(&[pc("Desk"), pc("Laptop")], true), ("Linked with 2 PCs".into(), "Connected on Wi-Fi".into()));
+    }
+
+    #[test]
+    fn clip_echo_suppression_and_pending_queue() {
+        let mut state = core::LinkState::default();
+        let now = Instant::now();
+        let text = Clip::text("copied", false);
+        let h = clip_hash(&text);
+        assert!(!should_skip_incoming_echo(&mut state, h));
+        assert!(should_skip_incoming_echo(&mut state, h));
+        let other = Clip::text("other", false);
+        assert!(!should_skip_incoming_echo(&mut state, clip_hash(&other)));
+
+        state.pending_clip = Some((now, text.clone(), h));
+        assert_eq!(take_pending_clip(&mut state, now, false), Some(text.clone()));
+        assert!(state.pending_clip.is_none());
+
+        state.pending_clip = Some((now, text, h));
+        assert_eq!(take_pending_clip(&mut state, now + PENDING_CLIP_TTL, true), None);
+        assert!(state.pending_clip.is_none());
+
+        let pic = Clip { text: String::new(), sensitive: false, picture: Some("iVBORw0KGgo=".into()) };
+        state.pending_clip = Some((now, pic.clone(), clip_hash(&pic)));
+        assert_eq!(take_pending_clip(&mut state, now, false), None);
+        assert_eq!(take_pending_clip(&mut state, now, true), Some(pic));
     }
 }

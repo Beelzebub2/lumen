@@ -124,8 +124,10 @@ pub struct LinkState {
     pub status: Option<lumen_link::Status>,
     /// App icons as base64 PNG, by package name.
     pub icons: std::collections::HashMap<String, String>,
-    /// The text a PC last put on the clipboard, not to be sent back.
-    pub from_pc: Option<String>,
+    /// Hash of the last copy sent or received from a PC, to suppress echo loops for both text and pictures.
+    pub last_clip_hash: Option<u64>,
+    /// Most recent copy queued while no PC was linked, kept briefly in memory for the next reconnect.
+    pub pending_clip: Option<(Instant, lumen_link::message::Clip, u64)>,
     /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
     pub shared: Option<(Instant, String)>,
     /// Last notification sent to Android's LinkService, to avoid redundant JNI calls.
@@ -247,7 +249,7 @@ impl Core {
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
         crate::link::sync_service(self);
-        self.sync_announcement();
+        self.sync_announcement(false);
         self.notify();
     }
 
@@ -277,14 +279,14 @@ impl Core {
 
     pub fn set_sharing(&self, on: bool) {
         self.sharing.send_replace(on);
-        self.sync_announcement();
+        self.sync_announcement(true);
         self.notify();
     }
 
-    pub(crate) fn sync_announcement(&self) {
+    pub(crate) fn sync_announcement(&self, force: bool) {
         let desired = (self.store.get().link || self.sharing()).then(|| self.state().port).flatten();
         let changed = self.link_state_mut(|state| {
-            if state.announced == desired {
+            if !force && state.announced == desired {
                 false
             } else {
                 state.announced = desired;

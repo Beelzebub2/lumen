@@ -20,11 +20,11 @@ pub const DISCOVERY_PORT: u16 = 45871;
 pub const DISCOVERY_QUERY: &[u8] = b"LUMEN_DISCOVER_V1";
 
 /// Either side sends `ping` after this long without sending anything…
-pub const PING_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+pub const PING_AFTER: std::time::Duration = std::time::Duration::from_secs(25);
 /// …expects a `pong` (or any frame) within this long after sending `ping`…
 pub const PONG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// …and drops the link after this long without hearing anything.
-pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(24);
+pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The largest message either side accepts, after decryption.
 pub const MAX_MESSAGE: usize = 1 << 20;

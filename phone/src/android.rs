@@ -122,6 +122,7 @@ fn android_main(app: AndroidApp) {
         draw_at: None,
     };
     phone.run(&app);
+    *WAKER.lock().unwrap() = None;
     log::info!("The window is closed for good");
 }
 

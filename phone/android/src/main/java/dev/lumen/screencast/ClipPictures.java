@@ -32,7 +32,7 @@ public class ClipPictures extends ContentProvider {
     private static final int MAX_FILE = 700 * 1024;
     /** The largest file read to shrink it. */
     private static final int MAX_READ = 48 * 1024 * 1024;
-    private static final int LONGEST_SIDE = 4096;
+    private static final int LONGEST_SIDE = 2048;
     private static final int JPEG_QUALITY = 90;
     /** An app may still be pasting the one before. */
     private static final int KEPT = 2;
@@ -70,12 +70,15 @@ public class ClipPictures extends ContentProvider {
             if (file == null) return null;
             // Photos are always written anew: upright, and without the place they were taken at.
             if (file.length <= MAX_FILE && isPng(file)) return file;
-            return shrink(ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(file)), (decoder, info, source) -> {
+            boolean[] isJpeg = {false};
+            Bitmap decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(file)), (decoder, info, source) -> {
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                isJpeg[0] = "image/jpeg".equalsIgnoreCase(info.getMimeType());
                 int width = info.getSize().getWidth(), height = info.getSize().getHeight();
                 float scale = (float) LONGEST_SIDE / Math.max(width, height);
                 if (scale < 1) decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-            }));
+            });
+            return shrink(decoded, !isJpeg[0]);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             // The app that copied it may be gone, or refuse.
             Log.w(TAG, "Could not read a copied picture", e);
@@ -83,19 +86,28 @@ public class ClipPictures extends ContentProvider {
         }
     }
 
-    private static byte[] shrink(Bitmap picture) {
-        Bitmap.CompressFormat format = seeThrough(picture) ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int tries = 0; tries < 8; tries++) {
-            out.reset();
-            if (!picture.compress(format, JPEG_QUALITY, out)) return null;
-            if (out.size() <= MAX_FILE) return out.toByteArray();
-            // A picture's file shrinks about as its area does.
-            double scale = Math.sqrt((double) MAX_FILE / out.size()) * 0.95;
-            int width = Math.max(1, (int) (picture.getWidth() * scale)), height = Math.max(1, (int) (picture.getHeight() * scale));
-            picture = Bitmap.createScaledBitmap(picture, width, height, true);
+    private static byte[] shrink(Bitmap picture, boolean allowAlpha) {
+        Bitmap current = picture;
+        try {
+            Bitmap.CompressFormat format = allowAlpha && seeThrough(current) ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            for (int tries = 0; tries < 8; tries++) {
+                out.reset();
+                if (!current.compress(format, JPEG_QUALITY, out)) return null;
+                if (out.size() <= MAX_FILE) return out.toByteArray();
+                // A picture's file shrinks about as its area does.
+                double scale = Math.sqrt((double) MAX_FILE / out.size()) * 0.95;
+                int width = Math.max(1, (int) (current.getWidth() * scale)), height = Math.max(1, (int) (current.getHeight() * scale));
+                Bitmap next = Bitmap.createScaledBitmap(current, width, height, true);
+                if (next != current) {
+                    current.recycle();
+                    current = next;
+                }
+            }
+            return null;
+        } finally {
+            if (!current.isRecycled()) current.recycle();
         }
-        return null;
     }
 
     /** Screenshots have an alpha channel too, with nothing in it. */

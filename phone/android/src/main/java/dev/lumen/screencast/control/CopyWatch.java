@@ -2,6 +2,7 @@ package dev.lumen.screencast.control;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Notification;
 import android.graphics.PixelFormat;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,16 +27,31 @@ final class CopyWatch {
 
     private static final String TAG = "LumenCopies";
     private static final int EVENTS = AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_ANNOUNCEMENT
-        | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED;
+        | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
     /** One copy gives several signs, and the first can come before the clipboard changed. */
-    private static final long SETTLE_MS = 200;
+    private static final long SETTLE_MS = 120;
+    private static final long RETRY_MS = 280;
+    private static final long ECHO_GUARD_MS = 350;
     private static final long GIVE_UP_MS = 1_000;
+    private static final LayoutParams OVERLAY_PARAMS = createOverlayParams();
 
     private final AccessibilityService service;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable read = this::read;
     private final Runnable close = this::close;
     private View window;
+    private int retriesLeft;
+
+    private static LayoutParams createOverlayParams() {
+        // Without FLAG_ALT_FOCUSABLE_IM the keyboard would go away. A window with no alpha never gets the focus, so
+        // this one is empty instead.
+        LayoutParams params = new LayoutParams(1, 1, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            LayoutParams.FLAG_NOT_TOUCHABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | LayoutParams.FLAG_ALT_FOCUSABLE_IM, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("Lumen clipboard");
+        return params;
+    }
 
     CopyWatch(AccessibilityService service) {
         this.service = service;
@@ -52,6 +68,7 @@ final class CopyWatch {
     }
 
     void stop() {
+        retriesLeft = 0;
         main.removeCallbacks(read);
         close();
     }
@@ -59,7 +76,8 @@ final class CopyWatch {
     void onEvent(AccessibilityEvent event) {
         if (!saysCopied(event) || Bridge.clipWanted() == 0) return;
         // A PC's copy that Lumen just put there gives the same signs.
-        if (SystemClock.uptimeMillis() - PhoneLink.clipSetAt() < GIVE_UP_MS) return;
+        if (SystemClock.uptimeMillis() - PhoneLink.clipSetAt() < ECHO_GUARD_MS) return;
+        retriesLeft = 1;
         main.removeCallbacks(read);
         main.postDelayed(read, SETTLE_MS);
     }
@@ -75,8 +93,11 @@ final class CopyWatch {
                 }
                 return CopySigns.button(event.getContentDescription(), copy, cut);
             case AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED:
-                // Only the short messages at the bottom of the screen: notifications are none of its business.
-                if (!"android.widget.Toast".contentEquals(event.getClassName() == null ? "" : event.getClassName())) return false;
+                // Never inspect status-bar notifications; match toasts, snackbars, and system copy banners only.
+                if (event.getParcelableData() instanceof Notification) return false;
+                break;
+            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
+                if (CopySigns.windowClass(event.getClassName())) return true;
                 break;
             case AccessibilityEvent.TYPE_ANNOUNCEMENT:
                 break;
@@ -96,20 +117,20 @@ final class CopyWatch {
             public void onWindowFocusChanged(boolean focused) {
                 super.onWindowFocusChanged(focused);
                 if (!focused || window != this) return;
-                PhoneLink.readClip();
+                int result = PhoneLink.readClip();
                 main.removeCallbacks(close);
                 main.post(close);
+                if (result != PhoneLink.CLIP_SENT && retriesLeft > 0) {
+                    retriesLeft--;
+                    main.removeCallbacks(read);
+                    main.postDelayed(read, RETRY_MS);
+                } else {
+                    retriesLeft = 0;
+                }
             }
         };
-        // Without FLAG_ALT_FOCUSABLE_IM the keyboard would go away. A window with no alpha never gets the focus, so
-        // this one is empty instead.
-        LayoutParams params = new LayoutParams(1, 1, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            LayoutParams.FLAG_NOT_TOUCHABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                | LayoutParams.FLAG_ALT_FOCUSABLE_IM, PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.START;
-        params.setTitle("Lumen clipboard");
         try {
-            service.getSystemService(WindowManager.class).addView(view, params);
+            service.getSystemService(WindowManager.class).addView(view, OVERLAY_PARAMS);
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not read the clipboard", e);
             return;
