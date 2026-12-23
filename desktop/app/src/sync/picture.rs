@@ -68,7 +68,7 @@ pub fn to_send(copied: &Copied) -> Option<Vec<u8>> {
 }
 
 /// A phone's picture as a device-independent bitmap, see-through parts on white.
-pub fn to_dib(file: &[u8]) -> Option<Vec<u8>> {
+pub fn to_paste(file: &[u8]) -> Option<Vec<u8>> {
     let dib = (|| {
         let codecs = Codecs::new()?;
         let picture = codecs.on_white(&codecs.decode(file)?)?;
@@ -250,7 +250,7 @@ mod tests {
         let colour = |x: u32, y: u32| [x as u8 * 9, y as u8 * 20, 200, 255];
         let sent = to_send(&Copied::Dib(dib(21, 9, colour))).unwrap();
         assert!(sent.starts_with(PNG));
-        let back = to_dib(&sent).unwrap();
+        let back = to_paste(&sent).unwrap();
         assert_eq!(back[..16], dib(21, 9, colour)[..16], "the size and depth");
         assert_eq!(back[40..], dib(21, 9, colour)[40..], "the pixels");
     }
@@ -273,7 +273,7 @@ mod tests {
         let sent = to_send(&Copied::Dib(dib(2000, 2000, noise))).unwrap();
         assert!(sent.starts_with(b"\xff\xd8\xff"));
         assert!(sent.len() <= MAX_PICTURE && sent.len() > MAX_PICTURE / 3, "{} bytes", sent.len());
-        let back = to_dib(&sent).unwrap();
+        let back = to_paste(&sent).unwrap();
         let side = |at: usize| u32::from_le_bytes(back[at..at + 4].try_into().unwrap());
         assert_eq!(side(4), side(8), "it keeps its shape");
     }
@@ -285,12 +285,12 @@ mod tests {
         let mut encoder = png::Encoder::new(&mut png, 1, 1);
         encoder.set_color(png::ColorType::Rgba);
         encoder.write_header().unwrap().write_image_data(&[0, 0, 0, 0]).unwrap();
-        assert_eq!(to_dib(&png).unwrap()[40..], [255, 255, 255, 255]);
+        assert_eq!(to_paste(&png).unwrap()[40..], [255, 255, 255, 255]);
     }
 
     #[test]
     fn broken_pictures_are_refused() {
-        assert_eq!(to_dib(b"\x89PNG\r\n\x1a\nbroken"), None);
+        assert_eq!(to_paste(b"\x89PNG\r\n\x1a\nbroken"), None);
         assert_eq!(to_send(&Copied::Dib(vec![40, 0, 0, 0])), None);
         assert_eq!(to_send(&Copied::Dib(dib(4, 4, |_, _| [0; 4])[..40].to_vec())), None, "a header alone");
     }

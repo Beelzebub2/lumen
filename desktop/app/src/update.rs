@@ -1,35 +1,41 @@
 //! Keeps an installed Lumen up to date from its GitHub releases.
 //!
-//! Every few hours, and when the person asks, the app asks GitHub for the latest release. When it is newer, the app
-//! downloads that release's Lumen Setup over HTTPS, checks it against the SHA-256 GitHub recorded for the upload, and
-//! tells the window, which offers a restart. Restarting runs the setup in update mode on the folder Lumen is installed
-//! in; the setup waits for Lumen to close, replaces it and opens it again.
-//!
-//! Only a copy installed by Lumen Setup updates itself: a copy run from a build folder has no setup to hand over to.
+//! Every few hours, and when the person asks, the app asks GitHub for the latest release. When it is newer, the window
+//! offers it. How it then gets on this PC is in `setup`: on Windows the app downloads and installs it, on Linux it
+//! shows where the packages are. Only an installed copy looks for updates, not one run from a build folder.
 
-use std::path::{Path, PathBuf};
+#[cfg_attr(target_os = "linux", path = "linux/setup.rs")]
+mod setup;
+
+pub use setup::WORDS;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 const LATEST: &str = "https://api.github.com/repos/Beelzebub2/lumen/releases/latest";
-const DOWNLOAD_PREFIX: &str = "https://github.com/Beelzebub2/lumen/releases/download/";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 /// How long GitHub has to name the latest release.
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
-const MAX_SETUP_BYTES: u64 = 200 * 1024 * 1024;
-/// Written next to Lumen.exe by Lumen Setup; its presence marks an installed copy.
-const UNINSTALLER: &str = "Uninstall Lumen.exe";
+
+/// What the window says about updates where systems differ.
+pub struct Words {
+    /// About a copy that doesn't look for updates.
+    pub never: &'static str,
+    /// After "Lumen" and the new version: in the side bar, and in the settings.
+    pub ready: (&'static str, &'static str),
+    /// The button that gets it, and the same once pressed.
+    pub get: (&'static str, &'static str),
+}
 
 /// What the window shows about updates.
 #[derive(Clone, PartialEq, Debug)]
 pub enum UpdateState {
     /// Not checked yet.
     NotYet,
-    /// Lumen Setup didn't install this copy, so it doesn't update itself.
+    /// This copy was not installed, so it doesn't look for updates.
     Never,
     Checking,
     Downloading { version: String },
@@ -37,25 +43,16 @@ pub enum UpdateState {
     Current { checked: u64 },
     /// What went wrong, in words for the person.
     Failed(String),
-    /// Downloaded and checked; a restart installs it.
+    /// Found, and on Windows downloaded and checked: a restart installs it.
     Ready { version: String },
 }
 
 pub struct Updater {
     state: Mutex<UpdateState>,
-    /// The checked setup waiting to run, once one is ready.
-    setup: Mutex<Option<PathBuf>>,
+    /// What installs the update, once there is one.
+    setup: Mutex<Option<setup::Ready>>,
     /// The person asked to check now.
     asked: Notify,
-}
-
-/// A release's setup, as picked from the GitHub API.
-#[derive(Debug, PartialEq)]
-struct Download {
-    version: String,
-    url: String,
-    size: u64,
-    sha256: String,
 }
 
 impl Updater {
@@ -67,9 +64,9 @@ impl Updater {
         self.state.lock().unwrap().clone()
     }
 
-    /// Starts checking in the background, if this copy was installed by Lumen Setup.
+    /// Starts checking in the background, if this copy was installed.
     pub fn start(updater: Arc<Updater>, notify: Arc<dyn Fn() + Send + Sync>) {
-        if install_dir().is_none() {
+        if !setup::installed() {
             *updater.state.lock().unwrap() = UpdateState::Never;
             return;
         }
@@ -102,7 +99,7 @@ impl Updater {
         }
     }
 
-    /// Looks for a newer release and downloads its setup, showing how that goes.
+    /// Looks for a newer release and gets its setup, showing how that goes.
     async fn check(&self, notify: &Arc<dyn Fn() + Send + Sync>) {
         let show = |state| {
             *self.state.lock().unwrap() = state;
@@ -120,9 +117,9 @@ impl Updater {
             Ok(Some((client, download))) => {
                 let version = download.version.clone();
                 show(UpdateState::Downloading { version: version.clone() });
-                match save(&client, &download).await {
-                    Ok(path) => {
-                        *self.setup.lock().unwrap() = Some(path);
+                match setup::get(&client, download).await {
+                    Ok(ready) => {
+                        *self.setup.lock().unwrap() = Some(ready);
                         UpdateState::Ready { version }
                     }
                     Err(error) => failed(error, format!("Couldn't download Lumen {version}. Try again later.")),
@@ -133,26 +130,10 @@ impl Updater {
         show(state);
     }
 
-    /// Runs the downloaded setup on Lumen's folder. The caller then closes Lumen, which the setup waits for.
-    pub fn install(&self) -> Result<(), String> {
-        let setup = self.setup.lock().unwrap().clone().ok_or("No update is ready.")?;
-        let dir = install_dir().ok_or("This copy of Lumen wasn't installed by Lumen Setup.")?;
-        std::process::Command::new(&setup)
-            .arg("--update")
-            .arg("--install-dir")
-            .arg(&dir)
-            .current_dir(std::env::temp_dir())
-            .spawn()
-            .map_err(|error| format!("Couldn't start the update: {error}"))?;
-        Ok(())
+    /// Installs the update, or shows the person where it is. Returns whether Lumen has to close for that now.
+    pub fn install(&self) -> Result<bool, String> {
+        setup::install(self.setup.lock().unwrap().as_ref().ok_or("No update is ready.")?)
     }
-}
-
-/// The folder of this Lumen, if Lumen Setup installed it there.
-fn install_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    dir.join(UNINSTALLER).is_file().then(|| dir.to_path_buf())
 }
 
 /// This copy's version.
@@ -170,7 +151,7 @@ pub fn now_ms() -> u64 {
 }
 
 /// The latest release's setup when it is newer than this copy, with the client to download it.
-async fn newer() -> Result<Option<(reqwest::Client, Download)>, String> {
+async fn newer() -> Result<Option<(reqwest::Client, setup::Download)>, String> {
     let current = current();
     let client = reqwest::Client::builder()
         .user_agent(format!("Lumen-Desktop/{current}"))
@@ -192,67 +173,8 @@ async fn newer() -> Result<Option<(reqwest::Client, Download)>, String> {
         .json()
         .await
         .map_err(|error| error.to_string())?;
-    let download = pick(&release).ok_or("The latest release has no setup Lumen can trust.")?;
+    let download = setup::pick(&release).ok_or("The latest release has nothing for this PC that Lumen can trust.")?;
     Ok(is_newer(&download.version, &current).then_some((client, download)))
-}
-
-/// Downloads a release's setup to a folder of its own. Returns where it is.
-async fn save(client: &reqwest::Client, download: &Download) -> Result<PathBuf, String> {
-    let folder = std::env::temp_dir().join("Lumen Update");
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let path = folder.join(format!("Lumen-Setup-{}.exe", download.version));
-    fetch(client, download, &path).await?;
-    Ok(path)
-}
-
-/// Downloads the setup to `path` and checks it, deleting it unless it matches.
-async fn fetch(client: &reqwest::Client, download: &Download, path: &Path) -> Result<(), String> {
-    let mut response = client
-        .get(&download.url)
-        .send()
-        .await
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut bytes = Vec::with_capacity(download.size as usize);
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        if bytes.len() as u64 + chunk.len() as u64 > download.size.min(MAX_SETUP_BYTES) {
-            return Err("The download is bigger than GitHub said.".into());
-        }
-        hasher.update(&chunk);
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.len() as u64 != download.size {
-        return Err("The download stopped early.".into());
-    }
-    let actual: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if actual != download.sha256 {
-        return Err("The download doesn't match the release.".into());
-    }
-    std::fs::write(path, &bytes).map_err(|error| error.to_string())
-}
-
-/// The setup of a release, if it has one Lumen can trust: named `Lumen-Setup-<version>.exe`, from this
-/// repository's releases, with a SHA-256 digest.
-fn pick(release: &serde_json::Value) -> Option<Download> {
-    if release["draft"].as_bool().unwrap_or(false) || release["prerelease"].as_bool().unwrap_or(false) {
-        return None;
-    }
-    let version = release["tag_name"].as_str()?.strip_prefix('v')?.to_owned();
-    parse_version(&version)?;
-    let name = format!("Lumen-Setup-{version}.exe");
-    let asset = release["assets"].as_array()?.iter().find(|asset| asset["name"].as_str() == Some(name.as_str()))?;
-    let url = asset["browser_download_url"].as_str()?;
-    if !url.starts_with(DOWNLOAD_PREFIX) {
-        return None;
-    }
-    let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
-    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let size = asset["size"].as_u64().filter(|size| *size > 0)?;
-    Some(Download { version, url: url.to_owned(), size, sha256 })
 }
 
 fn parse_version(text: &str) -> Option<[u64; 3]> {
@@ -273,43 +195,6 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    const SHA: &str = "f92c6a5f5d6f473a288325bc4a6f3704d0437969b0aed32a53d867503d3653c5";
-
-    fn release(tag: &str, name: &str, url: &str, digest: &str) -> serde_json::Value {
-        json!({
-            "tag_name": tag, "draft": false, "prerelease": false,
-            "assets": [
-                { "name": "lumen-1.2.0.apk", "browser_download_url": url, "size": 21_000_000, "digest": digest },
-                { "name": name, "browser_download_url": url, "size": 4_900_000, "digest": digest }
-            ]
-        })
-    }
-
-    #[test]
-    fn picks_the_setup_of_the_release() {
-        let url = "https://github.com/Beelzebub2/lumen/releases/download/v1.2.0/Lumen-Setup-1.2.0.exe";
-        let picked = pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, &format!("sha256:{SHA}")));
-        assert_eq!(
-            picked,
-            Some(Download { version: "1.2.0".into(), url: url.into(), size: 4_900_000, sha256: SHA.into() })
-        );
-    }
-
-    #[test]
-    fn refuses_what_it_cannot_trust() {
-        let url = "https://github.com/Beelzebub2/lumen/releases/download/v1.2.0/Lumen-Setup-1.2.0.exe";
-        let digest = format!("sha256:{SHA}");
-        assert_eq!(pick(&release("v1.3.0", "Lumen-Setup-1.2.0.exe", url, &digest)), None);
-        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", "https://example.com/x.exe", &digest)), None);
-        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, "")), None);
-        assert_eq!(pick(&release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, "sha256:abc")), None);
-        assert_eq!(pick(&release("nightly", "Lumen-Setup-1.2.0.exe", url, &digest)), None);
-        let mut draft = release("v1.2.0", "Lumen-Setup-1.2.0.exe", url, &digest);
-        draft["draft"] = json!(true);
-        assert_eq!(pick(&draft), None);
-    }
 
     #[tokio::test]
     async fn asking_twice_checks_once() {

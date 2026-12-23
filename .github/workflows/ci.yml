@@ -79,3 +79,51 @@ jobs:
         run: |
           node scripts/build-installer.mjs
           cargo test --locked --release -p lumen-setup
+
+  # Ubuntu 24.04 is the oldest system the packages run on.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install what Lumen is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm desktop-file-utils appstream \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav gstreamer1.0-pipewire libegl1 libgles2 libgl1-mesa-dri
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Test the app
+        run: cargo test --locked -p lumen-kit -p lumen-desktop
+
+      - name: Build the packages
+        run: |
+          desktop-file-validate desktop/linux/dev.lumen.desktop.desktop
+          desktop/linux/package.sh
+
+      - name: Install the package
+        run: |
+          sudo apt-get install -y -q --no-install-recommends ./target/packages/lumen-desktop_*_amd64.deb
+          appstreamcli validate --no-net /usr/share/metainfo/dev.lumen.desktop.metainfo.xml
+          ! ldd /usr/bin/lumen-desktop | grep 'not found'
+
+      # The oldest systems the README names, and the newest Fedora.
+      - name: Install the packages elsewhere
+        run: |
+          check='test -x /usr/bin/lumen-desktop && ! ldd /usr/bin/lumen-desktop | grep "not found"'
+          docker run --rm -v "$PWD/target/packages:/packages:ro" debian:13 sh -ec \
+            "apt-get update -q; apt-get install -y -q --no-install-recommends /packages/*.deb; $check"
+          for fedora in 40 latest; do
+            docker run --rm -v "$PWD/target/packages:/packages:ro" "fedora:$fedora" sh -ec \
+              "dnf install -y -q --setopt=install_weak_deps=False /packages/*.rpm; $check"
+          done

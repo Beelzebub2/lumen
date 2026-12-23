@@ -132,8 +132,9 @@ fn menu_in_front() -> bool {
     path.is_some_and(|path| [START, SEARCH].iter().any(|name| is_windows_app(&path, name, &windows_folder())))
 }
 
-pub fn has_module() -> bool {
-    !MODULE.is_empty()
+/// Whether this Windows can have the panel: Start has a place for it since Windows 11.
+pub fn available() -> bool {
+    !MODULE.is_empty() && crate::system::windows_build().is_some_and(|build| build >= 22_000)
 }
 
 /// Keeps the panel in Start while there is something to show. Ends with Lumen.
