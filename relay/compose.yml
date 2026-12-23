@@ -10,14 +10,18 @@ services:
     mem_limit: 128m
     memswap_limit: 128m
     pids_limit: 32
+    cpus: 0.5
     ulimits:
       core: 0
+      nofile: 256
     env_file: /etc/lumen-relay/relay.env
     volumes:
       - /var/lib/lumen-relay:/var/lib/lumen-relay
     ports:
       - "127.0.0.1:18210:18210"
       - "127.0.0.1:18211:18211"
+      # Video. Only used with LUMEN_VIDEO_LISTEN; without it, screen sharing stays on the local network.
+      - "18212:18212/udp"
     networks: [edge]
     logging:
       driver: json-file

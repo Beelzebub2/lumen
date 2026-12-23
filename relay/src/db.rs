@@ -1,11 +1,47 @@
-use lumen_link::relay::{now, Auth, Enrollment};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+//! Who may use the relay, and how much they used. No names, no messages, no addresses.
+use hmac::{Hmac, KeyInit, Mac};
+use lumen_link::relay::{now, random, Auth, Enrollment, Role, SignIn, SignInFailure};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{fs, io, path::Path, time::Duration};
 
-pub struct Store(Connection);
+/// A GitHub account as the relay knows it: a keyed hash of its number.
+pub type Account = [u8; 32];
+
+/// A pair that nobody used for this long gives way when its account signs in with a new one.
+const UNUSED_AFTER: u64 = 30 * 86_400;
+
+pub struct Store {
+    db: Connection,
+    key: [u8; 32],
+}
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+/// Opens a file that only this user can read. It lies next to the database but not inside it, so a copy of the
+/// database alone says nothing about which accounts it holds.
+fn account_key(path: &Path) -> io::Result<[u8; 32]> {
+    match fs::read(path) {
+        Ok(key) => key
+            .try_into()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "account.key is damaged")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let key = random();
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            io::Write::write_all(&mut options.open(path)?, &key)?;
+            Ok(key)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl Store {
-    pub fn open(path: &str) -> rusqlite::Result<Self> {
+    pub fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         #[cfg(unix)]
         if path != ":memory:" {
             use std::{
@@ -21,7 +57,12 @@ impl Store {
             db.set_permissions(Permissions::from_mode(0o600))
                 .expect("restrict state");
         }
-        let db = Connection::open(path)?;
+        let key = if path == ":memory:" {
+            random()
+        } else {
+            account_key(&Path::new(path).with_file_name("account.key"))?
+        };
+        let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
             PRAGMA secure_delete=ON;
@@ -29,60 +70,124 @@ impl Store {
             CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY AUTOINCREMENT,public TEXT UNIQUE NOT NULL,
                 label TEXT NOT NULL,role TEXT NOT NULL,mailbox TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
             CREATE UNIQUE INDEX IF NOT EXISTS binding ON devices(mailbox,role) WHERE revoked=0;")?;
-        Ok(Self(db))
+        // Version 1 adds accounts. Devices from before keep working: they came from the operator.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 1 {
+            tx.execute_batch("ALTER TABLE tokens ADD COLUMN mailbox TEXT;
+                ALTER TABLE tokens ADD COLUMN role TEXT;
+                ALTER TABLE tokens ADD COLUMN account BLOB;
+                ALTER TABLE devices ADD COLUMN account BLOB;
+                ALTER TABLE devices ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE usage(account BLOB NOT NULL,month INTEGER NOT NULL,bytes INTEGER NOT NULL,
+                    PRIMARY KEY(account,month)) WITHOUT ROWID;
+                CREATE TABLE blocked(account BLOB PRIMARY KEY) WITHOUT ROWID;
+                PRAGMA user_version=1;")?;
+        }
+        tx.commit()?;
+        Ok(Self { db, key })
     }
+
+    pub fn account(&self, github: u64) -> Account {
+        let mut hash = Hmac::<Sha256>::new_from_slice(&self.key).unwrap();
+        hash.update(b"github:");
+        hash.update(&github.to_be_bytes());
+        hash.finalize().into_bytes().into()
+    }
+
+    /// A single-use code from the operator, for any device.
     pub fn issue(&self, label: &str) -> rusqlite::Result<String> {
-        let token = lumen_link::to_hex(&lumen_link::relay::random());
-        self.0
-            .execute("DELETE FROM tokens WHERE expires<=?1", [now()])?;
-        self.0.execute(
-            "INSERT INTO tokens VALUES(?,?,?)",
-            params![
-                Sha256::digest(token.as_bytes()).as_slice(),
-                label,
-                now() + 600
-            ],
+        self.db.execute("DELETE FROM tokens WHERE expires<=?1", [now()])?;
+        let token = lumen_link::to_hex(&random());
+        self.db.execute(
+            "INSERT INTO tokens(hash,label,expires) VALUES(?,?,?)",
+            params![token_hash(&token), label, now() + 600],
         )?;
         Ok(token)
     }
+
     pub fn enroll(&mut self, req: &Enrollment) -> rusqlite::Result<bool> {
         if !req.valid() {
             return Ok(false);
         }
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let label: Option<String> = tx
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        type Row = (String, Option<String>, Option<String>, Option<Account>);
+        let token: Option<Row> = tx
             .query_row(
-                "DELETE FROM tokens WHERE hash=? AND expires>? RETURNING label",
-                params![Sha256::digest(req.token.as_bytes()).as_slice(), now()],
-                |r| r.get(0),
+                "DELETE FROM tokens WHERE hash=? AND expires>? RETURNING label,mailbox,role,account",
+                params![token_hash(&req.token), now()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some(label) = label else { return Ok(false) };
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO devices(public,label,role,mailbox) VALUES(?,?,?,?)",
-            params![req.public, label, req.role.name(), req.mailbox],
+        let Some((label, mailbox, role, account)) = token else { return Ok(false) };
+        // A code someone got by signing in only fits the other half of their own pair.
+        let fits = mailbox.is_none_or(|m| m == req.mailbox) && role.is_none_or(|r| r == req.role.name());
+        let added = fits && add(&tx, &req.public, &label, req.role, &req.mailbox, account.as_ref())?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Enrolls a device for someone who signed in, and returns the code for the other half of the pair.
+    pub fn sign_in(&mut self, req: &SignIn, account: &Account, pairs: u32) -> Result<String, SignInFailure> {
+        self.try_sign_in(req, account, pairs).unwrap_or(Err(SignInFailure::Busy))
+    }
+    fn try_sign_in(&mut self, req: &SignIn, account: &Account, pairs: u32) -> rusqlite::Result<Result<String, SignInFailure>> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT 1 FROM blocked WHERE account=?", [account], |_| Ok(())).optional()?.is_some() {
+            return Ok(Err(SignInFailure::Blocked));
+        }
+        let others: u32 = tx.query_row(
+            "SELECT COUNT(DISTINCT mailbox) FROM devices WHERE account=? AND revoked=0 AND mailbox<>?",
+            params![account, req.mailbox],
+            |r| r.get(0),
+        )?;
+        if others >= pairs {
+            let unused: Option<String> = tx
+                .query_row(
+                    "SELECT mailbox FROM devices WHERE account=? AND revoked=0 AND mailbox<>?
+                     GROUP BY mailbox HAVING MAX(seen)<? ORDER BY MAX(seen) LIMIT 1",
+                    params![account, req.mailbox, now().saturating_sub(UNUSED_AFTER)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(unused) = unused.filter(|_| others == pairs) else {
+                return Ok(Err(SignInFailure::TooManyPairs));
+            };
+            tx.execute("UPDATE devices SET revoked=1 WHERE mailbox=? AND account=?", params![unused, account])?;
+        }
+        if !add(&tx, &req.public, "github", req.role, &req.mailbox, Some(account))? {
+            return Ok(Err(SignInFailure::Denied));
+        }
+        tx.execute("DELETE FROM tokens WHERE expires<=? OR (account=? AND mailbox=?)", params![now(), account, req.mailbox])?;
+        let token = lumen_link::to_hex(&random());
+        tx.execute(
+            "INSERT INTO tokens(hash,label,expires,mailbox,role,account) VALUES(?,'github',?,?,?,?)",
+            params![token_hash(&token), now() + 600, req.mailbox, req.role.peer().name(), account],
         )?;
         tx.commit()?;
-        Ok(inserted == 1)
+        Ok(Ok(token))
     }
-    pub fn allowed(&self, a: &Auth) -> bool {
-        self.0
+
+    /// The account of an enrolled device. The outer None means that it may not connect.
+    pub fn device(&self, a: &Auth) -> rusqlite::Result<Option<Option<Account>>> {
+        self.db
             .query_row(
-                "SELECT 1 FROM devices WHERE public=? AND role=? AND mailbox=? AND revoked=0",
+                "SELECT account FROM devices WHERE public=? AND role=? AND mailbox=? AND revoked=0",
                 params![a.public, a.role.name(), a.mailbox],
-                |_| Ok(()),
+                |r| r.get(0),
             )
-            .is_ok()
+            .optional()
     }
+    pub fn seen(&self, a: &Auth) -> rusqlite::Result<usize> {
+        // Only the day: when exactly someone was away from home is nobody's business.
+        let day = now() / 86_400 * 86_400;
+        self.db.execute("UPDATE devices SET seen=?1 WHERE public=?2 AND seen<>?1", params![day, a.public])
+    }
+
     pub fn forget(&mut self, a: &Auth) -> rusqlite::Result<bool> {
-        if a.role != lumen_link::relay::Role::Phone || !a.forget {
+        if a.role != Role::Phone || !a.forget {
             return Ok(false);
         }
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some(revoked) = tx
             .query_row(
                 "SELECT revoked FROM devices WHERE public=? AND mailbox=? AND role='phone'",
@@ -100,64 +205,210 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
+
     pub fn revoke(&self, id: i64) -> rusqlite::Result<usize> {
-        self.0.execute(
-            "UPDATE devices SET revoked=1 WHERE id=? AND revoked=0",
-            [id],
-        )
+        self.db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", [id])
     }
+    /// Shuts out the account a device belongs to, with all its devices. False when it has no account.
+    pub fn block(&mut self, id: i64) -> rusqlite::Result<bool> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let account: Option<Option<Account>> =
+            tx.query_row("SELECT account FROM devices WHERE id=?", [id], |r| r.get(0)).optional()?;
+        let Some(Some(account)) = account else { return Ok(false) };
+        tx.execute("INSERT OR IGNORE INTO blocked VALUES(?)", [account])?;
+        tx.execute("DELETE FROM tokens WHERE account=?", [account])?;
+        tx.execute("UPDATE devices SET revoked=1 WHERE account=?", [account])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn list(&self) -> rusqlite::Result<()> {
-        let mut query = self
-            .0
-            .prepare("SELECT id,role,label,revoked FROM devices ORDER BY id")?;
+        let mut query = self.db.prepare("SELECT id,role,label,revoked,account FROM devices ORDER BY id")?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
+            // Enough of the hash to see which devices belong together.
+            let account = row.get::<_, Option<Account>>(4)?.map(|a| format!(" {}", lumen_link::to_hex(&a[..4])));
             println!(
-                "{} {} {} {}",
+                "{} {} {} {}{}",
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                if row.get::<_, bool>(3)? {
-                    "revoked"
-                } else {
-                    "active"
-                },
-                row.get::<_, String>(2)?
+                if row.get::<_, bool>(3)? { "revoked" } else { "active" },
+                row.get::<_, String>(2)?,
+                account.unwrap_or_default()
             );
         }
         Ok(())
     }
+
+    /// Changes whenever another program, such as `lumen-relay revoke`, writes to the database.
+    pub fn version(&self) -> rusqlite::Result<i64> {
+        self.db.pragma_query_value(None, "data_version", |row| row.get(0))
+    }
+
+    pub fn used(&self, account: &Account, month: i64) -> rusqlite::Result<u64> {
+        let bytes: Option<i64> = self
+            .db
+            .query_row("SELECT bytes FROM usage WHERE account=? AND month=?", params![account, month], |r| r.get(0))
+            .optional()?;
+        Ok(bytes.unwrap_or(0).max(0) as u64)
+    }
+    pub fn add_used(&self, account: &Account, month: i64, bytes: u64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO usage VALUES(?1,?2,?3) ON CONFLICT DO UPDATE SET bytes=bytes+?3",
+            params![account, month, bytes as i64],
+        )?;
+        self.db.execute("DELETE FROM usage WHERE month<?", [month - 2])?;
+        Ok(())
+    }
+}
+
+/// An account may enroll its own device again, which replaces the old one. Nobody else's place can be taken.
+fn add(tx: &Transaction, public: &str, label: &str, role: Role, mailbox: &str, account: Option<&Account>) -> rusqlite::Result<bool> {
+    if account.is_some() {
+        let theirs: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE mailbox=? AND revoked=0 AND account IS NOT ?)",
+            params![mailbox, account],
+            |r| r.get(0),
+        )?;
+        if theirs {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE devices SET revoked=1 WHERE mailbox=? AND role=? AND revoked=0",
+            params![mailbox, role.name()],
+        )?;
+    }
+    let added = tx.execute(
+        "INSERT OR IGNORE INTO devices(public,label,role,mailbox,account,seen) VALUES(?,?,?,?,?,?)",
+        params![public, label, role.name(), mailbox, account, now() / 86_400 * 86_400],
+    )?;
+    Ok(added == 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen_link::relay::{mailbox, random, Role};
+    use lumen_link::relay::mailbox;
+
+    fn auth(role: Role, mailbox: &str, forget: bool) -> Auth {
+        Auth::sign(&random(), &random(), role, mailbox.into(), forget)
+    }
+    fn sign_in(a: &Auth) -> SignIn {
+        SignIn { public: a.public.clone(), role: a.role, mailbox: a.mailbox.clone() }
+    }
+    fn enrollment(a: &Auth, token: String) -> Enrollment {
+        Enrollment { public: a.public.clone(), role: a.role, mailbox: a.mailbox.clone(), token }
+    }
+    fn allowed(db: &Store, a: &Auth) -> bool {
+        db.device(a).unwrap().is_some()
+    }
+
     #[test]
     fn token_burn_expiry_binding_and_revocation() {
         let mut db = Store::open(":memory:").unwrap();
-        let mut a = Auth::sign(&random(), &random(), Role::Pc, mailbox(&random()), false);
-        let mut e = Enrollment {
-            public: a.public.clone(),
-            role: a.role,
-            mailbox: a.mailbox.clone(),
-            token: db.issue("one").unwrap(),
-        };
+        let mut a = auth(Role::Pc, &mailbox(&random()), false);
+        let mut e = enrollment(&a, db.issue("one").unwrap());
         assert!(db.enroll(&e).unwrap());
-        assert!(db.allowed(&a));
+        assert!(allowed(&db, &a));
         a.role = Role::Phone;
-        assert!(!db.allowed(&a));
-        let p = Auth::sign(&random(), &random(), Role::Phone, a.mailbox.clone(), true);
+        assert!(!allowed(&db, &a));
+        let p = auth(Role::Phone, &a.mailbox, true);
         e.public = p.public.clone();
         e.role = Role::Phone;
         assert!(!db.enroll(&e).unwrap());
         e.token = db.issue("expired").unwrap();
-        db.0.execute("UPDATE tokens SET expires=0", []).unwrap();
+        db.db.execute("UPDATE tokens SET expires=0", []).unwrap();
         assert!(!db.enroll(&e).unwrap());
         e.token = db.issue("phone").unwrap();
         assert!(db.enroll(&e).unwrap());
         assert!(db.forget(&p).unwrap());
-        assert!(!db.allowed(&p));
+        assert!(!allowed(&db, &p));
         a.role = Role::Pc;
-        assert!(!db.allowed(&a));
+        assert!(!allowed(&db, &a));
+    }
+
+    #[test]
+    fn one_sign_in_enrolls_both_halves_and_nothing_else() {
+        let mut db = Store::open(":memory:").unwrap();
+        let me = db.account(1);
+        let room = mailbox(&random());
+        let (pc, phone) = (auth(Role::Pc, &room, false), auth(Role::Phone, &room, false));
+        let code = db.sign_in(&sign_in(&pc), &me, 4).unwrap();
+        assert_eq!(db.device(&pc).unwrap(), Some(Some(me)));
+
+        // The code is for this pair's phone only, and is gone after a wrong try.
+        let elsewhere = auth(Role::Phone, &mailbox(&random()), false);
+        assert!(!db.enroll(&enrollment(&elsewhere, code.clone())).unwrap());
+        assert!(!db.enroll(&enrollment(&phone, code)).unwrap());
+
+        let again = auth(Role::Pc, &room, false);
+        let code = db.sign_in(&sign_in(&again), &me, 4).unwrap();
+        assert!(!allowed(&db, &pc) && allowed(&db, &again), "signing in again replaces the old key");
+        assert!(db.enroll(&enrollment(&phone, code)).unwrap());
+        assert_eq!(db.device(&phone).unwrap(), Some(Some(me)));
+
+        // Someone else who learns the mailbox can't take a place in it.
+        let thief = auth(Role::Pc, &room, false);
+        let other = db.account(2);
+        assert_eq!(db.sign_in(&sign_in(&thief), &other, 4), Err(SignInFailure::Denied));
+        assert!(allowed(&db, &again));
+    }
+
+    #[test]
+    fn an_account_keeps_a_few_pairs_and_replaces_only_unused_ones() {
+        let mut db = Store::open(":memory:").unwrap();
+        let me = db.account(1);
+        let pairs: Vec<Auth> = (0..3).map(|_| auth(Role::Pc, &mailbox(&random()), false)).collect();
+        db.sign_in(&sign_in(&pairs[0]), &me, 2).unwrap();
+        db.sign_in(&sign_in(&pairs[1]), &me, 2).unwrap();
+        assert_eq!(db.sign_in(&sign_in(&pairs[2]), &me, 2), Err(SignInFailure::TooManyPairs));
+        db.db.execute("UPDATE devices SET seen=1 WHERE public=?", [&pairs[0].public]).unwrap();
+        db.sign_in(&sign_in(&pairs[2]), &me, 2).unwrap();
+        assert!(!allowed(&db, &pairs[0]) && allowed(&db, &pairs[1]) && allowed(&db, &pairs[2]));
+        db.db.execute("UPDATE devices SET seen=1", []).unwrap();
+        db.seen(&pairs[1]).unwrap();
+        let seen: i64 = db.db.query_row("SELECT MAX(seen) FROM devices", [], |r| r.get(0)).unwrap();
+        assert!(seen > 1 && seen % 86_400 == 0);
+    }
+
+    #[test]
+    fn a_blocked_account_is_out_for_good() {
+        let mut db = Store::open(":memory:").unwrap();
+        let me = db.account(1);
+        let pc = auth(Role::Pc, &mailbox(&random()), false);
+        let code = db.sign_in(&sign_in(&pc), &me, 4).unwrap();
+        assert!(db.block(1).unwrap());
+        assert!(!allowed(&db, &pc));
+        assert!(!db.enroll(&enrollment(&auth(Role::Phone, &pc.mailbox, false), code)).unwrap());
+        assert_eq!(db.sign_in(&sign_in(&auth(Role::Pc, &pc.mailbox, false)), &me, 4), Err(SignInFailure::Blocked));
+        assert!(!db.block(99).unwrap());
+    }
+
+    #[test]
+    fn an_older_database_is_brought_up_to_date_once() {
+        let dir = std::env::temp_dir().join(format!("lumen-db-{}", lumen_link::to_hex(&random())));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("state.db");
+        let room = mailbox(&random());
+        let old = auth(Role::Pc, &room, false);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE tokens(hash BLOB PRIMARY KEY,label TEXT NOT NULL,expires INTEGER NOT NULL);
+                CREATE TABLE devices(id INTEGER PRIMARY KEY AUTOINCREMENT,public TEXT UNIQUE NOT NULL,
+                label TEXT NOT NULL,role TEXT NOT NULL,mailbox TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);").unwrap();
+            db.execute("INSERT INTO devices(public,label,role,mailbox) VALUES(?,'old','pc',?)", [&old.public, &room]).unwrap();
+        }
+        let first = Store::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(first.device(&old).unwrap(), Some(None));
+        let second = Store::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(first.account(5), second.account(5));
+        assert_ne!(first.account(5), first.account(6));
+        // The running relay notices what the command line changes.
+        let before = first.version().unwrap();
+        assert_eq!(second.revoke(1).unwrap(), 1);
+        assert_ne!(first.version().unwrap(), before);
+        assert_eq!(first.device(&old).unwrap(), None);
+        drop((first, second));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

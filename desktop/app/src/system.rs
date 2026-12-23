@@ -75,3 +75,11 @@ pub fn busy() -> bool {
         Err(_) => false,
     }
 }
+
+/// Opens a web page in the person's browser. Only for addresses written into Lumen, never for one that was received.
+pub fn open_page(address: &'static str) {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // SAFETY: both strings end with a zero and outlive the call.
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}

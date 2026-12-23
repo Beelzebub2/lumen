@@ -1,20 +1,62 @@
 # Remote Link
 
-Pair on a trusted local network first. The existing screen sharing connection carries the pairing key, so avoid public Wi-Fi for pairing. Remote Link never asks for a PIN. It uses the same notification, clipboard, ring and speaker permissions as the direct link. It has no offline message history. Android's clipboard restrictions still apply.
+Remote Link keeps a phone and a saved PC linked when they are on different networks: notifications, replies, the clipboard, battery, ring, the PC's sound on the phone and the phone's screen on the PC. It is off until you turn it on for a pair. At home nothing goes through a server.
 
-## Set up the relay
+## Turn it on
+
+Save the PC first, on a network you trust: the first connection carries the key the two then share.
+
+1. With both on the same network, open **Phones** in the desktop app, open the phone's options and press **Turn on** beside **Remote Link**. Or do it on the phone, under **Settings > Saved PCs**.
+2. Lumen shows a short code. Press **Copy and open GitHub**, sign in there and type the code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.
+3. The other device follows by itself.
+
+To use another server, turn on **Use another server** on the PC or press **Another server** on the phone, and type its address. A server without GitHub sign-in needs a code from its owner.
+
+Turn the switch off to pause it. **Forget** on the phone ends the pairing and frees its place on the server, as soon as the server can be reached.
+
+## Away from home
+
+- Lumen looks for the local network first and keeps looking while the link goes through the server. Once both devices are on the same network, the link and an open screen move there by themselves, and the limits below end.
+- The phone's screen opens from the PC while the phone shares it. The two try to reach each other directly, and use the server only when that fails. The picture is at most 720p at 30 frames a second, with up to 8 Mbps directly and 4 Mbps through the server. **Statistics** in the viewer shows which way it takes.
+- One PC can watch from away, and only while nobody watches on the phone's own network. The phone makes one picture for everyone, so a slow connection far away would spoil it for those at home.
+- Showing the PC's screen on the phone works on the local network only.
+- A copied picture that is too large for the server stays on the device it was copied on.
+
+## Lumen's server
+
+Lumen uses `relay.lumen.rrmtools.uk` unless you pick another. It is small and shared, so it has limits:
+
+| What | Limit |
+| --- | --- |
+| Phones and PCs connected at once, everyone together | 5 and 5 |
+| Pairs connected at once, for one GitHub account | 2 |
+| Pairs saved, for one GitHub account | 4 |
+| Age of the GitHub account | 30 days |
+| Messages and sound, for each device | 128 KB a second |
+| Video through the server, for one pair and for everyone | 4 and 20 Mbps |
+| Data in a month, for one account and for everyone | 20 and 500 GB |
+
+When the server is full, the apps say so and try again later. When a month's data is used, messages still pass, but sound and video through the server wait for the next month.
+
+## What a server sees
+
+Everything between the two devices is encrypted from one to the other, video included. A server sees when they are connected, how much they send and what kind of traffic it is, their IP addresses and their public keys. For GitHub sign-in it reads the account's number and age once, and keeps only a keyed hash of the number, to count an account's pairs. It keeps no messages for later.
+
+## Run your own
 
 1. From the repository root, build the image with `docker build -t lumen-relay:phase1 -f relay/Dockerfile .`. The example targets Linux x86-64.
 2. Create `/var/lib/lumen-relay` with owner 65532 and mode 0700. Create `/etc/lumen-relay` as root with mode 0700 and a mode 0600 file named `relay.env` inside it. Set `LUMEN_LISTEN=0.0.0.0:18210`, `LUMEN_HEALTH=0.0.0.0:18211` and `LUMEN_DB=/var/lib/lumen-relay/state.db` for the container.
-3. Set `RELAY_NETWORK` to a dedicated Docker network shared only with your TLS reverse proxy. Run `docker compose -f relay/compose.yml up -d`. Check `http://127.0.0.1:18211/health` and `/metrics` from the host.
-4. Point a DNS record at the proxy. Use a valid certificate and TLS 1.3. Only forward WebSocket upgrades for the two paths below. Overwrite the client IP header and restrict upstream access to trusted processes. Suppress request headers, query strings and bodies in logs. A Caddy example follows.
+3. For screen sharing, add `LUMEN_VIDEO_LISTEN=0.0.0.0:18212` and open UDP port 18212 in the firewall. This port has to be reached directly: a web proxy doesn't carry it. If the outside port differs, set `LUMEN_VIDEO_PORT` to it. Without `LUMEN_VIDEO_LISTEN` the port stays closed and screens are shared at home only.
+4. For GitHub sign-in, register an OAuth app on GitHub, turn on **Enable Device Flow** and set `LUMEN_GITHUB_CLIENT_ID` to its client ID. It needs no client secret. Without it, devices join with codes from the command line only.
+5. Set `RELAY_NETWORK` to a dedicated Docker network shared only with your TLS reverse proxy. Run `docker compose -f relay/compose.yml up -d`. Check `http://127.0.0.1:18211/health` and `/metrics` from the host.
+6. Point a DNS record at the proxy. Use a valid certificate and TLS 1.3. Only forward WebSocket upgrades for the paths below. Overwrite the client IP header and restrict upstream access to trusted processes. Suppress request headers, query strings and bodies in logs. A Caddy example follows.
 
 ```caddyfile
 relay.example.org {
     tls {
         protocols tls1.3
     }
-    @link path /v1/enroll /v1/connect
+    @link path /v1/signin /v1/enroll /v1/connect
     handle @link {
         reverse_proxy lumen-relay:18210 {
             header_up X-Real-IP {remote_host}
@@ -26,23 +68,32 @@ relay.example.org {
 }
 ```
 
-5. For CrowdSec, install the three files from `relay/crowdsec` under `acquis.d`, `parsers/s01-parse` and `scenarios` respectively, each named `lumen-relay.yaml`. Validate with `crowdsec -t`, reload and check acquisition metrics. The parser expects the Docker log message without a timestamp prefix.
-6. Back up the access database with SQLite's online backup API. Protect backups like the live database. Restoring an older copy can restore revoked access, so reconcile revocations before accepting traffic.
+7. For CrowdSec, install the three files from `relay/crowdsec` under `acquis.d`, `parsers/s01-parse` and `scenarios` respectively, each named `lumen-relay.yaml`. Validate with `crowdsec -t`, reload and check acquisition metrics. The parser expects the Docker log message without a timestamp prefix.
+8. Back up the access database with SQLite's online backup API. Protect backups like the live database. Restoring an older copy can restore revoked access, so reconcile revocations before accepting traffic.
 
-## Enroll and disconnect
+Each limit is a setting in `relay.env`, a whole number:
 
-Run `docker exec lumen-relay lumen-relay enroll --label phone` in a private terminal. In **Saved PCs** on Android, select **Enroll** for the paired PC. Enter the HTTPS server origin and token. Run the command again with a different label and use the fresh token under **Phones** on Windows. Expand the saved phone’s options and choose **Enroll**. Each token expires after ten minutes and works once. A device identity is scoped to one pairing and server.
+| Setting | Default |
+| --- | --- |
+| `LUMEN_MAX_PHONES`, `LUMEN_MAX_PCS` | 5, 5 |
+| `LUMEN_MAX_LIVE_PAIRS`, `LUMEN_MAX_SAVED_PAIRS` (for one account) | 2, 4 |
+| `LUMEN_MIN_ACCOUNT_DAYS` | 30 |
+| `LUMEN_LINK_BYTES_PER_SECOND` (for one device) | 131072 |
+| `LUMEN_VIDEO_BYTES_PER_SECOND`, `LUMEN_SERVER_VIDEO_BYTES_PER_SECOND` | 500000, 2500000 |
+| `LUMEN_ACCOUNT_BYTES_PER_MONTH`, `LUMEN_SERVER_BYTES_PER_MONTH` (in and out together) | 20000000000, 500000000000 |
 
-Turn off **Remote Link** to pause without forgetting the pairing. Run `docker exec lumen-relay lumen-relay list` and `docker exec lumen-relay lumen-relay revoke ID` to revoke an identity. **Forget** on Android removes the pairing locally and signs a request to revoke both roles. If offline, Lumen retries while running. Use the CLI immediately if a device is lost. To change servers, forget the pairing and pair again on trusted Wi-Fi.
+`docker exec lumen-relay lumen-relay enroll --label phone` prints a code that works once within ten minutes, for a device without a GitHub account. `docker exec lumen-relay lumen-relay list` shows the devices, and `docker exec lumen-relay lumen-relay revoke ID` ends one's access within a second. Use it at once when a device is lost.
 
-Lumen rewrites existing settings with user-scoped DPAPI on Windows or Android Keystore AES-GCM on Android. Older builds cannot read the new format. Keep older plaintext backups and legacy app data private. Re-pair if you lose the endpoint keys.
+## How it works
 
-## Traffic and limits
+Each device has an Ed25519 key for one pairing and one server, and proves it at every connection. Over that connection the phone and the PC make fresh X25519 keys, bound to the key they share since pairing, and encrypt with ChaCha20-Poly1305, one key for each direction. They reconnect for fresh keys after 24 hours or 2²⁴ frames. A frame starts with a byte for its kind, a message or sound, which is also inside the encrypted part. The settings on both devices are sealed with DPAPI on Windows and an Android Keystore key on Android; older versions of Lumen can't read them.
 
-The PC first probes direct Link for 800 ms. While remote, it continues checking discovery and switches back after authenticating the phone. Remote Link uses fresh X25519 keys, transcript proofs bound to the pairing, and separate ChaCha20-Poly1305 keys per direction. It reconnects for fresh keys after 24 hours or 2²⁴ frames. Remote application frames use a one-byte authenticated traffic class and an encrypted copy of that class followed by JSON or a channel count byte (2, 6 or 8) and a raw Opus packet. The relay can observe timing, size, class, source IP, public device keys, operator labels and opaque mailbox IDs. It stores access records and enrollment token hashes in SQLite. Protect authentication failure logs and limit their retention.
+**Sign-in.** The server runs GitHub's device flow and asks for no scope. It passes on the code to type, reads the account's number and creation date, and drops GitHub's token. The device that signed in also gets a code for its partner, which it sends over the encrypted local link. Lumen never opens an address a server gives it: the page to type the code on is fixed in the app.
 
-Each mailbox has a shared 64-frame, 256 KiB queue. A single remote frame including overhead must fit that limit. The PC uses encrypted ping replies to limit unacknowledged audio to 16 packets. If the phone stalls, the PC drops additional samples before encryption so controls can continue. If the relay queue itself stalls, the relay discards the session and queued audio to prevent a gap in the counter stream. The endpoints reconnect with fresh keys. Direct Link v1 still uses its existing JSON framing. WebRTC signaling, TURN, screen sharing and remote control are outside this relay protocol.
+**Messages and sound.** The server passes frames of up to 256 KiB between the two devices of a pair, and keeps at most 256 KiB waiting for each. If a device takes no more, the server ends the connection and both start again with fresh keys. The PC lets at most 16 packets of sound wait for an answer and drops what doesn't fit, so messages still get through.
+
+**Video.** The WebRTC offer, answer and candidates are messages inside the link, so no server sees them. With them, each device gets a key to the server's UDP port. It sends a 42-byte message made with that key; the answer has 40 bytes and says where the message came from, which tells each device its outside address. The server forwards packets only between the two devices of a pair, only after both have shown that they receive at their address, and only within the limits. So nobody can use the port to reach another computer or to flood one.
 
 ## Check the implementation
 
-Run `cargo test --locked -p lumen-link -p lumen-relay`. Build the relay with `cargo build --locked -p lumen-relay`, set `LUMEN_TEST_RELAY` to its absolute executable path and run `cargo test --locked -p lumen-link --test relay -- --ignored`. This opens a loopback relay with disposable identities and tests a network change with a half-open connection and both revocation paths.
+`cargo test --locked -p lumen-link -p lumen-relay -p lumen-phone` includes the server with a pretend GitHub, sign-in, every limit and the forwarded video. Build the relay with `cargo build --locked -p lumen-relay`, set `LUMEN_TEST_RELAY` to its absolute path and run `cargo test --locked -p lumen-link --test relay -- --ignored` for a network change with a half-open connection and both ways to revoke a device.

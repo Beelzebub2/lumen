@@ -159,14 +159,14 @@ impl Pages {
         page.heading(ui, "Clipboard", "Copy on one, paste on the other.");
         self.link_off(ui, page, &settings, "The clipboard is shared with linked phones.", requests);
         let mut card = Card::begin(ui, page);
-        if let Some(on) = card.switch(ui, "clipboard", "Share the clipboard", "Copied text goes between this PC and linked phones.", settings.clipboard, settings.link) {
+        if let Some(on) = card.switch(ui, "clipboard", "Share the clipboard", "Copied text and pictures go between this PC and linked phones.", settings.clipboard, settings.link) {
             self.change(requests, |settings| settings.clipboard = on);
         }
         card.end(ui);
         let on = settings.link && settings.clipboard;
         page.space(ui, 22.0);
         let mut card = Card::begin(ui, page);
-        if let Some(value) = card.switch(ui, "send", "Send what you copy on this PC", "Text only, up to 256 KB.", settings.clipboard_send, on) {
+        if let Some(value) = card.switch(ui, "send", "Send what you copy on this PC", "Text up to 256 KB, and pictures. Large pictures are shrunk.", settings.clipboard_send, on) {
             self.change(requests, |settings| settings.clipboard_send = value);
         }
         if let Some(value) = card.switch(
@@ -183,7 +183,7 @@ impl Pages {
             ui,
             "secret",
             "Never send copied passwords",
-            "Text a password manager asks to keep out of clipboard history stays on this PC.",
+            "What a password manager asks to keep out of clipboard history stays on this PC.",
             settings.clipboard_skip_secret,
             on,
         ) {
@@ -192,7 +192,7 @@ impl Pages {
         card.end(ui);
         page.note(
             ui,
-            "On Android 10 and later, a phone can only read its clipboard while Lumen is open there, or when you share text to Lumen.",
+            "To get what you copy on a phone right away, open Lumen on the phone and set up Clipboard in its settings. Until then, copies arrive when you open Lumen there.",
             FAINT,
         );
     }

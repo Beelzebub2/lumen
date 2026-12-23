@@ -1,0 +1,60 @@
+package dev.lumen.screencast.control;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class CopySignsTest {
+
+    private static boolean english(String name) {
+        return CopySigns.button(name, "Copy", "Cut");
+    }
+
+    @Test
+    public void buttonsThatCopyAreRecognised() {
+        assertTrue(english("Copy"));
+        assertTrue(english("COPY"));
+        assertTrue(english("Copy link"));
+        assertTrue(english("Cut"));
+        assertTrue(CopySigns.button("Copiar ligação", "Copiar", "Cortar"));
+        assertTrue(CopySigns.button("Link kopieren", "Kopieren", "Ausschneiden"));
+        assertTrue(CopySigns.button("复制链接", "复制", "剪切"));
+        assertTrue("an English app on a Portuguese phone", CopySigns.button("Copy", "Copiar", "Cortar"));
+        assertTrue("a Portuguese app on an English phone", english("Copiar IBAN"));
+    }
+
+    @Test
+    public void otherButtonsAreNot() {
+        assertFalse(english(null));
+        assertFalse(english(""));
+        assertFalse(english("Paste"));
+        assertFalse(english("Copyright"));
+        assertFalse(english("Photocopy"));
+        assertFalse(english("Fotokopieren"));
+        assertFalse(english("Cut video"));
+        assertFalse("a message in a chat", english("Can you copy the keys for Ana before Friday, please?"));
+    }
+
+    @Test
+    public void messagesThatSaySomethingWasCopiedAreRecognised() {
+        assertTrue(CopySigns.message("Text copied"));
+        assertTrue(CopySigns.message("Copied to clipboard."));
+        assertTrue(CopySigns.message("Copiado para a área de transferência"));
+        assertTrue(CopySigns.message("Ligação copiada"));
+        assertTrue(CopySigns.message("Texte copié"));
+        assertTrue(CopySigns.message("In die Zwischenablage kopiert"));
+        assertTrue(CopySigns.message("Скопировано"));
+        assertTrue(CopySigns.message("已复制"));
+        assertTrue(CopySigns.message("コピーしました"));
+    }
+
+    @Test
+    public void otherMessagesAreNot() {
+        assertFalse(CopySigns.message(null));
+        assertFalse(CopySigns.message("Saved"));
+        assertFalse(CopySigns.message("Press back again to exit"));
+        assertFalse(CopySigns.message("Lumen pasted from your clipboard"));
+        assertFalse(CopySigns.message("Photocopied"));
+    }
+}

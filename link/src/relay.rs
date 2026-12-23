@@ -54,15 +54,102 @@ pub struct Enrollment {
 }
 impl Enrollment {
     pub fn valid(&self) -> bool {
-        from_hex::<32>(&self.token).is_some()
-            && self.mailbox.len() == 22
-            && URL_SAFE_NO_PAD
-                .decode(&self.mailbox)
-                .is_ok_and(|v| v.len() == 16)
-            && from_hex(&self.public)
-                .and_then(|b| VerifyingKey::from_bytes(&b).ok())
-                .is_some_and(|k| !k.is_weak() && to_hex(k.as_bytes()) == self.public)
+        from_hex::<32>(&self.token).is_some() && valid_identity(&self.public, &self.mailbox)
     }
+}
+fn valid_identity(public: &str, mailbox: &str) -> bool {
+    mailbox.len() == 22
+        && URL_SAFE_NO_PAD
+            .decode(mailbox)
+            .is_ok_and(|v| v.len() == 16)
+        && from_hex(public)
+            .and_then(|b| VerifyingKey::from_bytes(&b).ok())
+            .is_some_and(|k| !k.is_weak() && to_hex(k.as_bytes()) == public)
+}
+
+/// Asks to enroll this device with a GitHub account instead of a code from the operator.
+#[derive(Serialize, Deserialize)]
+pub struct SignIn {
+    pub public: String,
+    pub role: Role,
+    pub mailbox: String,
+}
+impl SignIn {
+    pub fn valid(&self) -> bool {
+        valid_identity(&self.public, &self.mailbox)
+    }
+}
+
+/// What the relay answers while someone signs in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "kebab-case")]
+pub enum SignInStep {
+    /// Type `code` on GitHub's page within this many seconds.
+    Code { code: String, seconds: u64 },
+    /// This device is enrolled. `partner` enrolls the other half of the pair, once, within ten minutes.
+    Done { partner: String },
+    Failed { reason: SignInFailure },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignInFailure {
+    /// This server only takes codes from its operator.
+    CodesOnly,
+    /// Too many people are signing in right now.
+    Busy,
+    /// Cancelled on GitHub's page.
+    Denied,
+    Expired,
+    /// The GitHub account is too new.
+    NewAccount,
+    /// The account already has as many pairs as this server allows.
+    TooManyPairs,
+    /// The operator blocked the account.
+    Blocked,
+    GithubUnavailable,
+    #[serde(other)]
+    Unknown,
+}
+impl SignInFailure {
+    /// What both apps show.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::CodesOnly => "This server needs a code from its owner.",
+            Self::Busy => "Too many people are signing in. Try again in a few minutes.",
+            Self::Denied => "GitHub sign-in was cancelled.",
+            Self::Expired => "The code expired. Try again.",
+            Self::NewAccount => "This GitHub account is too new for this server.",
+            Self::TooManyPairs => "This GitHub account has too many paired devices. Forget one first.",
+            Self::Blocked => "This GitHub account can't use this server.",
+            Self::GithubUnavailable => "GitHub didn't answer. Try again later.",
+            Self::Unknown => "The server refused. Update Lumen and try again.",
+        }
+    }
+}
+/// The only page a sign-in code may be typed on. The apps open this address and never one the relay sent.
+pub const SIGN_IN_PAGE: &str = "https://github.com/login/device";
+
+/// Sent to both sides once the pair is complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ready {
+    /// The month's allowance is used: messages pass, sound doesn't.
+    #[serde(default)]
+    pub limited: bool,
+    /// The way for video, on a relay that forwards it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<crate::door::Door>,
+}
+
+/// Why the relay closed a connection, as WebSocket close codes.
+pub mod closed {
+    /// The device was revoked or never enrolled. Trying again is pointless.
+    pub const REVOKED: u16 = 4001;
+    /// Every place on the server is taken.
+    pub const FULL: u16 = 4002;
+    /// The account has as many pairs connected as the server allows.
+    pub const TOO_MANY_PAIRS: u16 = 4003;
+    /// The other half of the pair left or moved to another network.
+    pub const PARTNER_LEFT: u16 = 4004;
 }
 
 #[derive(Serialize, Deserialize)]

@@ -100,7 +100,7 @@ async fn sign(base: &str, seed: &[u8; 32], role: Role, room: &str, forget: bool)
 }
 async fn exchange(ws: &mut Socket, role: Role, secret: &[u8; 32]) -> Channel {
     assert_eq!(read(ws).await, b"waiting");
-    assert_eq!(read(ws).await, b"ready");
+    assert_eq!(read(ws).await, br#"{"limited":false}"#);
     let (hello, public) = Hello::start(role);
     ws.send(Frame::binary(public.to_vec())).await.unwrap();
     let (proof, tag) = hello.exchange(secret, &read(ws).await).unwrap();
@@ -153,10 +153,7 @@ async fn live_mailbox() {
                 text: marker.clone(),
                 ..Default::default()
             }),
-            Message::Clip(Clip {
-                text: marker.clone(),
-                sensitive: false,
-            }),
+            Message::Clip(Clip::text(marker.clone(), false)),
             Message::Opus { data: marker.as_bytes().to_vec(), channels: 8 },
         ] {
             let frame = left.seal(&message).unwrap();

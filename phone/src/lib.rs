@@ -34,7 +34,8 @@ mod jvm;
 mod link;
 #[cfg(target_os = "android")]
 mod remote;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod peer;
 #[cfg(target_os = "android")]
 mod present;

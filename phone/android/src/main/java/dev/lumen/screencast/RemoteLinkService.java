@@ -16,6 +16,7 @@ public final class RemoteLinkService extends Service {
     private static final String CHANNEL = "remote_link";
     private static final int NOTICE = 6;
     private static boolean running;
+    private static String text = "Waiting for your PC";
     private final ConnectivityManager.NetworkCallback networks = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) { Bridge.networkChanged(); }
         @Override public void onLost(Network network) { Bridge.networkChanged(); }
@@ -35,21 +36,31 @@ public final class RemoteLinkService extends Service {
         }
     }
 
+    /** Says in the notification where the link stands. */
+    static void say(Context context, String now) {
+        text = now;
+        if (running) context.getSystemService(NotificationManager.class).notify(NOTICE, notice(context));
+    }
+
+    private static Notification notice(Context context) {
+        PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, LumenActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Remote Link")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build();
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Remote Link", NotificationManager.IMPORTANCE_LOW);
         channel.setSound(null, null);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LumenActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Lumen · Linked remotely")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build();
-        startForeground(NOTICE, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        startForeground(NOTICE, notice(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);
         running = true;
     }

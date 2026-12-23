@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, watch};
 
-use crate::encoder::Frame;
+use crate::peer::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;
-use crate::ui::{Check, Control, Speaking, Update};
+use crate::ui::{Check, Control, Remote, Speaking, Update};
 
 /// At most this many viewers watch at once.
 pub const MAX_VIEWERS: usize = 4;
@@ -67,6 +67,8 @@ pub struct State {
     pub update: Option<Update>,
     pub check: Check,
     pub meter: Meter,
+    /// Where Remote Link stands, by the saved PC's ID; nothing for a PC where there is nothing to say.
+    pub remote: std::collections::HashMap<String, Remote>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +77,8 @@ pub enum ToViewer {
     Signal(serde_json::Value),
     /// On its control channel.
     Control(serde_json::Value),
+    /// It has to go: its PC came back from another network.
+    Leave,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +98,12 @@ pub struct LinkedPc {
     pub name: String,
     /// It can send its sound.
     pub plays: bool,
+    /// It wants what is copied on this phone.
+    pub copies: bool,
+    /// It takes copied pictures, not only text.
+    pub pictures: bool,
+    /// It can follow this phone to a server.
+    pub joins: bool,
     pub remote: bool,
 }
 
@@ -121,8 +131,6 @@ pub struct LinkState {
     pub icons: std::collections::HashMap<String, String>,
     /// The text a PC last put on the clipboard, not to be sent back.
     pub from_pc: Option<String>,
-    /// The text last read from the clipboard.
-    pub copied: Option<String>,
     /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
     pub shared: Option<(Instant, String)>,
 }
@@ -133,6 +141,12 @@ pub struct Viewer {
     pub address: IpAddr,
     /// The saved PC's name, for a PC that used its key.
     pub pc: Option<String>,
+    /// The saved PC's own ID.
+    pub pc_id: Option<String>,
+    /// Watches from another network.
+    pub remote: bool,
+    /// Gets the picture.
+    pub live: bool,
 }
 
 /// Starts the core, once; later calls change nothing.
@@ -215,6 +229,7 @@ impl Core {
             room
         };
         self.notify();
+        crate::share::viewers_changed(self);
         crate::share::describe(self);
         added
     }
@@ -224,6 +239,7 @@ impl Core {
             state.viewers.retain(|viewer| viewer.id != id);
             state.meter.forget(id);
         });
+        crate::share::viewers_changed(self);
         crate::share::describe(self);
     }
 

@@ -107,7 +107,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
         (3, Message::Notification(chat.clone())),
-        (6, Message::Clip(Clip { text: "Copied on the fake phone".into(), sensitive: false })),
+        (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
         (9, Message::Notification(code)),
         (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
         (40, Message::NotificationRemoved { key: chat.key.clone() }),

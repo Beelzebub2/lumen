@@ -6,13 +6,19 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, the PC's sound and the phone's screen. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
 - **Choose apps** in the phone app, under **Settings > Notifications**: every app on the phone with its icon and a switch, to pick whose notifications show on the PC. Before, an app was listed only after it had sent a notification. Turn **All apps** off to send only the apps you pick; apps you install later then stay off too. Apps you had muted stay muted.
+- Copies go from the phone to the PC as you make them, in any app, without opening Lumen. Turn it on in the phone app under **Settings > Clipboard > Send copies right away**: it needs Lumen's accessibility service, because Android hides the clipboard from apps in the background. Until then, copies still go out when you open Lumen.
+- Copied pictures go both ways, not only text. Large ones are shrunk. Both apps need this version.
+- A short message at the bottom of the phone's screen when something is copied to or from a PC.
 - **Check for updates** in both apps: in the desktop app under **Settings**, and in the phone app under **Settings > About**. Both still check by themselves; the button checks right away and says whether Lumen is up to date, and when it last checked. The desktop app downloads a newer version at once and offers **Restart to install**; the phone app offers **Update**.
 
 ### Fixed
 
 - The desktop app said it was up to date even when it had not checked yet, could not reach GitHub, or was a copy that does not update itself. It now says which.
 - Outlined buttons that cannot be pressed at the moment look dimmed, like the filled ones.
+- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
+- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 
 ## [1.6.0] - 2026-12-22
 

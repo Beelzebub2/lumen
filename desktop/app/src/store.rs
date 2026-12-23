@@ -91,13 +91,13 @@ pub struct Settings {
     /// Apps (package names) whose notifications this PC does not show.
     pub muted_apps: BTreeMap<String, String>,
 
-    /// Share copied text between this PC and linked phones.
+    /// Share copied text and pictures between this PC and linked phones.
     pub clipboard: bool,
     /// Send what is copied on this PC.
     pub clipboard_send: bool,
     /// Put what is copied on a phone on this PC's clipboard.
     pub clipboard_receive: bool,
-    /// Never send text a password manager copied.
+    /// Never send what a password manager copied.
     pub clipboard_skip_secret: bool,
 }
 

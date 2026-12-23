@@ -370,6 +370,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(hub) = &mut self.hub {
                     hub.on_link(event);
                 }
+                self.viewers.values_mut().for_each(Viewer::link_changed);
                 self.update_tray();
                 self.refresh();
             }

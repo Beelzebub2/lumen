@@ -2,10 +2,12 @@
 //! (`message`), and how they prove who they are and keep it private (`secure`). Both apps use this crate, so
 //! the two sides cannot drift apart. The design is in `docs/link.md`.
 
+pub mod door;
 pub mod message;
 pub mod secure;
 pub mod relay;
 pub mod remote;
+pub mod udp;
 
 pub use message::{Action, Hello, Message, Notification, Status};
 pub use secure::{Hand, LinkError, PcHandshake, PhoneHandshake, Session};
@@ -23,6 +25,9 @@ pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// The largest message either side accepts, after decryption.
 pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// The largest file of a copied picture: in base64 it still fits in a message. A larger one is shrunk first.
+pub const MAX_PICTURE: usize = 700 * 1024;
 
 /// Lower-case hex of `bytes`.
 pub fn to_hex(bytes: &[u8]) -> String {

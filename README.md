@@ -46,9 +46,9 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; both can share one clipboard; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared. The phone's notifications show up in Windows, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
-**Remote Link** is optional. Pair on trusted Wi-Fi first, then [set up a self-hosted relay](docs/remote-link.md) and enroll both devices. Notifications, replies, shared text, clipboard, battery, Do Not Disturb, ring and PC speaker audio can then work away from home. Screen sharing and remote control still require the local network.
+**Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, the PC's sound and the phone's screen. Turn it on for a pair while both are at home. It uses Lumen's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 

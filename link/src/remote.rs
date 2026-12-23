@@ -1,7 +1,8 @@
 //! Outbound WSS only. Each enrollment is scoped to one saved pairing and one origin.
 use crate::{
+    door::Door,
     from_hex,
-    relay::{self, Auth, Enrollment, Role, MAX_FRAME},
+    relay::{self, closed, Auth, Enrollment, Ready, Role, SignIn, SignInStep, MAX_FRAME},
     secure::v2::{Hello, Transport},
     to_hex,
 };
@@ -16,8 +17,61 @@ use tokio_tungstenite::{
 };
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-pub type Connected = (Socket, Transport);
+/// The open socket, its keys, and whether the server only lets messages pass for now.
+pub struct Remote {
+    pub socket: Socket,
+    pub transport: Transport,
+    pub limited: bool,
+    /// The server's name and this side's key to its way for video.
+    pub door: Option<(String, Door)>,
+}
 const DEADLINE: Duration = Duration::from_secs(12);
+/// The server Lumen uses unless someone enters another one. It needs a GitHub account.
+pub const OUR_SERVER: &str = "https://relay.lumen.rrmtools.uk";
+
+/// Why there is no remote link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Revoked on the server. Trying again won't help; signing in again does.
+    Revoked,
+    /// Every place on the server is taken.
+    Full,
+    TooManyPairs,
+    /// The saved pairing changed since this device was enrolled.
+    Unpaired,
+    /// The other device couldn't prove that it knows the pairing.
+    Untrusted,
+    Unavailable,
+}
+impl Trouble {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Revoked => "Remote Link was turned off for this device. Turn it on again.",
+            Self::Full => "The server is full. Lumen tries again later.",
+            Self::TooManyPairs => "Too many of your devices use this server right now.",
+            Self::Unpaired => "Turn on Remote Link for this pairing again.",
+            Self::Untrusted => "The other device couldn't prove who it is.",
+            Self::Unavailable => "The server can't be reached.",
+        }
+    }
+    /// How long to leave the server alone. None: until something changes on this device.
+    pub fn wait(self) -> Option<Duration> {
+        match self {
+            Self::Revoked | Self::Unpaired => None,
+            Self::Full | Self::TooManyPairs => Some(Duration::from_secs(300)),
+            Self::Untrusted => Some(Duration::from_secs(60)),
+            Self::Unavailable => Some(Duration::ZERO),
+        }
+    }
+    fn from_close(code: u16) -> Self {
+        match code {
+            closed::REVOKED => Self::Revoked,
+            closed::FULL => Self::Full,
+            closed::TOO_MANY_PAIRS => Self::TooManyPairs,
+            _ => Self::Unavailable,
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -34,7 +88,10 @@ impl std::fmt::Debug for Device {
 
 fn origin(input: &str) -> Result<String, &'static str> {
     let mut url = url::Url::parse(input.trim()).map_err(|_| "Enter the HTTPS relay URL")?;
-    if !matches!(url.scheme(), "https" | "wss")
+    let local = cfg!(feature = "loopback")
+        && matches!(url.scheme(), "http" | "ws")
+        && url.host_str() == Some("127.0.0.1");
+    if !(local || matches!(url.scheme(), "https" | "wss"))
         || url.host().is_none()
         || url.path() != "/"
         || url.query().is_some()
@@ -44,7 +101,8 @@ fn origin(input: &str) -> Result<String, &'static str> {
     {
         return Err("Use an HTTPS origin without a path or credentials");
     }
-    url.set_scheme("wss").map_err(|_| "Invalid relay URL")?;
+    url.set_scheme(if local { "ws" } else { "wss" })
+        .map_err(|_| "Invalid relay URL")?;
     Ok(url.to_string())
 }
 async fn dial(server: &str, path: &str) -> Option<Socket> {
@@ -65,6 +123,14 @@ async fn text(ws: &mut Socket) -> Option<String> {
         _ => None,
     }
 }
+/// The next text the relay sends, or why it closed the connection.
+async fn answer(ws: &mut Socket) -> Result<String, Trouble> {
+    match ws.next().await {
+        Some(Ok(Frame::Text(s))) => Ok(s.to_string()),
+        Some(Ok(Frame::Close(Some(frame)))) => Err(Trouble::from_close(frame.code.into())),
+        _ => Err(Trouble::Unavailable),
+    }
+}
 async fn bytes(ws: &mut Socket) -> Option<Vec<u8>> {
     match ws.next().await?.ok()? {
         Frame::Binary(b) => Some(b.to_vec()),
@@ -73,28 +139,42 @@ async fn bytes(ws: &mut Socket) -> Option<Vec<u8>> {
 }
 
 impl Device {
+    fn new(server: &str, key: &[u8; 32]) -> Result<Self, &'static str> {
+        Ok(Self {
+            server: origin(server)?,
+            seed: relay::random(),
+            mailbox: relay::mailbox(key),
+            enabled: true,
+        })
+    }
+    /// The server as people know it.
+    pub fn place(&self) -> String {
+        if origin(OUR_SERVER).is_ok_and(|ours| ours == self.server) {
+            return "Lumen's server".into();
+        }
+        let name = self.server.split_once("://").map_or(self.server.as_str(), |(_, rest)| rest);
+        name.trim_end_matches('/').into()
+    }
+    fn public(&self) -> String {
+        to_hex(
+            SigningKey::from_bytes(&self.seed)
+                .verifying_key()
+                .as_bytes(),
+        )
+    }
+
+    /// Enrolls this device with a single-use code, from the server's owner or from the other half of the pair.
     pub async fn enroll(
         server: &str,
         token: &str,
         role: Role,
         key: &[u8; 32],
     ) -> Result<Self, &'static str> {
-        let server = origin(server)?;
-        let device = Self {
-            server,
-            seed: relay::random(),
-            mailbox: relay::mailbox(key),
-            enabled: true,
-        };
-        let public = to_hex(
-            SigningKey::from_bytes(&device.seed)
-                .verifying_key()
-                .as_bytes(),
-        );
+        let device = Self::new(server, key)?;
         let request = Enrollment {
             token: token.trim().to_owned(),
             role,
-            public,
+            public: device.public(),
             mailbox: device.mailbox.clone(),
         };
         if !request.valid() {
@@ -112,61 +192,125 @@ impl Device {
         .flatten()
         .ok_or("Enrollment failed. Check the URL and use a fresh token.")
     }
-    async fn auth(&self, role: Role, forget: bool) -> Option<Socket> {
-        timeout(DEADLINE, async {
-            let mut ws = dial(&self.server, "connect").await?;
-            let nonce = from_hex(&text(&mut ws).await?)?;
-            let auth = Auth::sign(&self.seed, &nonce, role, self.mailbox.clone(), forget);
-            ws.send(Frame::text(serde_json::to_string(&auth).ok()?))
+
+    /// Enrolls this device with a GitHub account. `show` gets the code to type at [`relay::SIGN_IN_PAGE`] and for how
+    /// many seconds it works. Returns the device and a single-use code for the other half of the pair. Dropping the
+    /// future cancels the sign-in.
+    pub async fn sign_in(
+        server: &str,
+        role: Role,
+        key: &[u8; 32],
+        show: impl FnOnce(String, u64),
+    ) -> Result<(Self, String), &'static str> {
+        const GONE: &str = "The server can't be reached.";
+        let device = Self::new(server, key)?;
+        let request = SignIn {
+            public: device.public(),
+            role,
+            mailbox: device.mailbox.clone(),
+        };
+        let first = async {
+            let mut ws = dial(&device.server, "signin").await?;
+            ws.send(Frame::text(serde_json::to_string(&request).ok()?))
                 .await
                 .ok()?;
-            (text(&mut ws).await? == if forget { "forgotten" } else { "waiting" }).then_some(ws)
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-    pub async fn forget(&self) -> bool {
-        self.auth(Role::Phone, true).await.is_some()
+            let step = step(&mut ws).await?;
+            Some((ws, step))
+        };
+        let (mut ws, first) = timeout(DEADLINE, first).await.ok().flatten().ok_or(GONE)?;
+        let (code, seconds) = match first {
+            SignInStep::Code { code, seconds } => (code, seconds.min(3600)),
+            SignInStep::Failed { reason } => return Err(reason.text()),
+            SignInStep::Done { .. } => return Err(GONE),
+        };
+        show(code, seconds);
+        let last = timeout(Duration::from_secs(seconds) + DEADLINE, step(&mut ws));
+        match last.await.ok().flatten().ok_or(GONE)? {
+            SignInStep::Done { partner } => Ok((device, partner)),
+            SignInStep::Failed { reason } => Err(reason.text()),
+            SignInStep::Code { .. } => Err(GONE),
+        }
     }
 
-    pub async fn connect(&self, role: Role, key: &[u8; 32]) -> Result<Connected, &'static str> {
+    async fn auth(&self, role: Role, forget: bool) -> Result<Socket, Trouble> {
+        let auth = async {
+            let mut ws = dial(&self.server, "connect").await.ok_or(Trouble::Unavailable)?;
+            let nonce = from_hex(&answer(&mut ws).await?).ok_or(Trouble::Unavailable)?;
+            let auth = Auth::sign(&self.seed, &nonce, role, self.mailbox.clone(), forget);
+            ws.send(Frame::text(serde_json::to_string(&auth).expect("proofs serialise")))
+                .await
+                .map_err(|_| Trouble::Unavailable)?;
+            let wanted = if forget { "forgotten" } else { "waiting" };
+            (answer(&mut ws).await? == wanted).then_some(ws).ok_or(Trouble::Unavailable)
+        };
+        timeout(DEADLINE, auth).await.unwrap_or(Err(Trouble::Unavailable))
+    }
+    pub async fn forget(&self) -> bool {
+        // A device the server no longer knows has nothing left there.
+        matches!(self.auth(Role::Phone, true).await, Ok(_) | Err(Trouble::Revoked))
+    }
+
+    pub async fn connect(&self, role: Role, key: &[u8; 32]) -> Result<Remote, Trouble> {
         if !self.enabled || self.mailbox != relay::mailbox(key) {
-            return Err("Enroll this pairing first");
+            return Err(Trouble::Unpaired);
         }
-        let mut ws = self
-            .auth(role, false)
-            .await
-            .ok_or("Relay unavailable or device revoked")?;
-        loop {
-            match timeout(Duration::from_secs(50), ws.next()).await {
-                Ok(Some(Ok(Frame::Text(s)))) if s == "ready" => break,
-                Ok(Some(Ok(Frame::Pong(_)))) => continue,
-                Err(_) => {
+        let mut ws = self.auth(role, false).await?;
+        let mut asked = false;
+        let ready = loop {
+            let patience = if asked { DEADLINE } else { Duration::from_secs(50) };
+            match timeout(patience, ws.next()).await {
+                Ok(Some(Ok(Frame::Text(s)))) => {
+                    break serde_json::from_str::<Ready>(&s).map_err(|_| Trouble::Unavailable)?
+                }
+                Ok(Some(Ok(Frame::Ping(_) | Frame::Pong(_)))) => asked = false,
+                Ok(Some(Ok(Frame::Close(Some(frame))))) => {
+                    return Err(Trouble::from_close(frame.code.into()))
+                }
+                Err(_) if !asked => {
+                    asked = true;
                     ws.send(Frame::Ping(Default::default()))
                         .await
-                        .map_err(|_| "Relay disconnected")?;
-                    match timeout(DEADLINE, ws.next()).await {
-                        Ok(Some(Ok(Frame::Text(s)))) if s == "ready" => break,
-                        Ok(Some(Ok(Frame::Pong(_)))) => continue,
-                        _ => return Err("Relay timed out"),
-                    }
+                        .map_err(|_| Trouble::Unavailable)?;
                 }
-                _ => return Err("Relay disconnected"),
+                _ => return Err(Trouble::Unavailable),
             }
-        }
+        };
         let channel = timeout(DEADLINE, async {
             let (hello, public) = Hello::start(role);
             ws.send(Frame::binary(public.to_vec())).await.ok()?;
-            let (proof, tag) = hello.exchange(key, &bytes(&mut ws).await?).ok()?;
+            let theirs = bytes(&mut ws).await?;
+            let (proof, tag) = match hello.exchange(key, &theirs) {
+                Ok(next) => next,
+                Err(_) => return Some(Err(Trouble::Untrusted)),
+            };
             ws.send(Frame::binary(tag.to_vec())).await.ok()?;
-            proof.finish(&bytes(&mut ws).await?).ok()
+            let theirs = bytes(&mut ws).await?;
+            Some(proof.finish(&theirs).map_err(|_| Trouble::Untrusted))
         })
         .await
         .ok()
         .flatten()
-        .ok_or("Link authentication failed")?;
-        Ok((ws, Transport::Remote(channel)))
+        .unwrap_or(Err(Trouble::Unavailable))?;
+        Ok(Remote {
+            socket: ws,
+            transport: Transport::Remote(channel),
+            limited: ready.limited,
+            door: ready.door.and_then(|door| {
+                let server = url::Url::parse(&self.server).ok()?;
+                Some((server.host_str()?.to_owned(), door))
+            }),
+        })
+    }
+}
+
+/// The next step of a sign-in. The relay pings in between.
+async fn step(ws: &mut Socket) -> Option<SignInStep> {
+    loop {
+        match ws.next().await?.ok()? {
+            Frame::Text(s) => return serde_json::from_str(&s).ok(),
+            Frame::Ping(_) | Frame::Pong(_) => {}
+            _ => return None,
+        }
     }
 }
 
@@ -179,8 +323,13 @@ mod tests {
             origin("https://example.org:8443").unwrap(),
             "wss://example.org:8443/"
         );
+        #[cfg(not(feature = "loopback"))]
+        assert!(origin("http://127.0.0.1:18210").is_err());
+        assert!(origin(OUR_SERVER).is_ok());
         for input in [
             "http://example.org",
+            "http://127.0.0.1.example.org",
+            "http://localhost",
             "ws://example.org",
             "https://u@example.org",
             "https://example.org/?q",

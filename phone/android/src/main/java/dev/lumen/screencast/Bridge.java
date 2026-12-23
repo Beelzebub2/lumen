@@ -77,8 +77,19 @@ public final class Bridge {
         main.post(() -> LumenActivity.remoteDialog(pc));
     }
 
-    static void remoteResult(String message) {
-        main.post(() -> android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show());
+    static void remoteNotice(String text) {
+        main.post(() -> RemoteLinkService.say(context, text));
+    }
+
+    /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
+    static void openSignIn(String code, String page) {
+        PhoneLink.setClip(code, false, null);
+        Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(open);
+        } catch (android.content.ActivityNotFoundException none) {
+            main.post(() -> Toast.makeText(context, page, Toast.LENGTH_LONG).show());
+        }
     }
 
     static void remoteService(boolean enabled) {
@@ -185,6 +196,16 @@ public final class Bridge {
         return ShareService.show(surface, width, height, dpi);
     }
 
+    /** Draws the screen again although nothing on it moved. */
+    static void redrawCapture() {
+        ShareService.redraw();
+    }
+
+    /** Who watches changed: Rust checks whether the encoder still fits. */
+    static void refreshCapture() {
+        main.post(Bridge::captureResized);
+    }
+
     static void describeCapture(String title, String text) {
         ShareService.describe(title, text);
     }
@@ -219,7 +240,7 @@ public final class Bridge {
 
     /** Puts the address for the PC's browser on the clipboard. */
     static void copyLink(String url) {
-        PhoneLink.setClip(url, false);
+        PhoneLink.setClip(url, false, null);
         // Android 13 and later show their own confirmation.
         if (Build.VERSION.SDK_INT < 33) main.post(() -> Toast.makeText(context, R.string.link_copied, Toast.LENGTH_SHORT).show());
     }
@@ -472,8 +493,17 @@ public final class Bridge {
         PhoneLink.announce(port, name, id);
     }
 
-    static void setClip(String text, boolean sensitive) {
-        PhoneLink.setClip(text, sensitive);
+    static void setClip(String text, boolean sensitive, String pc) {
+        PhoneLink.setClip(text, sensitive, pc);
+    }
+
+    static void setPicture(byte[] file, boolean sensitive, String pc) {
+        PhoneLink.setPicture(file, sensitive, pc);
+    }
+
+    /** Whether the accessibility service looks out for copies, for clipboard sync. */
+    static void watchCopies(boolean on) {
+        ControlService.watchCopies(on);
     }
 
     static void ring(boolean on) {
@@ -546,7 +576,11 @@ public final class Bridge {
 
     static native void status(int battery, boolean charging, boolean dnd);
 
-    static native void clipCopied(String text, boolean sensitive);
+    /** Whether a copy made now would go to a PC: 0 when not, 1 unless it is sensitive, 2 in any case. */
+    public static native int clipWanted();
+
+    /** Sends copied text, or a picture's file. Returns the names of the PCs it went to, null when it went nowhere. */
+    static native String clipCopied(String text, byte[] picture, boolean sensitive);
 
     /** Text from "Send to PC": how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
     static native int textShared(String text);

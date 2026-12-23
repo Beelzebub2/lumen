@@ -37,22 +37,22 @@ public class LumenActivity extends NativeActivity {
         int padding = (int) (24 * activity.getResources().getDisplayMetrics().density);
         fields.setPadding(padding, padding / 2, padding, 0);
         android.widget.EditText server = new android.widget.EditText(activity);
-        server.setHint("Relay server URL (https://…)");
+        server.setHint("Server address (https://…)");
         server.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         server.setSingleLine(true);
         android.widget.EditText token = new android.widget.EditText(activity);
-        token.setHint("Single-use enrollment token");
+        token.setHint("Code from its owner, if you got one");
         token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         token.setSingleLine(true);
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         fields.addView(server);
         fields.addView(token);
         new android.app.AlertDialog.Builder(activity)
-            .setTitle("Remote Link")
-            .setMessage("Use a separate relay token for this phone. Your PC must enroll on the same server.")
+            .setTitle("Another server")
+            .setMessage("Without a code, you sign in with GitHub. Your PC follows by itself while it is linked on this network.")
             .setView(fields)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Enroll", (dialog, which) -> Bridge.enroll(pc, server.getText().toString(), token.getText().toString()))
+            .setPositiveButton("Turn on", (dialog, which) -> Bridge.enroll(pc, server.getText().toString(), token.getText().toString()))
             .show();
     }
 

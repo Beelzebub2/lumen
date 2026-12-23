@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use lumen_link::door::Door;
 use lumen_link::message::features;
 use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Status};
-use lumen_link::remote::{Connected, Device};
+use lumen_link::relay::Role;
+use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
@@ -28,6 +30,19 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_secs(2);
 /// A phone that refused this PC is asked again this rarely, in case it saved the PC again with the same key.
 const REFUSED_RETRY: Duration = Duration::from_secs(300);
+/// How long the server takes the code that enrolls the phone after this PC, a little less than its ten minutes.
+const PARTNER_CODE_LASTS: Duration = Duration::from_secs(9 * 60);
+/// Waits between tries to reach the server.
+const RELAY_WAITS: [u64; 6] = [1, 3, 5, 10, 30, 60];
+
+type Connected = (Socket, Transport);
+
+/// Enrolls a phone on the server this PC just signed in to.
+struct Partner {
+    server: String,
+    code: String,
+    made: Instant,
+}
 
 pub use lumen_link::message::Wants;
 
@@ -82,6 +97,10 @@ pub enum State {
 pub struct PhoneLink {
     pub state: State,
     pub remote: bool,
+    /// The server's monthly allowance is used: away from home only messages pass, no sound.
+    pub limited: bool,
+    /// Why the server can't be used, while the phone isn't linked.
+    pub trouble: Option<&'static str>,
     pub hello: Option<Hello>,
     pub status: Option<Status>,
     /// The phone is this PC's speaker. Stays on while the phone is away, so it goes on once the phone is back.
@@ -93,6 +112,31 @@ impl PhoneLink {
     pub fn can(&self, feature: &str) -> bool {
         self.state == State::Linked && self.hello.as_ref().is_some_and(|hello| hello.can(feature))
     }
+
+    /// The phone is on another network and can show its screen from there.
+    pub fn shows_screen(&self) -> bool {
+        self.remote && self.can(features::SCREEN)
+    }
+}
+
+/// What a phone away from this network and its viewer say to each other, inside the remote link.
+pub struct ScreenLine {
+    links: Arc<Links>,
+    phone: String,
+    said: UnboundedReceiver<serde_json::Value>,
+    /// The server's name and this PC's key to its way for video.
+    pub door: (String, Door),
+}
+
+impl ScreenLine {
+    pub fn send(&self, data: serde_json::Value) -> bool {
+        self.links.send(&self.phone, Message::Screen { data })
+    }
+
+    /// What the phone said; `None` once the remote link has ended.
+    pub async fn next(&mut self) -> Option<serde_json::Value> {
+        self.said.recv().await
+    }
 }
 
 struct Slot {
@@ -100,6 +144,9 @@ struct Slot {
     key: String,
     relay: Option<Device>,
     outbox: Option<UnboundedSender<Message>>,
+    door: Option<(String, Door)>,
+    /// The viewer that watches over the remote link.
+    screen: Option<UnboundedSender<serde_json::Value>>,
     /// Counts connection attempts, so a finished attempt does not overwrite a newer one.
     attempt: u64,
     running: bool,
@@ -111,6 +158,7 @@ pub struct Links {
     store: Arc<Store>,
     slots: Mutex<HashMap<String, Slot>>,
     wants: Mutex<Wants>,
+    partners: Mutex<HashMap<String, Partner>>,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
     pc_id: String,
     hello: Hello,
@@ -130,12 +178,23 @@ impl Links {
             model: String::new(),
             system: "Windows".into(),
             app: env!("CARGO_PKG_VERSION").into(),
-            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec(),
+            features: [
+                features::NOTIFICATIONS,
+                features::CLIPBOARD,
+                features::PICTURES,
+                features::STATUS,
+                features::RING,
+                features::SPEAKER,
+                features::REMOTE,
+            ]
+            .map(String::from)
+            .to_vec(),
             look: None,
         };
         let links = Arc::new(Links {
             slots: Mutex::new(HashMap::new()),
             wants: Mutex::new(Wants::default()),
+            partners: Mutex::default(),
             events,
             pc_id: store.get().pc_id,
             store,
@@ -171,10 +230,12 @@ impl Links {
             let slot = slots.entry(id.clone()).or_insert_with(|| {
                 changed = true;
                 Slot {
-                    link: PhoneLink { state: State::Waiting, remote: false, hello: None, status: None, speaker: false },
+                    link: PhoneLink { state: State::Waiting, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false },
                     key: key.clone(),
                     relay: None,
                     outbox: None,
+                    door: None,
+                    screen: None,
                     attempt: 0,
                     running: false,
                     failures: 0,
@@ -189,6 +250,7 @@ impl Links {
                 slot.outbox = None;
                 slot.failures = 0;
                 slot.retry_at = now;
+                slot.link.trouble = None;
                 if slot.link.state == State::Refused {
                     slot.link.state = State::Waiting;
                     changed = true;
@@ -233,6 +295,7 @@ impl Links {
         let Some(slot) = slots.get_mut(phone).filter(|slot| slot.attempt == attempt) else { return };
         slot.running = false;
         slot.outbox = None;
+        slot.screen = None;
         let linked = slot.link.state == State::Linked;
         match result {
             Ok(()) => {
@@ -312,6 +375,33 @@ impl Links {
         }
     }
 
+    /// The phone through the server. A server that is full, away or done with this PC never stops the search for the
+    /// phone on the local network, which goes on next to this.
+    async fn through_relay(&self, phone: &str, relay: &Device, key: [u8; 32]) -> Connected {
+        let mut failures = 0;
+        loop {
+            let trouble = match relay.connect(Role::Pc, &key).await {
+                Ok(remote) => {
+                    if let Some(slot) = self.slots.lock().unwrap().get_mut(phone) {
+                        slot.link.limited = remote.limited;
+                        slot.door = remote.door;
+                    }
+                    return (remote.socket, remote.transport);
+                }
+                Err(trouble) => trouble,
+            };
+            log::debug!("No link to phone {phone} through the server: {}", trouble.text());
+            self.update(phone, |link| {
+                link.state = State::Waiting;
+                link.trouble = Some(trouble.text());
+            });
+            let Some(wait) = trouble.wait() else { return std::future::pending().await };
+            let least = Duration::from_secs(RELAY_WAITS[failures.min(RELAY_WAITS.len() - 1)]);
+            failures += 1;
+            tokio::time::sleep(wait.max(least)).await;
+        }
+    }
+
     async fn run(&self, phone: &str, discovery: &Discovery, relay: Option<Device>, key: [u8; 32], mut outbox: UnboundedReceiver<Message>) -> Result<(), String> {
         let connection = async {
             match self.probe(phone, discovery, key).await {
@@ -319,7 +409,7 @@ impl Links {
                 Err(e) if relay.is_none() => Err(e),
                 Err(_) => tokio::select! {
                     lan = self.rediscover(phone, discovery, key) => Ok(lan),
-                    result = relay.as_ref().unwrap().connect(lumen_link::relay::Role::Pc, &key) => result.map_err(String::from),
+                    remote = self.through_relay(phone, relay.as_ref().unwrap(), key) => Ok(remote),
                 }
             }
         };
@@ -343,10 +433,18 @@ impl Links {
     async fn exchange(&self, phone: &str, (mut ws, mut session): Connected, outbox: &mut UnboundedReceiver<Message>) -> Result<(), String> {
         let remote = session.remote();
         let started = Instant::now();
+        if let Some(slot) = self.slots.lock().unwrap().get_mut(phone) {
+            // Ends the viewer of an earlier remote link; it goes on over the new one.
+            slot.screen = None;
+            slot.link.hello = None;
+        }
         self.update(phone, |link| {
             link.state = State::Linked;
+            link.trouble = None;
             link.remote = remote;
+            link.limited &= remote;
         });
+        let limited = self.get(phone).is_some_and(|link| link.limited);
         let wants = *self.wants.lock().unwrap();
         for message in [Message::Hello(self.hello.clone()), Message::Wants(wants)] {
             send(&mut ws, &mut session, &message).await?;
@@ -378,6 +476,7 @@ impl Links {
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
                                 self.store.phone_looks(phone, &hello.model, hello.look.as_ref());
                                 self.update(phone, |link| link.hello = Some(hello));
+                                self.hand_over(phone);
                                 if resume {
                                     self.send(phone, Message::Speaker { on: true });
                                 }
@@ -390,6 +489,13 @@ impl Links {
                                 } else {
                                     listening = None;
                                     self.update(phone, |link| link.speaker = false);
+                                }
+                            }
+                            // The person turned on Remote Link on the phone. Never taken through a server.
+                            Ok(Message::Remote { server, code }) if !remote => self.join(phone, server, code),
+                            Ok(Message::Screen { data }) => {
+                                if let Some(screen) = self.slots.lock().unwrap().get(phone).and_then(|slot| slot.screen.as_ref()) {
+                                    let _ = screen.send(data);
                                 }
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
@@ -408,6 +514,10 @@ impl Links {
                         let _ = ws.close(None).await;
                         return Ok(());
                     };
+                    if limited && message == (Message::Speaker { on: true }) {
+                        self.update(phone, |link| link.speaker = false);
+                        continue;
+                    }
                     if let Message::Speaker { on } = message {
                         let surround = self.get(phone).and_then(|link| link.hello).is_some_and(|hello| hello.can(features::SURROUND));
                         listening = on.then(|| self.sound.listen(surround));
@@ -448,6 +558,50 @@ impl Links {
         let slots = self.slots.lock().unwrap();
         let Some(slot) = slots.get(phone).filter(|slot| slot.link.state == State::Linked) else { return false };
         slot.outbox.as_ref().is_some_and(|outbox| outbox.send(message).is_ok())
+    }
+
+    /// A line to the screen of a phone on another network, for one viewer. Ends the line before it.
+    pub fn screen(self: &Arc<Self>, phone: &str) -> Option<ScreenLine> {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = slots.get_mut(phone).filter(|slot| slot.link.shows_screen())?;
+        let door = slot.door.clone()?;
+        let (screen, said) = unbounded_channel();
+        slot.screen = Some(screen);
+        Some(ScreenLine { links: Arc::clone(self), phone: phone.into(), said, door })
+    }
+
+    /// Gives the phone the code that enrolls it on the same server, now or once it is on the local network.
+    pub fn share_remote(&self, phone: &str, server: &str, code: String) {
+        let partner = Partner { server: server.into(), code, made: Instant::now() };
+        self.partners.lock().unwrap().insert(phone.into(), partner);
+        self.hand_over(phone);
+    }
+
+    fn hand_over(&self, phone: &str) {
+        if !self.get(phone).is_some_and(|link| !link.remote && link.can(features::REMOTE)) {
+            return;
+        }
+        let Some(partner) = self.partners.lock().unwrap().remove(phone) else { return };
+        if partner.made.elapsed() < PARTNER_CODE_LASTS {
+            self.send(phone, Message::Remote { server: partner.server, code: partner.code });
+        }
+    }
+
+    /// Enrolls this PC with the code of a phone that signed in.
+    fn join(&self, phone: &str, server: String, code: String) {
+        let (store, phone) = (self.store.clone(), phone.to_string());
+        let Some(key) = store.get().phones.get(&phone).and_then(|saved| lumen_link::link_key(&saved.key)) else { return };
+        tokio::spawn(async move {
+            match Device::enroll(&server, &code, Role::Pc, &key).await {
+                Ok(device) => store.update(|settings| {
+                    // Unless the phone was saved again in the meantime.
+                    if let Some(saved) = settings.phones.get_mut(&phone).filter(|saved| lumen_link::link_key(&saved.key) == Some(key)) {
+                        saved.relay = Some(device);
+                    }
+                }),
+                Err(error) => log::info!("Could not follow phone {phone} to its server: {error}"),
+            }
+        });
     }
 
     /// Makes `phone` this PC's speaker, or stops that. The PC keeps playing on its own device too.
@@ -513,7 +667,16 @@ fn stalled_audio_drops_samples_until_the_phone_catches_up() {
 const REFUSED: &str = "refused";
 
 async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut Transport, message: &Message) -> Result<(), String> {
-    match tokio::time::timeout(SEND_TIMEOUT, ws.send(Frame::binary(session.seal(message).map_err(|e| e.to_string())?))).await {
+    let frame = match session.seal(message) {
+        Ok(frame) => frame,
+        // The server takes smaller messages than the local network does: a large copied picture stays here.
+        Err(LinkError::TooBig) => {
+            log::info!("Left out a message that is too large to send");
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    match tokio::time::timeout(SEND_TIMEOUT, ws.send(Frame::binary(frame))).await {
         Ok(result) => result.map_err(|error| error.to_string()),
         Err(_) => Err("the phone takes no more data".into()),
     }

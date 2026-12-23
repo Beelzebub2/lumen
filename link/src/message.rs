@@ -15,6 +15,8 @@ pub mod features {
     pub const NOTIFICATIONS: &str = "notifications";
     /// Copied text goes both ways.
     pub const CLIPBOARD: &str = "clipboard";
+    /// This side also takes copied pictures. One without it never gets them: it would read them as empty text.
+    pub const PICTURES: &str = "pictures";
     /// The phone sends its battery and Do Not Disturb.
     pub const STATUS: &str = "status";
     /// The phone rings when asked, to be found.
@@ -23,6 +25,10 @@ pub mod features {
     pub const SPEAKER: &str = "speaker";
     /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
     pub const SURROUND: &str = "surround";
+    /// This side can take a `remote` message.
+    pub const REMOTE: &str = "remote";
+    /// This phone shows its screen away from home too.
+    pub const SCREEN: &str = "screen";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,7 +41,7 @@ pub enum Message {
     Wants(Wants),
     /// From the phone: battery and Do Not Disturb, sent when they change.
     Status(Status),
-    /// Copied text, either way.
+    /// Copied text, or a copied picture, either way.
     Clip(Clip),
     /// From the phone: a notification was posted or updated (the same `key` again).
     Notification(Notification),
@@ -67,6 +73,12 @@ pub enum Message {
     /// One packet with its channel count. Link v2 encrypts both fields as binary.
     #[serde(skip)]
     Opus { data: Vec<u8>, channels: u8 },
+    /// Either way, only on the local network: the sender turned on Remote Link. `code` enrolls the other side on the
+    /// same server, once, so that the person signs in on one device only.
+    Remote { server: String, code: String },
+    /// Either way, away from home: what the viewer and the phone say to each other on the local network over the
+    /// screen's own connection (hello, offer, answer, ice, bye).
+    Screen { data: serde_json::Value },
     Ping,
     Pong,
     /// A message this side does not know.
@@ -145,6 +157,31 @@ pub struct Clip {
     pub text: String,
     /// The text looks like a password or a code: keep it out of clipboard history.
     pub sensitive: bool,
+    /// A copied picture instead of text: a PNG or JPEG of at most `MAX_PICTURE` bytes, in base64. Only for a side
+    /// that takes `pictures`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+impl Clip {
+    pub fn text(text: impl Into<String>, sensitive: bool) -> Clip {
+        Clip { text: text.into(), sensitive, picture: None }
+    }
+
+    /// `None` when `file` is no picture that can be sent.
+    pub fn picture(file: &[u8], sensitive: bool) -> Option<Clip> {
+        is_picture(file).then(|| Clip { text: String::new(), sensitive, picture: Some(base64::encode(file)) })
+    }
+
+    /// The picture's file, when there is one and it is what it should be.
+    pub fn picture_file(&self) -> Option<Vec<u8>> {
+        base64::decode(self.picture.as_deref()?).filter(|file| is_picture(file))
+    }
+}
+
+/// Whether `file` starts like a PNG or a JPEG and is small enough to send.
+fn is_picture(file: &[u8]) -> bool {
+    file.len() <= crate::MAX_PICTURE && (file.starts_with(b"\x89PNG\r\n\x1a\n") || file.starts_with(b"\xff\xd8\xff"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +217,7 @@ pub struct Action {
     pub reply: bool,
 }
 
-/// Standard base64, for icons.
+/// Standard base64, for icons, pictures and sound.
 pub mod base64 {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -244,6 +281,31 @@ mod tests {
         let text = |channels| serde_json::to_string(&Message::Sound { data: "+P/+".into(), channels }).unwrap();
         assert_eq!(text(2), r#"{"type":"sound","data":"+P/+"}"#);
         assert_eq!(text(6), r#"{"type":"sound","data":"+P/+","channels":6}"#);
+    }
+
+    #[test]
+    fn a_copied_picture_goes_there_and_back() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let clip = Clip::picture(png, false).unwrap();
+        let json = serde_json::to_string(&Message::Clip(clip.clone())).unwrap();
+        assert_eq!(serde_json::from_str::<Message>(&json).unwrap(), Message::Clip(clip.clone()));
+        assert_eq!(clip.picture_file().as_deref(), Some(&png[..]));
+        assert!(Clip::picture(b"\xff\xd8\xff\xe0rest", false).is_some(), "a JPEG");
+        assert_eq!(Clip::picture(b"GIF89a", false), None, "another format");
+        assert_eq!(Clip { picture: Some("no picture".into()), ..Clip::default() }.picture_file(), None);
+        // Text reads as it always did, for apps that know nothing of pictures.
+        let json = serde_json::to_string(&Message::Clip(Clip::text("hi", true))).unwrap();
+        assert_eq!(json, r#"{"type":"clip","text":"hi","sensitive":true}"#);
+    }
+
+    #[test]
+    fn the_largest_picture_fits_in_a_message() {
+        let mut file = b"\xff\xd8\xff".to_vec();
+        file.resize(crate::MAX_PICTURE, 7);
+        let clip = Clip::picture(&file, true).unwrap();
+        assert!(serde_json::to_vec(&Message::Clip(clip)).unwrap().len() <= crate::MAX_MESSAGE);
+        file.push(7);
+        assert_eq!(Clip::picture(&file, true), None);
     }
 
     #[test]

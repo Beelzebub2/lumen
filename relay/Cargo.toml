@@ -11,6 +11,14 @@ futures-util = { version = "0.3", features = ["sink"] }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+hmac = "0.13"
+# Only ever talks to GitHub, to check who signs in.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 qrcode = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+tokio-tungstenite = { version = "0.30", default-features = false }
+lumen-link = { path = "../link", features = ["loopback"] }

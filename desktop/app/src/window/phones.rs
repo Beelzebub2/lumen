@@ -45,11 +45,33 @@ pub struct List {
     settings: Settings,
 }
 
+/// Turning on Remote Link for one phone.
 #[derive(Default)]
 struct RemoteForm {
+    /// The person wants a server other than Lumen's.
+    own: bool,
     url: String,
     token: String,
-    result: Arc<std::sync::Mutex<Option<&'static str>>>,
+    setup: Arc<std::sync::Mutex<Setup>>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
+#[derive(Clone, Default)]
+enum Setup {
+    #[default]
+    Idle,
+    Starting,
+    /// Waits for the person to type this code on GitHub's page.
+    Code(String),
+    Failed(&'static str),
+}
+
+impl Drop for RemoteForm {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
 }
 
 pub struct Phones {
@@ -382,10 +404,19 @@ impl Phones {
     fn remote_options(&mut self, ui: &mut Ui, card: &mut Card, id: &str, saved: &SavedPhone, enabled: bool, requests: &mut Vec<Request>) {
         let control = format!("remote-{id}");
         if let Some(device) = &saved.relay {
-            if let Some(on) = card.switch(ui, &control, "Remote Link", &device.server, device.enabled, enabled) {
+            let detail = format!("Away from home, this phone links through {}.", device.place());
+            if let Some(on) = card.switch(ui, &control, "Remote Link", &detail, device.enabled, enabled) {
                 self.shared.store.update(|settings| {
                     if let Some(device) = settings.phones.get_mut(id).and_then(|phone| phone.relay.as_mut()) {
                         device.enabled = on;
+                    }
+                });
+                requests.push(Request::Changed);
+            }
+            if card.button(ui, &format!("{control}-change"), "Server", "Sign in again, or pick another server.", "Change", enabled) {
+                self.shared.store.update(|settings| {
+                    if let Some(phone) = settings.phones.get_mut(id) {
+                        phone.relay = None;
                     }
                 });
                 requests.push(Request::Changed);
@@ -394,48 +425,102 @@ impl Phones {
         }
 
         let form = self.remote.entry(id.to_owned()).or_default();
-        let result = *form.result.lock().unwrap();
-        let pending = result == Some("Enrolling…");
-        let ready = enabled && !pending && !form.token.trim().is_empty() && !form.url.trim().is_empty();
-        let detail = result.unwrap_or("Use your own relay away from Wi-Fi. Each device needs its own token.");
-        let enroll = card.button(ui, &control, "Remote Link", detail, "Enroll", ready);
-        let row = card.row(ui, 112.0);
-        for (index, (value, hint)) in [(&mut form.url, "Relay server URL (https://…)"), (&mut form.token, "Single-use token")].into_iter().enumerate() {
-            let field = Rect::from_min_size(row.min + vec2(14.0, 14.0 + index as f32 * 46.0), vec2(row.width() - 28.0, 38.0));
-            let edit = egui::TextEdit::singleline(value)
-                .id_salt((id, hint))
-                .hint_text(hint)
-                .password(index == 1)
-                .interactive(!pending)
-                .font(theme::regular(14.0))
-                .char_limit(512)
-                .desired_width(field.width())
-                .frame(egui::Frame::new().fill(WELL).stroke(Stroke::new(1.0, HAIRLINE)).corner_radius(CornerRadius::same(11)).inner_margin(egui::Margin::symmetric(12, 9)));
-            let response = ui.new_child(egui::UiBuilder::new().max_rect(field)).put(field, edit);
-            widgets::focus_ring(ui, &response, field, 11);
+        let setup = form.setup.lock().unwrap().clone();
+        if let Setup::Code(code) = &setup {
+            let detail = "Sign in there and type this code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.";
+            if card.button(ui, &control, &format!("GitHub code: {code}"), detail, "Copy and open GitHub", true) {
+                ui.ctx().copy_text(code.clone());
+                crate::system::open_page(lumen_link::relay::SIGN_IN_PAGE);
+            }
+            if card.button(ui, &format!("{control}-cancel"), "Waiting for GitHub", "This goes on by itself once you are done there.", "Cancel", true) {
+                if let Some(task) = form.task.take() {
+                    task.abort();
+                }
+                *form.setup.lock().unwrap() = Setup::Idle;
+            }
+            return;
         }
-        if !enroll {
+        let pending = matches!(setup, Setup::Starting);
+        let detail = match setup {
+            Setup::Starting => "One moment…",
+            Setup::Failed(why) => why,
+            _ if form.own => "Reach this phone away from home through a server of your choice.",
+            _ => "Reach this phone away from home through Lumen's server, encrypted between your devices. Needs a GitHub account.",
+        };
+        let ready = enabled && !pending && (!form.own || !form.url.trim().is_empty());
+        let start = card.button(ui, &control, "Remote Link", detail, "Turn on", ready);
+        if let Some(own) = card.switch(ui, &format!("{control}-own"), "Use another server", "Your own, or one a friend runs.", form.own, enabled && !pending) {
+            form.own = own;
+            *form.setup.lock().unwrap() = Setup::Idle;
+        }
+        if form.own {
+            let row = card.row(ui, 112.0);
+            let fields = [(&mut form.url, "Server address (https://…)"), (&mut form.token, "Code from its owner, if you got one")];
+            for (index, (value, hint)) in fields.into_iter().enumerate() {
+                let field = Rect::from_min_size(row.min + vec2(14.0, 14.0 + index as f32 * 46.0), vec2(row.width() - 28.0, 38.0));
+                let edit = egui::TextEdit::singleline(value)
+                    .id_salt((id, hint))
+                    .hint_text(hint)
+                    .password(index == 1)
+                    .interactive(!pending)
+                    .font(theme::regular(14.0))
+                    .char_limit(512)
+                    .desired_width(field.width())
+                    .frame(egui::Frame::new().fill(WELL).stroke(Stroke::new(1.0, HAIRLINE)).corner_radius(CornerRadius::same(11)).inner_margin(egui::Margin::symmetric(12, 9)));
+                let response = ui.new_child(egui::UiBuilder::new().max_rect(field)).put(field, edit);
+                // The hint disappears once something is typed, and is no name for a screen reader.
+                response.widget_info(|| WidgetInfo::labeled(Role::TextInput, !pending, hint));
+                widgets::focus_ring(ui, &response, field, 11);
+            }
+        }
+        if !start {
             return;
         }
         let Some(key) = lumen_link::link_key(&saved.key) else { return };
-        let (url, token) = (form.url.clone(), std::mem::take(&mut form.token));
-        let (target, result) = (id.to_owned(), form.result.clone());
-        let store = self.shared.store.clone();
+        let (url, token) = if form.own {
+            (form.url.trim().to_string(), std::mem::take(&mut form.token))
+        } else {
+            (lumen_link::remote::OUR_SERVER.to_string(), String::new())
+        };
+        let (target, setup) = (id.to_owned(), form.setup.clone());
+        let (store, links) = (self.shared.store.clone(), self.shared.links.clone());
         let (proxy, window) = (self.shared.proxy.clone(), self.window_id);
-        *result.lock().unwrap() = Some("Enrolling…");
+        *setup.lock().unwrap() = Setup::Starting;
         ui.ctx().request_repaint();
-        self.shared.runtime.spawn(async move {
-            let outcome = lumen_link::remote::Device::enroll(&url, &token, lumen_link::relay::Role::Pc, &key).await;
-            match outcome {
-                Ok(device) => store.update(|settings| {
-                    if let Some(phone) = settings.phones.get_mut(&target).filter(|p| lumen_link::link_key(&p.key) == Some(key)) {
-                        phone.relay = Some(device);
+        let task = self.shared.runtime.spawn(async move {
+            use lumen_link::{relay::Role, remote::Device};
+            let wake = || {
+                let _ = proxy.send_event(UserEvent::Wake(window));
+            };
+            let result = if token.trim().is_empty() {
+                let show = |code, _| {
+                    *setup.lock().unwrap() = Setup::Code(code);
+                    wake();
+                };
+                Device::sign_in(&url, Role::Pc, &key, show).await.map(|(device, code)| (device, Some(code)))
+            } else {
+                Device::enroll(&url, &token, Role::Pc, &key).await.map(|device| (device, None))
+            };
+            match result {
+                Ok((device, code)) => {
+                    let server = device.server.clone();
+                    let mut kept = false;
+                    store.update(|settings| {
+                        if let Some(phone) = settings.phones.get_mut(&target).filter(|p| lumen_link::link_key(&p.key) == Some(key)) {
+                            phone.relay = Some(device);
+                            kept = true;
+                        }
+                    });
+                    if let (true, Some(code)) = (kept, code) {
+                        links.share_remote(&target, &server, code);
                     }
-                }),
-                Err(error) => *result.lock().unwrap() = Some(error),
+                    *setup.lock().unwrap() = Setup::Idle;
+                }
+                Err(error) => *setup.lock().unwrap() = Setup::Failed(error),
             }
-            let _ = proxy.send_event(UserEvent::Wake(window));
+            wake();
         });
+        form.task = Some(task.abort_handle());
     }
 }
 
@@ -451,6 +536,15 @@ enum Act {
 fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &List, is_open: bool, expanded: bool, requests: &mut Vec<Request>) -> bool {
     let base = Id::unique(("phone", &row.id));
     let live = row.live.is_some();
+    // A phone on another network can show its screen over the internet.
+    let away = link.is_some_and(PhoneLink::shows_screen).then(|| Phone {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        address: String::new(),
+        via: Via::Added,
+        live: false,
+        link: true,
+    });
     let status = status(row, link, &list.settings, is_open);
     ui.interact(rect, base, Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {status}", row.name)));
 
@@ -510,7 +604,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
     let y = rect.max.y - 16.0 - 36.0;
     let more = Rect::from_min_size(pos2(right - 36.0, y), vec2(36.0, 36.0));
     let mut x = left;
-    if let Some(phone) = &row.live {
+    if let Some(phone) = row.live.as_ref().or(away.as_ref()) {
         let (label, kind) = if is_open { ("Show screen", Kind::Ghost) } else { ("Open screen", Kind::Primary) };
         let look = Look::small(kind);
         let width = widgets::button_width(ui, label, &look);
@@ -536,7 +630,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
     // Labels, while they fit beside each other; icons alone otherwise.
     let widths: f32 = acts.iter().map(|(_, _, label, _, _)| widgets::action_width(ui, label) + 8.0).sum();
     let labelled = x + widths <= more.min.x;
-    let nothing_to_do = acts.is_empty() && !live;
+    let nothing_to_do = acts.is_empty() && !live && away.is_none();
     for (index, (act, icon, label, hint, on)) in acts.into_iter().enumerate() {
         let width = if labelled { widgets::action_width(ui, label) } else { 36.0 };
         let button = Rect::from_min_size(pos2(x, y), vec2(width, 36.0));
@@ -589,7 +683,10 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
         Some(LinkState::Failed(_)) => return "Could not link; trying again".into(),
         Some(LinkState::Connecting) => return "Linking…".into(),
         Some(LinkState::Linked) => parts.push(if link.is_some_and(|link| link.remote) { "Linked remotely" } else { "Linked" }),
-        Some(LinkState::Waiting) | None if linking => parts.push("Not on this network"),
+        Some(LinkState::Waiting) | None if linking => match link.and_then(|link| link.trouble) {
+            Some(trouble) => return trouble.into(),
+            None => parts.push("Not on this network"),
+        },
         _ => parts.push("Saved, not linked"),
     }
     if plays {
@@ -662,7 +759,7 @@ mod tests {
     }
 
     fn link(state: LinkState) -> PhoneLink {
-        PhoneLink { state, remote: false, hello: None, status: None, speaker: false }
+        PhoneLink { state, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false }
     }
 
     #[test]

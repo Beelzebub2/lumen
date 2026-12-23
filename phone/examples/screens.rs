@@ -9,8 +9,9 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
-use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
+use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
 use lumen_link::message::Look;
+use lumen_link::remote::{Device, Trouble, OUR_SERVER};
 
 /// Pixels a point takes, as on a sharp phone.
 const SCALE: f32 = 2.0;
@@ -67,6 +68,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut away = View { linked: Vec::new(), ..home.clone() };
     away.settings.link = false;
     away.settings.pcs.push(pc("d", "Office", 900_000_000));
+    let clipboard_setup = View { control: Control::Setup, restricted_settings: true, ..home.clone() };
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
     let checked = |check| View { check, ..home.clone() };
@@ -78,6 +80,12 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     picking.settings.picked_apps = [("c".to_string(), "Messages".to_string()), ("k".to_string(), "Tasks".to_string())].into();
     let mut quiet = listing.clone();
     quiet.settings.notifications = false;
+
+    let mut remote = home.clone();
+    let device = serde_json::json!({ "server": OUR_SERVER, "mailbox": "", "seed": vec![0; 32], "enabled": true });
+    remote.settings.relays = [("a".to_string(), serde_json::from_value::<Device>(device).unwrap())].into();
+    let remotely = |state| View { remote: [("a".to_string(), state)].into(), ..home.clone() };
+    let trouble = View { remote: [("a".to_string(), Remote::Trouble(Trouble::Full.text()))].into(), ..remote.clone() };
 
     use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
     vec![
@@ -95,6 +103,11 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("control", vec![Settings, Screen::Control], home.clone()),
         ("control-setup", vec![Settings, Screen::Control], unlinked.clone()),
         ("pcs", vec![Settings, Pcs], home.clone()),
+        ("pcs-remote", vec![Settings, Pcs], remote),
+        ("pcs-remote-starting", vec![Settings, Pcs], remotely(Remote::Starting)),
+        ("pcs-remote-code", vec![Settings, Pcs], remotely(Remote::Code("WDJB-MJHT".into()))),
+        ("pcs-remote-failed", vec![Settings, Pcs], remotely(Remote::Failed(lumen_link::relay::SignInFailure::NewAccount.text()))),
+        ("pcs-remote-trouble", vec![Settings, Pcs], trouble),
         ("pcs-none", vec![Settings, Pcs], fresh),
         ("link", vec![Settings, Link], home.clone()),
         ("link-off", vec![Settings, Link], unlinked),
@@ -104,6 +117,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("apps-quiet", vec![Settings, Notifications, Apps], quiet),
         ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
+        ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
         ("about-failed", vec![Settings, About], checked(Check::Failed)),

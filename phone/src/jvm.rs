@@ -66,6 +66,17 @@ pub fn call(method: &str, signature: &str, args: &[JValue]) -> bool {
     .is_some()
 }
 
+/// Calls a static method of Bridge that takes only texts and returns nothing.
+pub fn call_texts(method: &str, texts: &[&str]) {
+    with_env(|env| {
+        let class = bridge(env)?;
+        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
+        let args: Vec<_> = texts.iter().map(|text| JValue::Object(text)).collect();
+        env.call_static_method(class, method, format!("({})V", "Ljava/lang/String;".repeat(args.len())), &args)?;
+        Ok(())
+    });
+}
+
 /// Calls a static method of Bridge that returns a boolean.
 pub fn call_bool(method: &str, signature: &str, args: &[JValue]) -> Option<bool> {
     with_env(|env| {

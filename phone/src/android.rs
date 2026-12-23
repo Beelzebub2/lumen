@@ -397,14 +397,14 @@ impl Phone {
             }
             (Some(Action::Stop), Some(_)) => crate::share::stop(),
             (Some(Action::Change(change)), Some(core)) => core.change_settings(change),
-            (Some(Action::Enroll(pc)), _) => {
-                jvm::with_env(|env| {
-                    let class = jvm::bridge(env)?;
-                    let pc = env.new_string(pc)?;
-                    env.call_static_method(class, "remoteDialog", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&pc)])?;
-                    Ok(())
-                });
+            (Some(Action::RemoteOn(pc)), Some(core)) => crate::remote::turn_on_ours(core, pc),
+            (Some(Action::RemoteElsewhere(pc)), _) => {
+                jvm::call_texts("remoteDialog", &[&pc]);
             }
+            (Some(Action::RemoteCode(code)), _) => {
+                jvm::call_texts("openSignIn", &[&code, lumen_link::relay::SIGN_IN_PAGE]);
+            }
+            (Some(Action::RemoteCancel(pc)), Some(core)) => crate::remote::cancel(core, &pc),
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
                 self.said = None;
@@ -412,12 +412,12 @@ impl Phone {
             }
             (Some(Action::CopyLink), Some(core)) => {
                 if let Some(url) = core.url() {
-                    call_with_texts("copyLink", &[&url]);
+                    jvm::call_texts("copyLink", &[&url]);
                 }
             }
             (Some(Action::SendLink), Some(core)) => {
                 if let Some(url) = core.url() {
-                    call_with_texts("sendLink", &[&url, &core.store.get().pin]);
+                    jvm::call_texts("sendLink", &[&url, &core.store.get().pin]);
                 }
             }
             (Some(Action::Play(pc)), Some(core)) => crate::speaker::tell(core, &pc, true),
@@ -463,17 +463,6 @@ fn size(window: &NativeWindow) -> Option<[NonZeroU32; 2]> {
     Some([side(window.width())?, side(window.height())?])
 }
 
-/// Calls a method of Bridge that takes only texts.
-fn call_with_texts(method: &str, texts: &[&str]) {
-    jvm::with_env(|env| {
-        let class = jvm::bridge(env)?;
-        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
-        let args: Vec<_> = texts.iter().map(|text| jni::objects::JValue::Object(text)).collect();
-        env.call_static_method(class, method, format!("({})V", "Ljava/lang/String;".repeat(args.len())), &args)?;
-        Ok(())
-    });
-}
-
 /// What the screens show, read from the core.
 fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
@@ -497,6 +486,7 @@ fn screen_view(said: Said) -> View {
         status: core.link_state().status,
         notification_access: said.notification_access,
         apps: apps::read(),
+        remote: state.remote,
         max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
         look: None,

@@ -38,6 +38,9 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
-# For `examples/screens.rs`, which draws the screens into pictures.
 [dev-dependencies]
+# For `examples/screens.rs`, which draws the screens into pictures.
 png = "0.18"
+# For the tests of `peer`, which otherwise runs only on the phone.
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
