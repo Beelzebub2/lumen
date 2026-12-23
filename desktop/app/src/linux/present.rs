@@ -145,12 +145,12 @@ impl Presenter {
     /// Starts sending `item` to the phone through `commands`. `wake` runs when the captured window closes.
     pub fn start(_gpu: &Arc<Gpu>, item: Item, commands: UnboundedSender<Command>, wake: impl Fn() + Send + Sync + 'static) -> Result<Presenter, Failure> {
         let Item { remote, node, screen, session } = item;
-        let source = format!("pipewiresrc name=source fd={} path={node} do-timestamp=true always-copy=true keepalive-time=250", remote.as_raw_fd());
+        let source = format!("pipewiresrc name=source fd={} path={node} do-timestamp=true always-copy=true", remote.as_raw_fd());
         let mut problem = "no H.264 encoder is installed".to_string();
         let opened = ENCODERS.iter().filter(|encoder| has(encoder.name)).find_map(|encoder| {
             encoder.ready().and_then(|()| open(&source, encoder)).inspect_err(|error| problem = format!("{}: {error}", encoder.name)).ok()
         });
-        let (pipeline, output) = opened.ok_or(Failure { message: "Could not send this PC to the phone", detail: problem })?;
+        let (pipeline, output, pace) = opened.ok_or(Failure { message: "Could not send this PC to the phone", detail: problem })?;
 
         output.set_callbacks(
             AppSinkCallbacks::builder()
@@ -164,7 +164,7 @@ impl Presenter {
                 .build(),
         );
         if let Err(error) = pipeline.set_state(gst::State::Playing) {
-            let detail = problem_of(&pipeline, Duration::ZERO).unwrap_or(error.to_string());
+            let detail = problem_of(&pipeline, Duration::from_millis(300)).unwrap_or(error.to_string());
             let _ = pipeline.set_state(gst::State::Null);
             return Err(Failure { message: "Could not capture this PC", detail });
         }
@@ -202,9 +202,10 @@ impl Presenter {
             let (pipeline, stop) = (pipeline.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    if let Some(problem) = problem_of(&pipeline, Duration::from_millis(250)) {
+                    if let Some(problem) = problem_of(&pipeline, STILL / 4) {
                         return gone(&problem);
                     }
+                    pace.repeat(&pipeline);
                 }
             });
         }
@@ -242,11 +243,53 @@ fn problem_of(pipeline: &gst::Pipeline, wait: Duration) -> Option<String> {
     })
 }
 
+/// How long the captured picture may stay the same before it is sent again.
+const STILL: Duration = Duration::from_millis(250);
+
+/// Sets the pace of the captured pictures. The desktop sends one whenever something changes: more than the phone wants
+/// while things move, and none while they don't, when the phone still needs some to get a sharp picture, or to start
+/// from after it lost one. GStreamer's own ways can't be used: `videorate` ends the program when the desktop names no
+/// fixed rate, and in PipeWire 1.0 the pictures `keepalive-time` repeats get a time hours ahead that nothing comes after.
+struct Pace {
+    pad: gst::Pad,
+    last: Arc<Mutex<Option<Last>>>,
+}
+
+struct Last {
+    picture: gst::Buffer,
+    /// When a picture was sent last.
+    sent: Instant,
+    /// This one was not sent, as it came too soon after the one before.
+    waiting: bool,
+}
+
+impl Pace {
+    /// Whether a new picture may go on now.
+    fn takes(last: &mut Option<Last>, picture: &gst::Buffer) -> bool {
+        let every = Duration::from_micros(1_000_000 / u64::from(FPS)) - Duration::from_millis(1);
+        let sent = last.as_ref().map(|last| last.sent).filter(|sent| sent.elapsed() < every);
+        *last = Some(Last { picture: picture.clone(), sent: sent.unwrap_or_else(Instant::now), waiting: sent.is_some() });
+        sent.is_none()
+    }
+
+    /// Sends the last picture again if none came for a while, or if it had to wait.
+    fn repeat(&self, pipeline: &gst::Pipeline) {
+        // Held until it is sent, so a picture of another shape can't come in between.
+        let mut last = self.last.lock().unwrap();
+        let Some(last) = last.as_mut().filter(|last| last.waiting || last.sent.elapsed() >= STILL) else { return };
+        let (Some(next), Some(now)) = (self.pad.peer(), pipeline.current_running_time()) else { return };
+        let mut picture = last.picture.copy();
+        picture.make_mut().set_pts(now);
+        (last.sent, last.waiting) = (Instant::now(), false);
+        let _ = next.chain(picture);
+    }
+}
+
 impl Codec {
     /// Whether it works here. Graphics cards and drivers differ in what they can encode, and some only say so at the
     /// first picture.
     fn ready(&self) -> Result<(), String> {
-        let (pipeline, output) = open("videotestsrc num-buffers=1 ! video/x-raw,format=BGRx,width=1280,height=720,framerate=60/1 ! identity name=source", self)?;
+        let (pipeline, output, _) = open("videotestsrc num-buffers=1 ! video/x-raw,format=BGRx,width=1280,height=720,framerate=60/1 ! identity name=source", self)?;
         let started = pipeline.set_state(gst::State::Playing).map_err(|error| error.to_string());
         let picture = started.and_then(|_| output.try_pull_sample(gst::ClockTime::from_seconds(3)).ok_or("it gave no picture".into()));
         let result = picture.map(drop).map_err(|error| problem_of(&pipeline, Duration::ZERO).unwrap_or(error));
@@ -265,10 +308,10 @@ impl Codec {
 }
 
 /// Everything between the captured pictures and the phone.
-fn open(source: &str, encoder: &Codec) -> Result<(gst::Pipeline, AppSink), String> {
+fn open(source: &str, encoder: &Codec) -> Result<(gst::Pipeline, AppSink, Pace), String> {
     // A window that changes its shape is fitted into the size it began with.
     let text = format!(
-        "{source} ! videorate skip-to-first=true drop-only=true max-rate={FPS} ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream \
+        "{source} ! video/x-raw ! capssetter caps=video/x-raw,framerate={FPS}/1 ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream \
          ! videoconvertscale add-borders=true n-threads=4 ! capsfilter name=size caps=video/x-raw \
          ! {} ! video/x-h264,profile=constrained-baseline ! h264parse config-interval=-1 \
          ! appsink name=out sync=false max-buffers={FPS} caps=video/x-h264,stream-format=byte-stream,alignment=au",
@@ -278,9 +321,15 @@ fn open(source: &str, encoder: &Codec) -> Result<(gst::Pipeline, AppSink), Strin
     let output = pipeline.by_name("out").and_then(|out| out.downcast::<AppSink>().ok()).ok_or("no output")?;
     let size = pipeline.by_name("size").ok_or("no size")?;
     let first = pipeline.by_name("source").and_then(|source| source.static_pad("src")).ok_or("no source")?;
+    let pace = Pace { pad: first.clone(), last: Arc::default() };
     let known = Mutex::new(false);
-    first.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+    let last = Arc::clone(&pace.last);
+    first.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER, move |_, info| {
+        if let Some(picture) = info.buffer() {
+            return if Pace::takes(&mut last.lock().unwrap(), picture) { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop };
+        }
         if let Some(gst::EventView::Caps(caps)) = info.event().map(|event| event.view()) {
+            *last.lock().unwrap() = None;
             let shape = caps.caps().structure(0).and_then(|shape| Some((shape.get::<i32>("width").ok()?, shape.get::<i32>("height").ok()?)));
             let mut known = known.lock().unwrap();
             if let (Some((width, height)), false) = (shape, *known) {
@@ -297,7 +346,7 @@ fn open(source: &str, encoder: &Codec) -> Result<(gst::Pipeline, AppSink), Strin
         }
         gst::PadProbeReturn::Ok
     });
-    Ok((pipeline, output))
+    Ok((pipeline, output, pace))
 }
 
 #[cfg(test)]
@@ -321,7 +370,7 @@ mod tests {
             tried += 1;
             let source = "videotestsrc name=source is-live=true num-buffers=30 ! video/x-raw,format=BGRx,width=1001,height=777,framerate=60/1";
             let source = source.replace("videotestsrc name=source", "videotestsrc").replace("framerate=60/1", "framerate=60/1 ! identity name=source");
-            let (pipeline, output) = open(&source, encoder).unwrap();
+            let (pipeline, output, _) = open(&source, encoder).unwrap();
             pipeline.set_state(gst::State::Playing).unwrap();
             let sample = output.try_pull_sample(gst::ClockTime::from_seconds(5));
             let sample = sample.unwrap_or_else(|| panic!("{}: {:?}", encoder.name, problem_of(&pipeline, Duration::ZERO)));
@@ -339,5 +388,34 @@ mod tests {
             pipeline.set_state(gst::State::Null).unwrap();
         }
         eprintln!("{tried} encoders work here");
+    }
+
+    #[test]
+    fn a_still_screen_keeps_coming() {
+        crate::media::h264::startup();
+        let Some(encoder) = ENCODERS.iter().find(|encoder| has(encoder.name) && encoder.ready().is_ok()) else { return };
+        let source = "appsrc name=source is-live=true format=time do-timestamp=true caps=video/x-raw,format=BGRx,width=640,height=360,framerate=0/1";
+        let (pipeline, output, pace) = open(source, encoder).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let input = pipeline.by_name("source").unwrap().downcast::<gstreamer_app::AppSrc>().unwrap();
+        input.push_buffer(gst::Buffer::from_slice(vec![90u8; 640 * 360 * 4])).unwrap();
+
+        let mut times = Vec::new();
+        let started = Instant::now();
+        while times.len() < 4 && started.elapsed() < Duration::from_secs(10) {
+            pace.repeat(&pipeline);
+            if times.len() == 2 {
+                output.send_event(gstreamer_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build());
+            }
+            if let Some(sample) = output.try_pull_sample(gst::ClockTime::from_mseconds(50)) {
+                let picture = sample.buffer().unwrap();
+                times.push((picture.pts().unwrap(), has_nal(&picture.map_readable().unwrap(), 5)));
+            }
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!(times.len(), 4, "only {times:?}");
+        assert!(times.windows(2).all(|pair| pair[1].0 >= pair[0].0 + gst::ClockTime::from_mseconds(200)), "{times:?}");
+        assert!(times[0].1 && !times[1].1 && times[2..].iter().any(|(_, key)| *key), "{times:?}");
+        assert!(times[3].0 < times[0].0 + gst::ClockTime::from_seconds(5), "{times:?}");
     }
 }
