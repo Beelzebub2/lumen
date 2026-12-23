@@ -181,7 +181,7 @@ On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config clang libssl-dev libasound2-dev libpipewire-0.3-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg zstd \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd \
   gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire
 cargo run -p lumen-desktop
 desktop/linux/package.sh

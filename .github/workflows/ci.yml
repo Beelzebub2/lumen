@@ -93,7 +93,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
-            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg zstd desktop-file-utils appstream \
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd desktop-file-utils appstream \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
             gstreamer1.0-libav gstreamer1.0-pipewire libegl1 libgles2 libgl1-mesa-dri
 
