@@ -204,7 +204,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Website
 
-`website/` holds lumen.rrmtools.uk: a static page that reads the download links from the GitHub releases API, served by Caddy with `website/Caddyfile`.
+`website/` holds lumen.rrmtools.uk: static pages, served by Caddy with `website/Caddyfile`. The downloads page reads the files, their checksums and the release notes from the GitHub releases API. Browsers and Cloudflare keep scripts, styles and pictures for a while, so raise the `?v=` on `site.css`, `site.js` and `scene.js` when you change them, and give a changed picture a new name.
 
 ## Libraries
 
@@ -218,7 +218,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Font
 
-The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `phone/android/src/main/assets/licenses/geist-ofl.txt`.
+The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `phone/android/src/main/assets/licenses/geist-ofl.txt`. The website uses the same font, cut down to the letters it needs and compressed as `website/assets/geist.woff2`.
 
 ## License
 
