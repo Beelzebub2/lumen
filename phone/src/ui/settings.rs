@@ -1,6 +1,9 @@
 //! The settings: a list of pages, and the pages.
 
-use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui, UiBuilder};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use egui::{pos2, vec2, Align2, ColorImage, Id, Rect, Sense, TextureId, TextureOptions, Ui, UiBuilder};
 use lumen_kit::ui::form::{Card, Page};
 use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
@@ -35,7 +38,8 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
                 Screen::Control => control(ui, &page, view, &mut action),
                 Screen::Pcs => pcs(ui, &page, nav, view, &mut action),
                 Screen::Link => link(ui, &page, nav, view, now, &mut action),
-                Screen::Notifications => notifications(ui, &page, view, &mut action),
+                Screen::Notifications => notifications(ui, &page, nav, view, now, &mut action),
+                Screen::Apps => apps(ui, &page, nav, view, &mut action),
                 Screen::Clipboard => clipboard(ui, &page, view, &mut action),
                 Screen::About => about(ui, &page, view, &mut action),
                 Screen::Home => {}
@@ -63,6 +67,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Pcs => "PCs that connect without the PIN.",
         Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
         Screen::Notifications => "Read and answer them on your PC.",
+        Screen::Apps => "Whose notifications show on your PC.",
         Screen::Clipboard => "Copy on one, paste on the other.",
     };
     if screen == Screen::About {
@@ -263,7 +268,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     page.note(ui, "Links go straight from this phone to your PCs over Wi-Fi, encrypted. Nothing goes through the internet.", theme::FAINT);
 }
 
-fn notifications(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+fn notifications(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
     let asked = if view.notification_access {
@@ -282,6 +287,9 @@ fn notifications(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Acti
     if let Some(on) = card.icon(&icons::BELL, settings.notifications).switch(ui, "send", "Send notifications", detail, settings.notifications, settings.link) {
         change(action, move |settings| settings.notifications = on);
     }
+    if card.link(ui, "apps", &icons::APPS, "Choose apps", &apps_summary(settings)) {
+        nav.open(Screen::Apps, now);
+    }
     let detail = "When off, notifications an app marks private, and ones that look like sign-in codes, show as “Hidden” and can't be answered.";
     let enabled = settings.link && settings.notifications;
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Show private content", detail, settings.notification_sensitive, enabled) {
@@ -291,29 +299,88 @@ fn notifications(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Acti
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
-    page.space(ui, APART);
-    page.subheading(ui, "Apps");
-    let mut apps: Vec<(&String, &String)> = settings.notification_apps.iter().collect();
-    apps.sort_by_key(|(_, label)| label.to_lowercase());
+    page.note(ui, "Ongoing notifications, such as a music player's, and Lumen's own are never sent.", theme::FAINT);
+}
+
+fn apps(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let enabled = settings.link && settings.notifications;
     let mut card = Card::begin(ui, page);
-    if apps.is_empty() {
-        card.text(ui, "No apps yet", "Apps show up here after they post a notification.");
-    }
-    for (app, label) in apps {
-        let muted = settings.muted_apps.contains_key(app);
-        if let Some(on) = card.switch(ui, app, label, "", !muted, enabled) {
-            let (app, label) = (app.clone(), label.clone());
-            change(action, move |settings| {
-                if on {
-                    settings.muted_apps.remove(&app);
-                } else {
-                    settings.muted_apps.insert(app, label);
-                }
-            });
-        }
+    let detail = if settings.only_picked_apps {
+        "Only the apps you turn on below are sent. New apps stay off."
+    } else {
+        "New apps are sent too. Turn off the ones you don't want below."
+    };
+    if let Some(on) = card.icon(&icons::APPS, !settings.only_picked_apps).switch(ui, "all-apps", "All apps", detail, !settings.only_picked_apps, enabled) {
+        change(action, move |settings| settings.only_picked_apps = !on);
     }
     card.end(ui);
-    page.note(ui, "Ongoing notifications, such as a music player's, and Lumen's own are never sent.", theme::FAINT);
+    if !settings.link {
+        page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
+    } else if !settings.notifications {
+        page.note(ui, "Send notifications is off, so nothing is sent.", theme::AMBER);
+    }
+    let (posted, others) = listed(view);
+    for (title, apps) in [("Apps that sent notifications", posted), ("Other apps", others)] {
+        if apps.is_empty() {
+            continue;
+        }
+        page.space(ui, APART);
+        page.subheading(ui, title);
+        let mut card = Card::begin(ui, page);
+        for app in apps {
+            let icon = picture(ui, nav, app.app, app.icon);
+            let letter = app.label.chars().find(|c| c.is_alphanumeric()).map_or('•', |c| c.to_uppercase().next().unwrap_or(c));
+            let sent = settings.sends_app(app.app, app.label);
+            if let Some(on) = card.picture(icon, letter).switch(ui, app.app, app.label, "", sent, enabled) {
+                let (app, label) = (app.app.to_string(), app.label.to_string());
+                change(action, move |settings| settings.choose_app(&app, &label, on));
+            }
+        }
+        card.end(ui);
+    }
+    if view.apps.is_none() {
+        page.note(ui, "Looking for this phone's apps…", theme::MUTED);
+    } else if !settings.only_picked_apps {
+        page.note(ui, "Banks, payment apps and password managers start turned off.", theme::FAINT);
+    }
+}
+
+/// An app as the page that lists them shows it.
+struct Listed<'a> {
+    app: &'a str,
+    label: &'a str,
+    icon: Option<&'a Arc<ColorImage>>,
+}
+
+/// The apps to choose from by name: the ones that posted a notification, then the others on this phone.
+fn listed(view: &View) -> (Vec<Listed<'_>>, Vec<Listed<'_>>) {
+    let settings = &view.settings;
+    let mut apps: BTreeMap<&str, Listed> = BTreeMap::new();
+    // Also those Android lists nowhere, such as its own parts, and what the person chose before removing an app.
+    for (app, label) in settings.picked_apps.iter().chain(&settings.muted_apps).chain(&settings.notification_apps) {
+        apps.insert(app, Listed { app, label, icon: None });
+    }
+    for app in view.apps.iter().flat_map(|apps| apps.iter()) {
+        apps.insert(&app.app, Listed { app: &app.app, label: &app.label, icon: app.icon.as_ref() });
+    }
+    let mut apps: Vec<Listed> = apps.into_values().filter(|app| !crate::privacy::is_own(app.app)).collect();
+    apps.sort_by_cached_key(|app| app.label.to_lowercase());
+    apps.into_iter().partition(|app| settings.notification_apps.contains_key(app.app))
+}
+
+/// The icon of the app in the next row as a texture, made the first time the row is on screen.
+fn picture(ui: &Ui, nav: &mut Nav, app: &str, icon: Option<&Arc<ColorImage>>) -> Option<TextureId> {
+    if let Some(known) = nav.icons.get(app) {
+        return Some(known.id());
+    }
+    if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(1.0, 100.0))) {
+        return None;
+    }
+    let texture = ui.ctx().load_texture(app, icon?.clone(), TextureOptions::LINEAR);
+    let id = texture.id();
+    nav.icons.insert(app.to_string(), texture);
+    Some(id)
 }
 
 fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
@@ -416,10 +483,16 @@ fn notifications_summary(view: &View) -> String {
     if !view.notification_access {
         return "Needs your permission".to_string();
     }
-    match settings.muted_apps.len() {
-        0 => "Sending".to_string(),
-        1 => "Sending · 1 app muted".to_string(),
-        count => format!("Sending · {count} apps muted"),
+    format!("Sending · {}", apps_summary(settings).to_lowercase())
+}
+
+fn apps_summary(settings: &Settings) -> String {
+    match (settings.only_picked_apps, settings.picked_apps.len(), settings.muted_apps.len()) {
+        (true, 0, _) => "No apps".to_string(),
+        (true, 1, _) => "Only 1 app".to_string(),
+        (true, count, _) => format!("Only {count} apps"),
+        (false, _, 0) => "All apps".to_string(),
+        (false, _, count) => format!("All apps but {count}"),
     }
 }
 
@@ -445,7 +518,26 @@ mod tests {
         assert_eq!(notifications_summary(&view), "Needs your permission");
         view.notification_access = true;
         view.settings.muted_apps.insert("a".into(), "A".into());
-        assert_eq!(notifications_summary(&view), "Sending · 1 app muted");
+        assert_eq!(notifications_summary(&view), "Sending · all apps but 1");
+        view.settings.only_picked_apps = true;
+        assert_eq!(notifications_summary(&view), "Sending · no apps");
+        view.settings.choose_app("b", "B", true);
+        assert_eq!(notifications_summary(&view), "Sending · only 1 app");
         assert_eq!(spaced_pin("123456"), "123 456");
+    }
+
+    #[test]
+    fn apps_that_posted_come_first_and_each_app_once() {
+        let app = |app: &str, label: &str| crate::ui::App { app: app.into(), label: label.into(), icon: None };
+        let mut view = View::default();
+        view.settings.notification_apps = [("os", "Android System"), ("chat", "Old name")].map(|(app, label)| (app.to_string(), label.to_string())).into();
+        view.settings.muted_apps.insert("gone".into(), "Removed".into());
+        let names = |apps: Vec<Listed>| apps.iter().map(|app| app.label.to_string()).collect::<Vec<_>>();
+        // Before the phone's apps are read, what is known already shows.
+        assert_eq!(names(listed(&view).0), ["Android System", "Old name"]);
+        view.apps = Some(vec![app("chat", "chat"), app("zip", "Zip"), app("b", "browser"), app("dev.lumen.screencast", "Lumen")].into());
+        let (posted, others) = listed(&view);
+        assert_eq!(names(posted), ["Android System", "chat"]);
+        assert_eq!(names(others), ["browser", "Removed", "Zip"]);
     }
 }

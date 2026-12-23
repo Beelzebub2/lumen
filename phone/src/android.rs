@@ -18,12 +18,13 @@ use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentContext, P
 use glutin::display::{Display, DisplayApiPreference, GetGlDisplay, GlDisplay};
 use glutin::prelude::{NotCurrentGlContext, PossiblyCurrentGlContext};
 use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
+use lumen_kit::ui::form::Sizes;
 use lumen_link::message::Look;
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::jvm;
-use crate::ui::{self, Action, Insets, Linked, Nav, Speaker, View};
+use crate::ui::{self, Action, Insets, Linked, Nav, Screen, Speaker, View};
+use crate::{apps, jvm};
 
 /// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
 /// Lumen comes back to the front, and at most this often while drawing.
@@ -111,6 +112,7 @@ fn android_main(app: AndroidApp) {
         nav: Nav::default(),
         said: None,
         look: None,
+        lists_apps: false,
         started: Instant::now(),
         events: Vec::new(),
         touch: None,
@@ -144,6 +146,8 @@ struct Phone {
     said: Option<Said>,
     /// What this phone looks like, asked again each time the window opens: the wallpaper may have changed.
     look: Option<Look>,
+    /// The page that lists the phone's apps is open.
+    lists_apps: bool,
     started: Instant,
     /// Input since the last drawing.
     events: Vec<egui::Event>,
@@ -202,6 +206,8 @@ impl Phone {
             MainEvent::Resume { .. } => {
                 self.said = None;
                 self.look = crate::link::look();
+                // Perhaps with an app more, or one fewer: the next drawing reads them again.
+                self.lists_apps = false;
                 self.draw_soon();
             }
             MainEvent::GainedFocus => self.focus(true),
@@ -331,6 +337,7 @@ impl Phone {
     /// Frees what was drawn with, as the activity ends.
     fn close(&mut self) {
         self.close_view();
+        apps::close();
         let Some(Gl { idle: Some(context), painter: Some(mut painter), .. }) = self.gl.take() else { return };
         // The textures go with the context; the painter wants to hear it first, which takes a current context.
         let NotCurrentContext::Egl(context) = context;
@@ -374,6 +381,14 @@ impl Phone {
         let nav = &mut self.nav;
         let mut action = None;
         let output = self.egui.run_ui(input, |ui| action = ui::draw(ui, insets, nav, &shown));
+        let lists_apps = self.nav.screen() == Screen::Apps;
+        if lists_apps != std::mem::replace(&mut self.lists_apps, lists_apps) {
+            if lists_apps {
+                apps::open((Sizes::TOUCH.tile * scale).round() as u32);
+            } else {
+                apps::close();
+            }
+        }
         match (action, core) {
             (Some(Action::Share), Some(core)) => {
                 if !crate::share::request(core) {
@@ -473,6 +488,7 @@ fn screen_view(said: Said) -> View {
         meter: state.meter,
         status: core.link_state().status,
         notification_access: said.notification_access,
+        apps: apps::read(),
         max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
         look: None,

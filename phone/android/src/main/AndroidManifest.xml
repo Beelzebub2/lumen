@@ -27,6 +27,15 @@
     <!-- Being found by PCs on the local network. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- Android 11 and later hide other apps from an app. Lumen lists the ones with an icon in the launcher, for the
+         person to choose whose notifications go to their PCs. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <!-- allowBackup="false" already turns backup off on Android 10 and 11, so no fullBackupContent is needed. -->
     <application
         android:name=".LumenApp"
