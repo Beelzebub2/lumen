@@ -4,6 +4,25 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-23
+
+### Added
+
+- Link a phone without sharing its screen: open Lumen on the phone, press **Add phone** on the **Phones** page of the desktop app, pick the phone and enter its PIN.
+- The phone stays linked in the background, also after it restarts or Lumen updates. Android shows a quiet notification for as long as the phone is linked or ready to link. If Android's battery saving can pause Lumen, the phone app offers to change that under **Settings > Link**.
+- New screenshots on the phone can go to the PC's clipboard. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. Lumen reads only that folder. It needs notification access, and a phone that shows a notification for each screenshot, as Samsung's do; phones with plain Android 11 or later may show none.
+
+### Changed
+
+- The **Phones** page lists your saved phones only. Other phones on the network, and adding one by its address, are now under **Add phone**.
+- The PC finds the phone sooner and links again faster after either one slept, woke up or changed networks.
+- The PC's sound reaches the phone with less delay when it plays in stereo on the phone's own speaker or a wired output. Some of the phone's sound effects, such as an equalizer, may not apply then.
+- Something copied while the phone and the PC were out of touch still goes over if they link again within five minutes.
+
+### Fixed
+
+- Copied pictures are more reliable: more kinds are recognized, a busy clipboard is tried again, and an older picture no longer replaces a newer copy.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added
@@ -126,7 +145,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
