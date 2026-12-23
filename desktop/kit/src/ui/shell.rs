@@ -1,4 +1,4 @@
-//! One window: its swap chain, its egui context and the frame loop that draws the user interface, with the
+//! One window: its canvas, its egui context and the frame loop that draws the user interface, with the
 //! phone's picture where the interface leaves a [`VideoSlot`]. Windows have no system frame; [`title_bar`] and
 //! [`resize_edges`] give them the title bar, buttons and borders the system would.
 
@@ -11,10 +11,9 @@ use egui_winit::accesskit_winit;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::{ResizeDirection, Window, WindowAttributes};
 
-use crate::gfx::painter::{Painter, VideoSlot};
-use crate::gfx::surface::Surface;
-use crate::gfx::video::{Frame, VideoBlit};
-use crate::gfx::Gpu;
+use crate::gfx::video::Frame;
+use crate::gfx::{Canvas, Gpu, VideoSlot};
+#[cfg(target_os = "linux")]
 use crate::system;
 use crate::ui::icons;
 use crate::ui::theme::{self, *};
@@ -24,10 +23,7 @@ pub struct Shell {
     pub window: Arc<Window>,
     pub ctx: egui::Context,
     state: egui_winit::State,
-    surface: Surface,
-    painter: Painter,
-    blit: VideoBlit,
-    gpu: Arc<Gpu>,
+    canvas: Canvas,
     /// When egui wants the next frame, if it asked for one.
     pub repaint_at: Option<Instant>,
     /// Kept out of sight: drawing does not show it.
@@ -43,18 +39,8 @@ impl Shell {
         attributes: WindowAttributes,
         proxy: EventLoopProxy<impl From<accesskit_winit::Event> + Send + 'static>,
     ) -> Result<Shell, String> {
-        use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-        let attributes = attributes
-            .with_decorations(false)
-            .with_undecorated_shadow(true)
-            .with_corner_preference(CornerPreference::Round)
-            .with_visible(false)
-            .with_window_icon(window_icon());
-        let window = Arc::new(event_loop.create_window(attributes).map_err(|error| error.to_string())?);
-        let hwnd = system::hwnd(&window).ok_or("no window handle")?;
-        let size = window.inner_size();
-        let surface = Surface::new(gpu, hwnd, size.width.max(1), size.height.max(1)).map_err(|error| error.to_string())?;
-        let painter = Painter::new(Arc::clone(gpu)).map_err(|error| error.to_string())?;
+        let attributes = attributes.with_decorations(false).with_visible(false).with_window_icon(window_icon());
+        let (window, canvas) = Canvas::open(event_loop, gpu, attributes)?;
         let ctx = egui::Context::default();
         theme::install(&ctx);
         super::brand::install(&ctx);
@@ -73,10 +59,7 @@ impl Shell {
             window,
             ctx,
             state,
-            surface,
-            painter,
-            blit: VideoBlit::default(),
-            gpu: Arc::clone(gpu),
+            canvas,
             repaint_at: Some(Instant::now()),
             hidden: false,
             forward: false,
@@ -100,15 +83,30 @@ impl Shell {
         // Only a window in sight can come forward.
         self.forward = !self.window.is_visible().unwrap_or(true);
         self.window.focus_window();
+        // Wayland lets no window come forward by itself; the desktop points to this one instead.
+        #[cfg(target_os = "linux")]
+        if system::on_wayland(&self.window) && !self.window.has_focus() {
+            self.window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        }
+    }
+
+    /// Whether the desktop can only show this window anew: on Wayland a window that is out of sight, or behind others
+    /// while the desktop just gave permission to come forward, which counts for new windows only.
+    #[cfg(target_os = "linux")]
+    pub fn shows_anew(&self) -> bool {
+        system::on_wayland(&self.window) && system::may_activate() && !self.window.has_focus()
+    }
+
+    /// Whether this window has no way to be out of sight but not to be there: Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn hides_by_closing(&self) -> bool {
+        system::on_wayland(&self.window)
     }
 
     /// Passes a window event to egui; returns whether the window should draw again.
     pub fn on_event(&mut self, event: &WindowEvent) -> bool {
         if let WindowEvent::Resized(size) = event {
-            self.blit.release_output();
-            if let Err(error) = self.surface.resize(size.width.max(1), size.height.max(1)) {
-                log::warn!("Resize failed: {error}");
-            }
+            self.canvas.resize(size.width, size.height);
         }
         let response = self.state.on_window_event(&self.window, event);
         response.repaint
@@ -152,35 +150,7 @@ impl Shell {
             .map(|delay| Instant::now() + delay);
 
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        let mut textures = output.textures_delta;
-        if let Err(error) = self.painter.update_textures(&mut textures) {
-            log::warn!("Texture upload failed: {error}");
-        }
-        let gpu = Arc::clone(&self.gpu);
-        let surface_size = self.surface.size();
-        let Ok(target) = self.surface.target(&gpu) else {
-            self.painter.free_textures(&mut textures);
-            return;
-        };
-        unsafe {
-            let [r, g, b, _] = BG.to_normalized_gamma_f32();
-            gpu.context.ClearRenderTargetView(&target.view, &[r, g, b, 1.0]);
-        }
-        let blit = &mut self.blit;
-        let result = self.painter.paint(&target.view, surface_size, output.pixels_per_point, &primitives, |rect| {
-            if let Some(frame) = video {
-                if let Err(error) = blit.draw(&gpu, target, surface_size, frame, rect) {
-                    log::warn!("Video draw failed: {error}");
-                }
-            }
-        });
-        if let Err(error) = result {
-            log::warn!("Paint failed: {error}");
-        }
-        if let Err(error) = self.surface.present(false) {
-            log::warn!("Present failed: {error}");
-        }
-        self.painter.free_textures(&mut textures);
+        self.canvas.paint(&self.window, output.pixels_per_point, primitives, output.textures_delta, video);
         if !self.window.is_visible().unwrap_or(true) {
             // Shown after the first frame is drawn, so it never flashes white.
             self.window.set_visible(true);

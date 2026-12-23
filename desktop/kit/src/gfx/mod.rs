@@ -1,10 +1,14 @@
 //! One Direct3D 11 device for the whole app. The video decoder writes the phone's frames into textures on this
 //! device, and every window draws them from there, so a frame never leaves the graphics card.
 
+pub mod canvas;
 pub mod capture;
 pub mod painter;
 pub mod surface;
 pub mod video;
+
+pub use canvas::Canvas;
+pub use painter::VideoSlot;
 
 use std::sync::Arc;
 

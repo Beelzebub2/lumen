@@ -27,6 +27,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use crate::gfx::video::{Color, Frame};
 use crate::gfx::Gpu;
 
+/// What does the decoding, for the statistics.
+pub const NAME: &str = "Media Foundation";
+
 /// Starts Media Foundation once for the whole process.
 pub fn startup() {
     static START: Once = Once::new();

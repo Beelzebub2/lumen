@@ -19,6 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_NULL, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
+pub use crate::events::{TrayEvent, TrayPhone};
+
 /// The icon's callback message.
 const CALLBACK: u32 = WM_APP + 1;
 /// Sent by a Lumen that was started while this one runs.
@@ -37,32 +39,6 @@ const RING: usize = 100;
 const SPEAKER: usize = 200;
 /// The most phones the menu lists.
 const LISTED: usize = 20;
-
-#[derive(Debug)]
-pub enum TrayEvent {
-    Open,
-    Settings,
-    Ring(String),
-    /// Play this PC's sound on that phone, or stop.
-    Speaker(String, bool),
-    Quit,
-    /// The clipboard's content changed.
-    Clipboard,
-    /// The PC was locked (true) or unlocked (false).
-    Locked(bool),
-}
-
-/// A linked phone, and what the menu offers for it.
-#[derive(Clone, Debug)]
-pub struct TrayPhone {
-    pub id: String,
-    pub name: String,
-    pub rings: bool,
-    /// It can play this PC's sound.
-    pub plays: bool,
-    /// It plays this PC's sound now.
-    pub speaker: bool,
-}
 
 /// Where the window procedure sends what happened.
 static EVENTS: OnceLock<Box<dyn Fn(TrayEvent) + Send + Sync>> = OnceLock::new();

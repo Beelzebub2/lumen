@@ -15,6 +15,9 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 
+/// The window that owns what Lumen puts on the clipboard.
+pub type Owner = HWND;
+
 /// The most text sent in one go; longer copies are not shared.
 pub const MAX_TEXT: usize = 256 * 1024;
 

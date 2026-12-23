@@ -1,5 +1,5 @@
 //! Captures what this PC plays, for a phone that acts as its speaker: every program except Lumen itself, so a phone
-//! whose own sound plays in a Lumen window does not hear itself back. Nothing changes in Windows' sound settings: the
+//! whose own sound plays in a Lumen window does not hear itself back. Nothing changes in the PC's sound settings: the
 //! PC keeps playing to its own device too. Where the sound comes from is in `loopback`.
 
 use std::sync::{Arc, Mutex};
@@ -7,10 +7,8 @@ use std::time::{Duration, Instant};
 
 use lumen_kit::sound::{Encoder, Frame, Layout, BLOCK_FRAMES, SILENCE};
 use tokio::sync::broadcast;
-use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-use super::loopback::{Frames, Source, Stream, Watch};
+use super::loopback::{Frames, Ready, Source, Stream, Watch};
 
 /// Blocks of [`BLOCK_FRAMES`] in a second.
 const PER_SECOND: u32 = 50;
@@ -19,7 +17,7 @@ const QUIET_AFTER: u32 = PER_SECOND;
 /// Sound that needed fewer channels for this long is sent with fewer. The phone may have to open its output again
 /// for that, so a film does not go back and forth.
 const NARROW_AFTER: u32 = 60 * PER_SECOND;
-/// How often capture is started again after Windows stopped it, before giving up.
+/// How often capture is started again after the system stopped it, before giving up.
 const RESTARTS: u32 = 5;
 
 /// Bits per second for a phone that may play on good headphones or loudspeakers. No picture needs the room.
@@ -89,9 +87,7 @@ impl PcSound {
     }
 
     fn run(&self) {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _ready = Ready::new();
         let mut restarts = 0;
         loop {
             let started = Instant::now();
@@ -113,16 +109,14 @@ impl PcSound {
                 }
             }
         }
-        unsafe { CoUninitialize() };
     }
 
     /// Captures until no one listens.
-    fn capture(&self) -> windows::core::Result<()> {
-        let no_encoder = || windows::core::Error::new(E_FAIL, "no Opus encoder");
-        let mut watch = Watch::new()?;
+    fn capture(&self) -> Result<(), String> {
+        let mut watch = Watch::new().map_err(|error| error.to_string())?;
         let mut source = Source::Programs;
-        let mut stream = Stream::open(&source)?;
-        let mut blocks = Blocks::new().ok_or_else(no_encoder)?;
+        let mut stream = Stream::open(&source).map_err(|error| error.to_string())?;
+        let mut blocks = Blocks::new().ok_or("no Opus encoder")?;
         log::info!("Capturing this PC's sound");
         while !self.done() {
             let wanted = watch.look();
@@ -133,7 +127,7 @@ impl PcSound {
                         log::info!("Listening to {}", if wanted == Source::Programs { "the programs" } else { "the output: its driver mixes surround sound down" });
                         (stream, source) = (opened, wanted);
                     }
-                    Err(error) if wanted == Source::Programs => return Err(error),
+                    Err(error) if wanted == Source::Programs => return Err(error.to_string()),
                     Err(error) => {
                         log::warn!("The output can't be listened to: {error}");
                         watch.give_up();
@@ -154,7 +148,7 @@ impl PcSound {
                         let _ = self.stereo.send(heard);
                     }
                 })
-            })? {}
+            }).map_err(|error| error.to_string())? {}
         }
         log::info!("No one listens to this PC's sound any more");
         Ok(())

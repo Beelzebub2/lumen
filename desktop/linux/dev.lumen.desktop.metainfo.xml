@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.lumen.desktop</id>
+  <name>Lumen</name>
+  <summary>See your Android phone's screen on this PC</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.beelzebub2">
+    <name>Beelzebub</name>
+  </developer>
+  <description>
+    <p>
+      Lumen shows an Android phone's screen on the PC, and plays its sound, over the network at home. It finds the
+      phone by itself and opens it in a window in the phone's own shape.
+    </p>
+    <p>It also keeps the phone and the PC in touch:</p>
+    <ul>
+      <li>The phone's notifications show up on the PC, with their buttons</li>
+      <li>Both share one clipboard</li>
+      <li>The phone plays the PC's sound, and shows the PC's screen</li>
+      <li>The PC taps, swipes and types on the phone</li>
+    </ul>
+    <p>The phone needs the Lumen app for Android. There is no account and no cloud: the two talk directly.</p>
+  </description>
+  <launchable type="desktop-id">dev.lumen.desktop.desktop</launchable>
+  <url type="homepage">https://lumen.rrmtools.uk</url>
+  <url type="bugtracker">https://github.com/Beelzebub2/lumen/issues</url>
+  <url type="vcs-browser">https://github.com/Beelzebub2/lumen</url>
+  <provides>
+    <binary>lumen-desktop</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

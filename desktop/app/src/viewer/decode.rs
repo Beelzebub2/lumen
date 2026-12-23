@@ -37,6 +37,7 @@ pub fn spawn(
     wake: impl Fn() + Send + 'static,
 ) {
     let spawned = std::thread::Builder::new().name("lumen-decode".into()).spawn(move || {
+        #[cfg(windows)]
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }

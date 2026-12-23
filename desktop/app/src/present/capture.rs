@@ -10,7 +10,7 @@ use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
@@ -18,7 +18,12 @@ use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDe
 use windows::Win32::UI::Shell::IInitializeWithWindow;
 use windows::Win32::Foundation::{LPARAM, RECT};
 
+use winit::window::Window;
+
 use crate::gfx::Gpu;
+
+/// A screen or window the user picked.
+pub type Item = GraphicsCaptureItem;
 
 /// Whether this Windows can capture at all (Windows 10 1903 and later).
 pub fn supported() -> bool {
@@ -28,7 +33,8 @@ pub fn supported() -> bool {
 
 /// Opens Windows' picker over `window`; `done` gets the screen or window chosen, or `None` when the picker
 /// was closed. It is called on the window's thread.
-pub fn pick(window: HWND, done: impl FnOnce(Option<GraphicsCaptureItem>) + Send + 'static) -> Result<()> {
+pub fn pick(window: &Window, done: impl FnOnce(Option<GraphicsCaptureItem>) + Send + 'static) -> Result<()> {
+    let window = crate::system::hwnd(window).ok_or_else(|| windows::core::Error::new(E_FAIL, "no window handle"))?;
     let picker = GraphicsCapturePicker::new()?;
     unsafe { picker.cast::<IInitializeWithWindow>()?.Initialize(window)? };
     picker.PickSingleItemAsync()?.when(move |result| done(result.ok()))

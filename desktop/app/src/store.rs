@@ -62,7 +62,7 @@ pub struct Settings {
     /// The statistics panel opens with each phone.
     pub stats: bool,
 
-    /// Lumen starts, out of sight, when the person signs in to Windows.
+    /// Lumen starts, out of sight, when the person signs in.
     pub start_at_sign_in: bool,
     /// Closing Lumen's window keeps Lumen running in the notification area, so phones stay linked.
     pub background: bool,
@@ -78,7 +78,7 @@ pub struct Settings {
     pub notification_text: bool,
     /// Show what sensitive notifications say, when the phone sends it.
     pub notification_sensitive: bool,
-    /// Show nothing while Windows is presenting, in full screen or in focus mode.
+    /// Show nothing while a program covers the screen, or Windows is presenting.
     pub quiet_when_busy: bool,
     /// Show nothing while this PC is shown on a phone.
     pub quiet_when_presenting: bool,
@@ -252,7 +252,11 @@ pub fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LUMEN_DATA_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("dev.lumen.desktop"))
+    #[cfg(windows)]
+    let shared = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let shared = crate::system::xdg("XDG_DATA_HOME", ".local/share");
+    shared.map(|dir| dir.join("dev.lumen.desktop"))
 }
 
 /// The shape of a PC id, as the viewer page has always made and checked them.

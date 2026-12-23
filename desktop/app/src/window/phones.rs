@@ -68,6 +68,12 @@ pub struct Phones {
 }
 
 impl Phones {
+    /// Lumen's window was opened again, under this id.
+    #[cfg(target_os = "linux")]
+    pub fn moved(&mut self, window_id: winit::window::WindowId) {
+        self.window_id = window_id;
+    }
+
     pub fn new(shared: Arc<Shared>, window_id: winit::window::WindowId) -> Phones {
         Phones {
             window_id,

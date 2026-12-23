@@ -182,9 +182,50 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Ubuntu 24.04 is the oldest system the packages run on.
+  linux:
+    name: Desktop app for Linux
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install what Lumen is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm desktop-file-utils appstream \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
+            gstreamer1.0-libav gstreamer1.0-pipewire
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Test the app
+        run: cargo test --locked -p lumen-kit -p lumen-desktop
+
+      - name: Build the packages
+        run: |
+          desktop/linux/package.sh
+          mkdir -p out
+          cp target/packages/lumen-desktop* out/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
   publish:
     name: Publish release
-    needs: [check, android, desktop]
+    needs: [check, android, desktop, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -202,15 +243,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          apk="lumen-$VERSION.apk"
-          setup="Lumen-Setup-$VERSION.exe"
-          sha256sum "$apk" > "$apk.sha256"
-          sha256sum "$setup" > "$setup.sha256"
-          {
-            printf '\nSHA-256 of `%s`: `%s`\n' "$apk" "$(cut -d ' ' -f 1 "$apk.sha256")"
-            printf '\nSHA-256 of `%s`: `%s`\n' "$setup" "$(cut -d ' ' -f 1 "$setup.sha256")"
-          } >> release-notes.md
-          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" "$setup" "$setup.sha256" \
+          files=("lumen-$VERSION.apk" "Lumen-Setup-$VERSION.exe" "lumen-desktop_${VERSION}_amd64.deb" "lumen-desktop-$VERSION-1.x86_64.rpm")
+          for file in "${files[@]}"; do
+            sha256sum "$file" > "$file.sha256"
+            printf '\nSHA-256 of `%s`: `%s`\n' "$file" "$(cut -d ' ' -f 1 "$file.sha256")" >> release-notes.md
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" "${files[@]/%/.sha256}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Lumen $VERSION" \
             --notes-file release-notes.md \

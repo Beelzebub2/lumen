@@ -2,7 +2,9 @@
 //! app in there, so Lumen puts a small module of its own (`desktop/start`) into Start, which draws the panel. This side
 //! brings the module there, sends it what to show, and does what the person presses. See [`host`] for how.
 
+#[cfg_attr(target_os = "linux", path = "../linux/start.rs")]
 mod host;
+#[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../../start/src/message.rs"]
 pub mod message;
 
@@ -70,9 +72,9 @@ impl StartPanel {
     }
 }
 
-/// Whether this Windows can have the panel: Start has a place for it since Windows 11.
+/// Whether this PC can have the panel.
 pub fn available() -> bool {
-    host::has_module() && crate::system::windows_build().is_some_and(|build| build >= 22_000)
+    host::available()
 }
 
 /// What the panel's contents come from.

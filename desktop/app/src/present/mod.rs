@@ -3,6 +3,7 @@
 
 pub mod capture;
 pub mod encode;
+mod limits;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -10,12 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
-use windows::Graphics::Capture::GraphicsCaptureItem;
 
 use crate::gfx::Gpu;
 use crate::net::session::Command;
-use capture::Capture;
-use encode::{Converter, Encoder, Input, FPS};
+use capture::{Capture, Item};
+use encode::{Converter, Encoder, Input};
+use limits::{encode_size, FPS};
 
 /// Why showing this PC did not start: words for the user, and the details for the log.
 pub struct Failure {
@@ -46,16 +47,16 @@ impl Presenter {
     /// Starts sending `item` to the phone through `commands`. `wake` runs when the captured window closes.
     pub fn start(
         gpu: &Arc<Gpu>,
-        item: GraphicsCaptureItem,
+        item: Item,
         commands: UnboundedSender<Command>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Presenter, Failure> {
         let size = item.Size().map_err(capture_failed)?;
-        let encode_size = encode::encode_size(size.Width.max(2) as u32, size.Height.max(2) as u32);
-        let converter = Converter::new(Arc::clone(gpu), encode_size).map_err(send_failed)?;
+        let picture_size = encode_size(size.Width.max(2) as u32, size.Height.max(2) as u32);
+        let converter = Converter::new(Arc::clone(gpu), picture_size).map_err(send_failed)?;
         let textures = converter.textures();
-        let encoder = Encoder::new(gpu, encode_size).map_err(|error| send_failed(format!("no H.264 encoder: {error}")))?;
-        let (inputs, queue) = sync_channel::<Input>(encode::FPS as usize);
+        let encoder = Encoder::new(gpu, picture_size).map_err(|error| send_failed(format!("no H.264 encoder: {error}")))?;
+        let (inputs, queue) = sync_channel::<Input>(FPS as usize);
         let keyframe = Arc::new(AtomicBool::new(true));
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
@@ -119,7 +120,7 @@ impl Presenter {
                 return Err(capture_failed(error));
             }
         };
-        log::info!("Showing {} on the phone at {}x{}", if covering { "a screen" } else { "a window" }, encode_size.0, encode_size.1);
+        log::info!("Showing {} on the phone at {}x{}", if covering { "a screen" } else { "a window" }, picture_size.0, picture_size.1);
         Ok(Presenter { _capture: capture, stop, keyframe, closed, covering, name, started: std::time::Instant::now() })
     }
 

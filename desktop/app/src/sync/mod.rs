@@ -1,9 +1,11 @@
-//! What Lumen does with linked phones, on the window thread: their notifications become Windows notifications,
+//! What Lumen does with linked phones, on the window thread: their notifications become the PC's,
 //! copied text goes both ways, and what the person does on this PC goes back to the phone. Every privacy setting
 //! is applied here, at the last moment, so changing one takes effect at once.
 
+#[cfg_attr(target_os = "linux", path = "../linux/clipboard.rs")]
 pub mod clipboard;
 pub mod link;
+#[cfg_attr(target_os = "linux", path = "../linux/toast.rs")]
 pub mod toast;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -12,7 +14,6 @@ use std::sync::Arc;
 
 use lumen_link::message::base64;
 use lumen_link::{Message, Notification};
-use windows::Win32::Foundation::HWND;
 
 use crate::shared::Shared;
 use crate::start::message::{Recent, RECENT};
@@ -89,8 +90,8 @@ pub struct Hub {
     shared: Arc<Shared>,
     pub links: Arc<Links>,
     toaster: Option<Toaster>,
-    /// The hidden window that owns what Lumen puts on the clipboard.
-    window: HWND,
+    /// Who owns what Lumen puts on the clipboard.
+    window: clipboard::Owner,
     pub history: VecDeque<Entry>,
     locked: bool,
     /// This PC is shown on a phone now.
@@ -101,7 +102,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: HWND, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
+    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: clipboard::Owner, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
         let toaster = match Toaster::new(toast_events) {
             Ok(toaster) => Some(toaster),
             Err(error) => {
