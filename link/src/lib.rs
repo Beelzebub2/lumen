@@ -14,10 +14,17 @@ pub const VERSION: u32 = 1;
 /// The WebSocket path on the phone.
 pub const PATH: &str = "/link";
 
+/// UDP port phones answer single-packet LAN discovery probes on.
+pub const DISCOVERY_PORT: u16 = 45871;
+/// Payload sent to `DISCOVERY_PORT` to ask phones for their `/info` JSON immediately.
+pub const DISCOVERY_QUERY: &[u8] = b"LUMEN_DISCOVER_V1";
+
 /// Either side sends `ping` after this long without sending anything…
-pub const PING_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+pub const PING_AFTER: std::time::Duration = std::time::Duration::from_secs(25);
+/// …expects a `pong` (or any frame) within this long after sending `ping`…
+pub const PONG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// …and drops the link after this long without hearing anything.
-pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(45);
+pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The largest message either side accepts, after decryption.
 pub const MAX_MESSAGE: usize = 1 << 20;

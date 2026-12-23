@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::features;
+use lumen_link::secure::PairError as WirePairError;
 use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Session, Status};
 use tokio::net::TcpStream;
-use tokio::sync::broadcast;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{broadcast, Notify};
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -18,14 +19,42 @@ use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 /// A phone that takes no data for this long is gone, however the connection looks.
-const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often the list of phones to link is looked at again.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Deadline for an active ping triggered after a wake, unlock, or network change.
+const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound between supervisor passes even when no wake signal fires.
 const TICK: Duration = Duration::from_secs(2);
+/// Reconnect delays after a drop (`failures == 0`) or repeated failed attempts.
+const BACKOFF_MS: [u64; 7] = [250, 500, 1000, 2000, 5000, 10_000, 15_000];
 /// A phone that refused this PC is asked again this rarely, in case it saved the PC again with the same key.
 const REFUSED_RETRY: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairError {
+    BadPin,
+    Locked(u64),
+    Off,
+    Unsupported,
+    Failed(String),
+}
+
+impl std::fmt::Display for PairError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PairError::BadPin => write!(f, "Wrong PIN. Check the PIN shown on your phone."),
+            PairError::Locked(ms) => {
+                let secs = ms.div_ceil(1000).max(1);
+                write!(f, "Too many wrong PINs. Try again in {secs} s.")
+            }
+            PairError::Off => write!(f, "Link is turned off on the phone."),
+            PairError::Unsupported => write!(f, "Update Lumen on the phone to pair without sharing."),
+            PairError::Failed(reason) => write!(f, "{reason}"),
+        }
+    }
+}
 
 pub use lumen_link::message::Wants;
 
@@ -68,7 +97,10 @@ impl PhoneLink {
 struct Slot {
     link: PhoneLink,
     key: String,
+    address: Option<String>,
+    was_seen: bool,
     outbox: Option<UnboundedSender<Message>>,
+    probe: Option<Arc<Notify>>,
     /// Counts connection attempts, so a finished attempt does not overwrite a newer one.
     attempt: u64,
     running: bool,
@@ -80,6 +112,7 @@ pub struct Links {
     store: Arc<Store>,
     slots: Mutex<HashMap<String, Slot>>,
     wants: Mutex<Wants>,
+    wake: Arc<Notify>,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
     pc_id: String,
     hello: Hello,
@@ -107,6 +140,7 @@ impl Links {
         let links = Arc::new(Links {
             slots: Mutex::new(HashMap::new()),
             wants: Mutex::new(Wants::default()),
+            wake: Arc::new(Notify::new()),
             events,
             pc_id: store.get().pc_id,
             store,
@@ -116,17 +150,47 @@ impl Links {
         let supervisor = Arc::clone(&links);
         runtime.spawn(async move {
             loop {
-                supervisor.tick(&discovery);
-                tokio::time::sleep(TICK).await;
+                let next_retry = supervisor.tick(&discovery);
+                let ceiling = tokio::time::Instant::now() + TICK;
+                let deadline = next_retry.map_or(ceiling, |at| tokio::time::Instant::from_std(at).min(ceiling));
+                tokio::select! {
+                    _ = supervisor.wake.notified() => {}
+                    _ = tokio::time::sleep_until(deadline) => {}
+                }
             }
         });
         links
     }
 
-    /// Starts links that should be up and stops those that should not.
-    fn tick(self: &Arc<Self>, discovery: &Discovery) {
+    /// Wakes the supervisor immediately so newly discovered or saved phones connect without waiting for a tick.
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Probes every linked phone immediately and clears backoff on waiting phones after wake, unlock, or network change.
+    pub fn verify_and_wake(&self) {
+        let now = Instant::now();
+        {
+            let mut slots = self.slots.lock().unwrap();
+            for slot in slots.values_mut() {
+                if slot.link.state == State::Linked {
+                    if let Some(probe) = &slot.probe {
+                        probe.notify_one();
+                    }
+                } else if !slot.running && slot.link.state != State::Refused {
+                    slot.failures = 0;
+                    slot.retry_at = now;
+                }
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    /// Starts links that should be up and stops those that should not. Returns the earliest retry time, if any.
+    fn tick(self: &Arc<Self>, discovery: &Discovery) -> Option<Instant> {
         let settings = self.store.get();
         let mut changed = false;
+        let mut next_retry: Option<Instant> = None;
         let mut slots = self.slots.lock().unwrap();
         let wanted: HashMap<&String, &String> = settings
             .phones
@@ -144,7 +208,10 @@ impl Links {
                 Slot {
                     link: PhoneLink { state: State::Waiting, hello: None, status: None, speaker: false },
                     key: key.clone(),
+                    address: None,
+                    was_seen: false,
                     outbox: None,
+                    probe: None,
                     attempt: 0,
                     running: false,
                     failures: 0,
@@ -155,6 +222,9 @@ impl Links {
                 // Saved again with a new key: start over with it.
                 slot.key = key.clone();
                 slot.outbox = None;
+                slot.probe = None;
+                slot.attempt += 1;
+                slot.running = false;
                 slot.failures = 0;
                 slot.retry_at = now;
                 if slot.link.state == State::Refused {
@@ -162,19 +232,53 @@ impl Links {
                     changed = true;
                 }
             }
-            if slot.running || now < slot.retry_at {
-                continue;
-            }
             let Some(phone) = discovery.phone(id).filter(|phone| phone.link) else {
-                if !matches!(slot.link.state, State::Waiting | State::Refused) {
+                slot.was_seen = false;
+                if !slot.running && !matches!(slot.link.state, State::Waiting | State::Refused) {
                     slot.link.state = State::Waiting;
                     changed = true;
                 }
                 continue;
             };
+            if !slot.was_seen {
+                slot.was_seen = true;
+                if slot.link.state != State::Refused {
+                    slot.failures = 0;
+                    slot.retry_at = now;
+                }
+            }
+            if slot.address.as_deref() != Some(phone.address.as_str()) {
+                if !slot.running {
+                    slot.failures = 0;
+                    slot.retry_at = now;
+                } else if slot.link.state != State::Linked {
+                    // Phone moved while a previous attempt was still connecting: replace it immediately.
+                    slot.outbox = None;
+                    slot.probe = None;
+                    slot.attempt += 1;
+                    slot.running = false;
+                    slot.failures = 0;
+                    slot.retry_at = now;
+                } else {
+                    slot.address = Some(phone.address.clone());
+                    if let Some(probe) = &slot.probe {
+                        probe.notify_one();
+                    }
+                }
+            }
+            if slot.running {
+                continue;
+            }
+            if now < slot.retry_at {
+                next_retry = Some(next_retry.map_or(slot.retry_at, |earliest| earliest.min(slot.retry_at)));
+                continue;
+            }
             let Some(key) = lumen_link::link_key(&slot.key) else { continue };
             let (sender, receiver) = unbounded_channel();
+            let probe = Arc::new(Notify::new());
             slot.outbox = Some(sender);
+            slot.probe = Some(Arc::clone(&probe));
+            slot.address = Some(phone.address.clone());
             slot.running = true;
             slot.attempt += 1;
             if slot.link.state != State::Refused {
@@ -185,7 +289,7 @@ impl Links {
             let links = Arc::clone(self);
             let id = id.clone();
             tokio::spawn(async move {
-                let result = links.run(&id, &phone.address, key, receiver).await;
+                let result = links.run(&id, &phone.address, key, receiver, probe).await;
                 links.finished(&id, attempt, result);
             });
         }
@@ -193,6 +297,7 @@ impl Links {
         if changed {
             (self.events)(LinkEvent::Changed);
         }
+        next_retry
     }
 
     fn finished(&self, phone: &str, attempt: u64, result: Result<(), String>) {
@@ -200,12 +305,13 @@ impl Links {
         let Some(slot) = slots.get_mut(phone).filter(|slot| slot.attempt == attempt) else { return };
         slot.running = false;
         slot.outbox = None;
+        slot.probe = None;
         let linked = slot.link.state == State::Linked;
         match result {
             Ok(()) => {
                 slot.link.state = State::Waiting;
                 slot.failures = 0;
-                slot.retry_at = Instant::now() + Duration::from_secs(1);
+                slot.retry_at = Instant::now() + Duration::from_millis(BACKOFF_MS[0]);
             }
             Err(error) if error == REFUSED => {
                 log::info!("Phone {phone} does not know this PC any more");
@@ -220,14 +326,20 @@ impl Links {
                     log::debug!("Could not link phone {phone}: {error}");
                     slot.failures += 1;
                 }
-                let wait = [1, 3, 5, 10, 30, 60][slot.failures.min(5) as usize];
+                let wait = BACKOFF_MS[slot.failures.min((BACKOFF_MS.len() - 1) as u32) as usize];
                 slot.link.state = State::Failed(error);
-                slot.retry_at = Instant::now() + Duration::from_secs(wait);
+                slot.retry_at = Instant::now() + Duration::from_millis(wait);
             }
         }
         slot.link.hello = None;
         drop(slots);
+        self.wake.notify_one();
         (self.events)(LinkEvent::Changed);
+    }
+
+    /// Pairs this PC with a phone over `/link` using the 6-digit PIN without screen sharing.
+    pub async fn pair(&self, phone_id: &str, address: &str, pin: &str) -> Result<String, PairError> {
+        pair_with(phone_id, address, pin, &self.pc_id, &self.hello.name).await
     }
 
     fn update(&self, phone: &str, change: impl FnOnce(&mut PhoneLink)) {
@@ -237,7 +349,14 @@ impl Links {
         (self.events)(LinkEvent::Changed);
     }
 
-    async fn run(&self, phone: &str, address: &str, key: [u8; 32], mut outbox: UnboundedReceiver<Message>) -> Result<(), String> {
+    async fn run(
+        &self,
+        phone: &str,
+        address: &str,
+        key: [u8; 32],
+        mut outbox: UnboundedReceiver<Message>,
+        probe: Arc<Notify>,
+    ) -> Result<(), String> {
         let url = format!("ws://{address}{}", lumen_link::PATH);
         // No Nagle: sound goes out in small packets that must not wait for each other.
         let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
@@ -261,6 +380,7 @@ impl Links {
         .await
         .map_err(|_| "the phone did not finish the handshake".to_string())??;
 
+        self.store.remember_address(phone, address);
         log::info!("Linked phone {phone} at {address}");
         self.update(phone, |link| {
             link.state = State::Linked;
@@ -272,19 +392,21 @@ impl Links {
         // This PC's sound, while the phone is its speaker.
         let mut listening: Option<broadcast::Receiver<Heard>> = None;
 
-        let mut last_sent = Instant::now();
-        let mut last_heard = Instant::now();
+        let mut last_sent = tokio::time::Instant::now();
+        let mut last_heard = tokio::time::Instant::now();
+        let mut awaiting_pong: Option<tokio::time::Instant> = None;
         loop {
             let ping_at = last_sent + lumen_link::PING_AFTER;
             let silent_at = last_heard + lumen_link::SILENT_FOR;
             tokio::select! {
                 frame = ws.next() => {
-                    last_heard = Instant::now();
+                    last_heard = tokio::time::Instant::now();
+                    awaiting_pong = None;
                     match frame {
                         Some(Ok(Frame::Binary(bytes))) => match session.open(&bytes) {
                             Ok(Message::Ping) => {
                                 send(&mut ws, &mut session, &Message::Pong).await?;
-                                last_sent = Instant::now();
+                                last_sent = tokio::time::Instant::now();
                             }
                             Ok(Message::Pong | Message::Unknown) => {}
                             Ok(Message::Hello(hello)) => {
@@ -327,12 +449,12 @@ impl Links {
                         listening = on.then(|| self.sound.listen(surround));
                     }
                     send(&mut ws, &mut session, &message).await?;
-                    last_sent = Instant::now();
+                    last_sent = tokio::time::Instant::now();
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
                     Ok(Heard::Sound { data, channels }) => {
                         send(&mut ws, &mut session, &Message::Sound { data: data.to_string(), channels }).await?;
-                        last_sent = Instant::now();
+                        last_sent = tokio::time::Instant::now();
                     }
                     Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {
                         listening = None;
@@ -342,11 +464,25 @@ impl Links {
                     // The network held this link up: the sound it missed is too old to play.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                 },
-                _ = tokio::time::sleep_until(ping_at.into()) => {
+                _ = probe.notified() => {
                     send(&mut ws, &mut session, &Message::Ping).await?;
-                    last_sent = Instant::now();
+                    let now = tokio::time::Instant::now();
+                    last_sent = now;
+                    let deadline = now + WAKE_PROBE_TIMEOUT;
+                    awaiting_pong = Some(awaiting_pong.map_or(deadline, |current| current.min(deadline)));
                 }
-                _ = tokio::time::sleep_until(silent_at.into()) => return Err("the phone went quiet".into()),
+                _ = tokio::time::sleep_until(ping_at) => {
+                    send(&mut ws, &mut session, &Message::Ping).await?;
+                    let now = tokio::time::Instant::now();
+                    last_sent = now;
+                    if awaiting_pong.is_none() {
+                        awaiting_pong = Some(now + lumen_link::PONG_TIMEOUT);
+                    }
+                }
+                _ = tokio::time::sleep_until(awaiting_pong.unwrap_or(silent_at)), if awaiting_pong.is_some() => {
+                    return Err("the phone stopped answering".into());
+                }
+                _ = tokio::time::sleep_until(silent_at) => return Err("the phone went quiet".into()),
             }
         }
     }
@@ -414,5 +550,132 @@ fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>
         Some(Ok(_)) => Err("the phone sent an unexpected handshake frame".into()),
         Some(Err(error)) => Err(error.to_string()),
         None => Err("the phone closed the link".into()),
+    }
+}
+
+async fn pair_with(phone_id: &str, address: &str, pin: &str, pc_id: &str, pc_name: &str) -> Result<String, PairError> {
+    let url = format!("ws://{address}{}", lumen_link::PATH);
+    let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
+        .await
+        .map_err(|_| PairError::Failed("The phone did not answer.".into()))?
+        .map_err(|error| PairError::Failed(format!("Could not connect: {error}")))?;
+
+    let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let challenge: Hand = read_hand(ws.next().await).map_err(PairError::Failed)?;
+        if let Hand::Error { code, retry_after } = &challenge {
+            return Err(map_pair_refusal(code, *retry_after));
+        }
+        let request = PcHandshake::pair_request(&challenge, phone_id, pin, pc_id, pc_name).map_err(|error| PairError::Failed(error.to_string()))?;
+        ws.send(Frame::text(serde_json::to_string(&request).expect("hands serialise")))
+            .await
+            .map_err(|error| PairError::Failed(error.to_string()))?;
+        let reply: Hand = read_hand(ws.next().await).map_err(PairError::Failed)?;
+        PcHandshake::finish_pair(&reply).map_err(|error| match error {
+            WirePairError::Refused { code, retry_after } => map_pair_refusal(&code, retry_after),
+            WirePairError::Protocol(reason) => PairError::Failed(format!("Unexpected response: {reason}")),
+        })
+    })
+    .await
+    .map_err(|_| PairError::Failed("The phone did not finish pairing.".into()))?;
+    let _ = ws.close(None).await;
+    result
+}
+
+fn map_pair_refusal(code: &str, retry_after: Option<u64>) -> PairError {
+    match code {
+        lumen_link::secure::codes::BAD_PIN => PairError::BadPin,
+        lumen_link::secure::codes::LOCKED => PairError::Locked(retry_after.unwrap_or(60_000)),
+        lumen_link::secure::codes::OFF => PairError::Off,
+        lumen_link::secure::codes::VERSION => PairError::Unsupported,
+        other => PairError::Failed(format!("The phone refused pairing ({other}).")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_link::PhoneHandshake;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn pair_with_handles_success_and_refusals() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let expected_key = "ab".repeat(32);
+        let server_key = expected_key.clone();
+        let server = tokio::spawn(async move {
+            for mode in ["ok", "bad-pin", "locked", "off"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                if mode == "off" {
+                    let err = Hand::Error { code: lumen_link::secure::codes::OFF.into(), retry_after: None };
+                    ws.send(Frame::text(serde_json::to_string(&err).unwrap())).await.unwrap();
+                    let _ = ws.next().await;
+                    continue;
+                }
+                let (_, challenge) = PhoneHandshake::start("phone-1");
+                ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
+                let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("expected pair request") };
+                let Hand::Pair { .. } = serde_json::from_str::<Hand>(text.as_str()).unwrap() else { panic!("expected Hand::Pair") };
+                let reply = match mode {
+                    "ok" => Hand::Paired { key: server_key.clone() },
+                    "bad-pin" => Hand::Error { code: lumen_link::secure::codes::BAD_PIN.into(), retry_after: None },
+                    "locked" => Hand::Error { code: lumen_link::secure::codes::LOCKED.into(), retry_after: Some(15_000) },
+                    _ => unreachable!(),
+                };
+                ws.send(Frame::text(serde_json::to_string(&reply).unwrap())).await.unwrap();
+            }
+        });
+        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Ok(expected_key));
+        assert_eq!(pair_with("phone-1", &addr, "000000", "pc-1", "Desk").await, Err(PairError::BadPin));
+        assert_eq!(pair_with("phone-1", &addr, "000000", "pc-1", "Desk").await, Err(PairError::Locked(15_000)));
+        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Err(PairError::Off));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wake_probe_drops_silent_connection_promptly() {
+        let raw_key = "cd".repeat(32);
+        let key = lumen_link::link_key(&raw_key).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (hs, challenge) = PhoneHandshake::start("phone-1");
+            ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
+            let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("no hello") };
+            let hello: Hand = serde_json::from_str(text.as_str()).unwrap();
+            let (_, ok, _session) = hs.finish(&hello, |_| Some(key)).unwrap();
+            ws.send(Frame::text(serde_json::to_string(&ok).unwrap())).await.unwrap();
+            // Hold the socket open silently without replying to pings.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        });
+
+        let store = Arc::new(Store::open_memory_for_test());
+        let links = Arc::new(Links {
+            store: Arc::clone(&store),
+            slots: Mutex::new(HashMap::new()),
+            wants: Mutex::new(Wants::default()),
+            wake: Arc::new(Notify::new()),
+            events: Arc::new(|_| {}),
+            pc_id: "pc-1234567890123456".into(),
+            hello: Hello::default(),
+            sound: PcSound::new(),
+        });
+        let (tx, rx) = unbounded_channel();
+        let probe = Arc::new(Notify::new());
+        let trigger = Arc::clone(&probe);
+        let run_links = Arc::clone(&links);
+        let task = tokio::spawn(async move { run_links.run("phone-1", &addr, key, rx, probe).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let started = Instant::now();
+        trigger.notify_one();
+        let result = task.await.unwrap();
+        assert_eq!(result, Err("the phone stopped answering".into()));
+        assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
+        drop(tx);
+        drop(store);
+        server.abort();
     }
 }

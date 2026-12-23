@@ -3,6 +3,7 @@
 //! its request to ring. Each PC first says what it wants; settings on the phone decide what may go at all.
 
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -13,10 +14,11 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::message::{features, Clip, Look, Wants};
 use lumen_link::{Action, Hand, Hello, Message, PhoneHandshake, Status};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::core::{self, Core, LinkedPc, Out};
+use crate::gate::{self, Outcome};
 use crate::jvm;
 use crate::privacy::{self, Posted};
 use crate::server::Socket;
@@ -24,15 +26,45 @@ use crate::signal::now_ms;
 use crate::speaker;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long text shared while no PC is linked waits for one.
 const SHARED_WAITS: Duration = Duration::from_secs(30);
+/// How long a regular copy waits in memory while no PC is linked.
+const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
+
+fn clip_hash(clip: &Clip) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&clip.text, clip.picture.as_deref()).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn should_skip_incoming_echo(state: &mut core::LinkState, h: u64) -> bool {
+    if state.last_clip_hash == Some(h) {
+        return true;
+    }
+    state.last_clip_hash = Some(h);
+    false
+}
+
+fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool, settings: &crate::store::Settings) -> Option<Clip> {
+    let (at, clip, _) = state.pending_clip.as_ref()?;
+    if !settings.sends_copy(clip.sensitive) || now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
+        state.pending_clip = None;
+        return None;
+    }
+    if clip.picture.is_some() && !takes_pictures {
+        return None;
+    }
+    state.pending_clip.take().map(|(_, clip, _)| clip)
+}
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
 pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     let settings = core.store.get();
     if !settings.link {
-        let _ = send_hand(&mut ws, &Hand::Error { code: lumen_link::secure::codes::OFF.into() }).await;
+        let _ = send_hand(&mut ws, &Hand::Error { code: lumen_link::secure::codes::OFF.into(), retry_after: None }).await;
         let _ = ws.close(None).await;
         return;
     }
@@ -45,6 +77,10 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         _ => None,
     };
     let Some(hello) = hello else { return };
+    if let Hand::Pair { v, pin, pc, name } = hello {
+        serve_pair(ws, remote, core, v, &pin, &pc, &name).await;
+        return;
+    }
     let key_for = |pc: &str| settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key());
     let (pc_id, ok, mut session) = match handshake.finish(&hello, key_for) {
         Ok(done) => done,
@@ -65,18 +101,77 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     });
     let name = name.unwrap_or_else(|| "A PC".into());
     let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let replaced = core.link_cancels.lock().unwrap().insert(pc_id.clone(), (id, cancel_tx));
+    let old_id = replaced.map(|(old_id, old_tx)| {
+        let _ = old_tx.send(());
+        old_id
+    });
     let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false, copies: false, pictures: false };
-    core.change(|state| state.linked.push(linked));
+    core.change(|state| {
+        if let Some(old_id) = old_id {
+            state.linked.retain(|existing| existing.link != old_id);
+        }
+        state.linked.push(linked);
+    });
+    sync_service(core);
     log::info!("Linked to {name}");
 
     let mut out = core.link_out.subscribe();
-    let mut link = Link { id, session: &mut session, ws: &mut ws, pc: pc_id, name: name.clone(), wants: Wants::default(), icons_sent: BTreeSet::new() };
-    let result = link.run(core, &mut out).await;
+    let mut link = Link {
+        id,
+        session: &mut session,
+        ws: &mut ws,
+        pc: pc_id.clone(),
+        name: name.clone(),
+        wants: Wants::default(),
+        icons_sent: BTreeSet::new(),
+        last_sent: tokio::time::Instant::now(),
+    };
+    let result = link.run(core, &mut out, cancel_rx).await;
     if let Err(error) = result {
         log::info!("Link to {name} ended: {error}");
     }
+    {
+        let mut cancels = core.link_cancels.lock().unwrap();
+        if cancels.get(&pc_id).is_some_and(|(current, _)| *current == id) {
+            cancels.remove(&pc_id);
+        }
+    }
     core.change(|state| state.linked.retain(|linked| linked.link != id));
     speaker::lost(core, id);
+    sync_service(core);
+    let _ = ws.close(None).await;
+}
+
+async fn serve_pair(mut ws: Socket, remote: SocketAddr, core: &'static Core, v: u32, pin: &str, pc: &str, name: &str) {
+    if v != lumen_link::VERSION {
+        let _ = send_hand(&mut ws, &Hand::Error { code: lumen_link::secure::codes::VERSION.into(), retry_after: None }).await;
+        let _ = ws.close(None).await;
+        return;
+    }
+    let expected = core.store.get().pin;
+    let client = remote.ip().to_string();
+    match gate::admit(&core.guard, &expected, &client, pin, "", true, |_| None) {
+        Outcome::Admitted { .. } => {
+            let (saved, key) = core.store.update(|settings| {
+                gate::add(&mut settings.pcs, name, Some(pc).filter(|id| !id.is_empty()), now_ms())
+            });
+            log::info!("Paired PC {} from {}", saved.name, remote.ip());
+            core.notify();
+            sync_service(core);
+            let _ = send_hand(&mut ws, &Hand::Paired { key }).await;
+        }
+        Outcome::Refused { code, retry_after_ms } => {
+            let code = match code {
+                gate::BAD_PIN => lumen_link::secure::codes::BAD_PIN,
+                gate::LOCKED => lumen_link::secure::codes::LOCKED,
+                other => other,
+            };
+            log::info!("Pair request from {} refused: {code}", remote.ip());
+            let _ = send_hand(&mut ws, &Hand::Error { code: code.into(), retry_after: (retry_after_ms > 0).then_some(retry_after_ms) }).await;
+        }
+    }
     let _ = ws.close(None).await;
 }
 
@@ -90,6 +185,7 @@ struct Link<'a> {
     wants: Wants,
     /// Apps whose icon this PC has.
     icons_sent: BTreeSet<String>,
+    last_sent: tokio::time::Instant,
 }
 
 /// What Android says about the screen, as it is turned now.
@@ -124,7 +220,7 @@ fn upright(json: &str) -> Option<Look> {
 }
 
 impl Link<'_> {
-    async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>) -> Result<(), String> {
+    async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>, mut cancel: oneshot::Receiver<()>) -> Result<(), String> {
         let settings = core.store.get();
         let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS];
         if settings.ring {
@@ -143,13 +239,17 @@ impl Link<'_> {
         };
         self.send(&Message::Hello(hello)).await?;
         let mut changes = core.watch_settings();
-        let mut heard = Instant::now();
-        let mut ping = tokio::time::interval(lumen_link::PING_AFTER);
-        ping.tick().await;
+        let mut network = core.watch_network();
+        let mut last_heard = tokio::time::Instant::now();
+        let mut awaiting_pong: Option<tokio::time::Instant> = None;
         loop {
+            let ping_at = self.last_sent + lumen_link::PING_AFTER;
+            let silent_at = last_heard + lumen_link::SILENT_FOR;
             tokio::select! {
+                _ = &mut cancel => return Ok(()),
                 frame = self.ws.next() => {
-                    heard = Instant::now();
+                    last_heard = tokio::time::Instant::now();
+                    awaiting_pong = None;
                     let bytes = match frame {
                         Some(Ok(Frame::Binary(bytes))) => bytes,
                         Some(Ok(Frame::Close(_))) | None => return Ok(()),
@@ -175,15 +275,24 @@ impl Link<'_> {
                         speaker::stop(core);
                     }
                 }
-                _ = ping.tick() => {
-                    if heard.elapsed() > lumen_link::SILENT_FOR {
-                        return Err("the PC went quiet".into());
-                    }
+                Ok(()) = network.changed() => {
+                    self.send(&Message::Ping).await?;
+                    let deadline = self.last_sent + NETWORK_PROBE_TIMEOUT;
+                    awaiting_pong = Some(awaiting_pong.map_or(deadline, |current| current.min(deadline)));
+                }
+                _ = tokio::time::sleep_until(ping_at) => {
                     if !core.store.get().link {
                         return Ok(());
                     }
                     self.send(&Message::Ping).await?;
+                    if awaiting_pong.is_none() {
+                        awaiting_pong = Some(self.last_sent + lumen_link::PONG_TIMEOUT);
+                    }
                 }
+                _ = tokio::time::sleep_until(awaiting_pong.unwrap_or(silent_at)), if awaiting_pong.is_some() => {
+                    return Err("the PC stopped answering".into());
+                }
+                _ = tokio::time::sleep_until(silent_at) => return Err("the PC went quiet".into()),
             }
         }
     }
@@ -206,6 +315,13 @@ impl Link<'_> {
                     if let Some((when, text)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
                         self.send(&Message::Clip(Clip::text(text, false))).await?;
+                    } else {
+                        let takes_pictures = self.takes_pictures(core);
+                        let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures, &settings));
+                        if let Some(clip) = pending {
+                            log::info!("Sending pending clipboard copy after reconnect");
+                            self.send(&Message::Clip(clip)).await?;
+                        }
                     }
                 }
             }
@@ -224,10 +340,18 @@ impl Link<'_> {
                 jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
             }
             Message::Hello(hello) => {
+                let pictures = hello.can(features::PICTURES);
                 self.know(core, |linked| {
                     linked.plays = hello.can(features::SPEAKER);
-                    linked.pictures = hello.can(features::PICTURES);
+                    linked.pictures = pictures;
                 });
+                if self.wants.clipboard && pictures {
+                    let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
+                    if let Some(clip) = pending {
+                        log::info!("Sending pending image clipboard copy after hello");
+                        self.send(&Message::Clip(clip)).await?;
+                    }
+                }
             }
             Message::Speaker { on: true } => {
                 if !speaker::start(core, self.id, &self.pc, &self.name) {
@@ -280,15 +404,62 @@ impl Link<'_> {
             Message::NotificationRemoved { .. } if self.wants.notifications && settings.notifications => self.send(&message).await,
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
-            Message::Clip(_) if self.wants.clipboard && (settings.clipboard || shared) => self.send(&message).await,
+            Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
             _ => Ok(()),
         }
     }
 
     async fn send(&mut self, message: &Message) -> Result<(), String> {
         let frame = self.session.seal(message);
-        self.ws.send(Frame::binary(frame)).await.map_err(|error| error.to_string())
+        match tokio::time::timeout(SEND_TIMEOUT, self.ws.send(Frame::binary(frame))).await {
+            Ok(Ok(())) => {
+                self.last_sent = tokio::time::Instant::now();
+                Ok(())
+            }
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("the PC takes no more data".into()),
+        }
     }
+}
+
+fn service_notice(linked: &[LinkedPc], has_lan: bool) -> (String, String) {
+    match linked {
+        [pc] => (format!("Linked with {}", pc.name), "Connected on Wi-Fi".into()),
+        [] => ("Ready to link".into(), if has_lan { "Waiting for your PC on Wi-Fi".into() } else { "Waiting for Wi-Fi".into() }),
+        pcs => (format!("Linked with {} PCs", pcs.len()), "Connected on Wi-Fi".into()),
+    }
+}
+
+/// Keeps Android's background LinkService and its notification in step with settings and active links.
+pub fn sync_service(core: &Core) {
+    let settings = core.store.get();
+    let should_run = settings.link && !settings.pcs.is_empty();
+    let linked = core.state().linked;
+    let has_lan = !core.addresses().is_empty();
+    let (title, text) = service_notice(&linked, has_lan);
+    let notice = (should_run, title.clone(), text.clone());
+    let changed = core.link_state_mut(|state| {
+        if state.service_notice.as_ref() == Some(&notice) {
+            false
+        } else {
+            state.service_notice = Some(notice);
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
+    jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let (title, text) = (env.new_string(&title)?, env.new_string(&text)?);
+        env.call_static_method(
+            class,
+            "updateLinkService",
+            "(ZLjava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Bool(should_run as u8), JValue::Object(&title), JValue::Object(&text)],
+        )?;
+        Ok(())
+    });
 }
 
 async fn send_hand(ws: &mut Socket, hand: &Hand) -> Result<(), String> {
@@ -315,6 +486,11 @@ fn with_strings(method: &str, texts: &[&str], rest: &[JValue]) {
 
 /// Puts what a PC copied on the phone's clipboard.
 fn set_clip(core: &Core, clip: &Clip, pc: &str) {
+    let h = clip_hash(clip);
+    core.link_state_mut(|state| {
+        state.last_clip_hash = Some(h);
+        state.pending_clip = None;
+    });
     if let Some(file) = clip.picture_file() {
         jvm::with_env(|env| {
             let class = jvm::bridge(env)?;
@@ -328,7 +504,6 @@ fn set_clip(core: &Core, clip: &Clip, pc: &str) {
     if clip.text.is_empty() || clip.text.len() > lumen_link::MAX_MESSAGE {
         return;
     }
-    core.link_state_mut(|state| state.from_pc = Some(clip.text.clone()));
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
         let (text, pc) = (env.new_string(&clip.text)?, env.new_string(pc)?);
@@ -356,6 +531,24 @@ pub fn announce(core: &Core, port: u16) {
         env.call_static_method(class, "announce", "(ILjava/lang/String;Ljava/lang/String;)V", &[JValue::Int(port as i32), JValue::Object(&name), JValue::Object(&id)])?;
         Ok(())
     });
+}
+
+/// Removes the mDNS announcement when neither Link nor screen sharing is on.
+pub fn unannounce() {
+    jvm::call("unannounce", "()V", &[]);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_networkChanged(_env: JNIEnv, _class: JClass) {
+    let Some(core) = core::get() else { return };
+    core.network_changed();
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_linkShouldRun(_env: JNIEnv, _class: JClass) -> jboolean {
+    let Some(core) = core::get() else { return 0 };
+    let settings = core.store.get();
+    (settings.link && !settings.pcs.is_empty()) as jboolean
 }
 
 fn string(env: &mut JNIEnv, value: &JString) -> String {
@@ -448,18 +641,21 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_status(_env: JNIEnv, _class:
     }
 }
 
-/// Whether a copy made now would go to a PC: 0 when not, 1 unless an app marked it sensitive, 2 in any case. Lumen
-/// leaves the clipboard alone otherwise.
+/// Whether a copy made now would go to a PC (or wait briefly for a saved PC to reconnect):
+/// 0 when not, 1 unless an app marked it sensitive, 2 in any case. Lumen leaves the clipboard alone otherwise.
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_clipWanted(_env: JNIEnv, _class: JClass) -> jint {
-    match core::get() {
-        Some(core) if !copies_go_to(core, false).is_empty() => 2 - core.store.get().clipboard_skip_sensitive as jint,
-        _ => 0,
+    let Some(core) = core::get() else { return 0 };
+    let settings = core.store.get();
+    if !(settings.link && settings.clipboard) {
+        return 0;
     }
+    let has_target = !copies_go_to(core, false).is_empty() || (core.state().linked.is_empty() && !settings.pcs.is_empty());
+    if has_target { 2 - settings.clipboard_skip_sensitive as jint } else { 0 }
 }
 
 /// Sends what was copied on this phone: a text, or a picture's file. Returns the names of the PCs it went to, or
-/// null when it went nowhere.
+/// null when it went nowhere (or was queued for reconnect).
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     mut env: JNIEnv<'a>,
@@ -469,8 +665,9 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     sensitive: jboolean,
 ) -> JString<'a> {
     let sent = core::get().and_then(|core| {
+        let settings = core.store.get();
         let sensitive = sensitive != 0;
-        if sensitive && core.store.get().clipboard_skip_sensitive {
+        if !settings.sends_copy(sensitive) {
             return None;
         }
         let clip = if picture.is_null() {
@@ -478,27 +675,26 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
             if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
                 return None;
             }
-            // Text a PC just put there is not sent back.
-            let echo = core.link_state_mut(|state| {
-                let echo = state.from_pc.as_deref() == Some(text.as_str());
-                if !echo {
-                    state.from_pc = None;
-                }
-                echo
-            });
-            if echo {
-                return None;
-            }
             Clip::text(text, sensitive)
         } else {
             Clip::picture(&env.convert_byte_array(&picture).ok()?, sensitive)?
         };
-        let names = copies_go_to(core, clip.picture.is_some());
-        if names.is_empty() {
+        let h = clip_hash(&clip);
+        let echo = core.link_state_mut(|state| should_skip_incoming_echo(state, h));
+        if echo {
             return None;
         }
-        let _ = core.link_out.send(Out::new(Message::Clip(clip)));
-        Some(names.join(", "))
+        let names = copies_go_to(core, clip.picture.is_some());
+        if !names.is_empty() {
+            core.link_state_mut(|state| state.pending_clip = None);
+            let _ = core.link_out.send(Out::new(Message::Clip(clip)));
+            Some(names.join(", "))
+        } else if core.state().linked.is_empty() && !settings.pcs.is_empty() {
+            core.link_state_mut(|state| state.pending_clip = Some((Instant::now(), clip, h)));
+            None
+        } else {
+            None
+        }
     });
     sent.and_then(|names| env.new_string(names).ok()).unwrap_or_default()
 }
@@ -545,5 +741,44 @@ mod tests {
         let look = upright(r#"{"width":1080,"height":2220,"turn":0,"cutouts":[],"colors":[]}"#).unwrap();
         assert_eq!((look.corner, look.height), (None, 2220));
         assert_eq!(upright("no"), None);
+    }
+
+    #[test]
+    fn service_notice_reflects_links_and_network() {
+        let pc = |name: &str| LinkedPc { link: 1, pc: name.into(), name: name.into(), plays: false, copies: false, pictures: false };
+        assert_eq!(service_notice(&[], false), ("Ready to link".into(), "Waiting for Wi-Fi".into()));
+        assert_eq!(service_notice(&[], true), ("Ready to link".into(), "Waiting for your PC on Wi-Fi".into()));
+        assert_eq!(service_notice(&[pc("Desk")], true), ("Linked with Desk".into(), "Connected on Wi-Fi".into()));
+        assert_eq!(service_notice(&[pc("Desk"), pc("Laptop")], true), ("Linked with 2 PCs".into(), "Connected on Wi-Fi".into()));
+    }
+
+    #[test]
+    fn clip_echo_suppression_and_pending_queue() {
+        let mut settings = crate::store::Settings { clipboard: true, ..Default::default() };
+        let mut state = core::LinkState::default();
+        let now = Instant::now();
+        let text = Clip::text("copied", false);
+        let h = clip_hash(&text);
+        assert!(!should_skip_incoming_echo(&mut state, h));
+        assert!(should_skip_incoming_echo(&mut state, h));
+        let other = Clip::text("other", false);
+        assert!(!should_skip_incoming_echo(&mut state, clip_hash(&other)));
+
+        state.pending_clip = Some((now, text.clone(), h));
+        assert_eq!(take_pending_clip(&mut state, now, false, &settings), Some(text.clone()));
+        assert!(state.pending_clip.is_none());
+
+        state.pending_clip = Some((now, text, h));
+        assert_eq!(take_pending_clip(&mut state, now + PENDING_CLIP_TTL, true, &settings), None);
+        assert!(state.pending_clip.is_none());
+
+        let pic = Clip { text: String::new(), sensitive: false, picture: Some("iVBORw0KGgo=".into()) };
+        state.pending_clip = Some((now, pic.clone(), clip_hash(&pic)));
+        assert_eq!(take_pending_clip(&mut state, now, false, &settings), None);
+        assert_eq!(take_pending_clip(&mut state, now, true, &settings), Some(pic.clone()));
+        state.pending_clip = Some((now, pic.clone(), clip_hash(&pic)));
+        settings.clipboard = false;
+        assert_eq!(take_pending_clip(&mut state, now, true, &settings), None);
+        assert!(state.pending_clip.is_none());
     }
 }

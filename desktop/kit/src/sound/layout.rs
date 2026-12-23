@@ -52,21 +52,26 @@ impl Layout {
     }
 }
 
+pub(super) fn stereo(frame: &Frame) -> [f32; 2] {
+    let [left, right, centre, low, back_left, back_right, side_left, side_right] = *frame;
+    let front = |side: f32, around: f32| side + (centre + around) * SHARED + low * LOW;
+    [front(left, back_left + side_left), front(right, back_right + side_right)]
+}
+
 /// Plays `frame` on as many speakers as `out` has. Channels without a speaker of their own go to the ones nearest
 /// to them, so nothing goes missing, least of all the voices in the centre. The sum can be louder than full scale:
 /// see [`Limiter`].
 pub fn place(frame: &Frame, out: &mut [f32]) {
     let [left, right, centre, low, back_left, back_right, side_left, side_right] = *frame;
-    let front = |side: f32, around: f32| side + (centre + around) * SHARED + low * LOW;
-    let stereo = [front(left, back_left + side_left), front(right, back_right + side_right)];
     let used = match out.len() {
         0 => 0,
         1 => {
-            out[0] = (stereo[0] + stereo[1]) * 0.5;
+            let [l, r] = stereo(frame);
+            out[0] = (l + r) * 0.5;
             1
         }
         2..=5 => {
-            out[..2].copy_from_slice(&stereo);
+            out[..2].copy_from_slice(&stereo(frame));
             2
         }
         6 | 7 => {
@@ -92,15 +97,19 @@ impl Limiter {
         Limiter { gain: 1.0 }
     }
 
-    /// Takes one frame, all its channels together so none of them moves.
-    pub fn apply(&mut self, frame: &mut [f32]) {
+    pub(super) fn scale(&mut self, peak: f32) -> f32 {
         self.gain += (1.0 - self.gain) * RELEASE;
-        let peak = frame.iter().fold(0f32, |most, sample| most.max(sample.abs()));
         if peak * self.gain > 1.0 {
             self.gain = 1.0 / peak;
         }
+        self.gain
+    }
+
+    /// Takes one frame, all its channels together so none of them moves.
+    pub fn apply(&mut self, frame: &mut [f32]) {
+        let gain = self.scale(frame.iter().fold(0f32, |most, sample| most.max(sample.abs())));
         for sample in frame {
-            *sample *= self.gain;
+            *sample *= gain;
         }
     }
 }

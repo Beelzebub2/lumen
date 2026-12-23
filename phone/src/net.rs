@@ -54,6 +54,14 @@ pub fn is_lan(ip: Ipv4Addr) -> bool {
     ip.is_private() || (first == 100 && (64..=127).contains(&second))
 }
 
+pub fn is_discovery_query(packet: &[u8]) -> bool {
+    packet == lumen_link::DISCOVERY_QUERY
+}
+
+pub fn allows_discovery_peer(remote: IpAddr) -> bool {
+    matches!(remote, IpAddr::V4(ip) if is_lan(ip))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +83,16 @@ mod tests {
         assert!(!is_lan("100.128.0.1".parse().unwrap()));
         assert!(!is_lan("8.8.8.8".parse().unwrap()));
         assert!(!is_lan("169.254.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn discovery_probe_matches_exact_query_on_lan_ipv4() {
+        assert!(is_discovery_query(lumen_link::DISCOVERY_QUERY));
+        assert!(!is_discovery_query(b"LUMEN_DISCOVER_V0"));
+        assert!(!is_discovery_query(b"LUMEN_DISCOVER_V1 "));
+        assert!(allows_discovery_peer("192.168.1.5".parse().unwrap()));
+        assert!(!allows_discovery_peer("127.0.0.1".parse().unwrap()));
+        assert!(!allows_discovery_peer("8.8.8.8".parse().unwrap()));
+        assert!(!allows_discovery_peer("::1".parse().unwrap()));
     }
 }
