@@ -7,6 +7,35 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Added
 
 - **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, the PC's sound and the phone's screen. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
+
+### Fixed
+
+- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
+- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
+
+## [1.8.0] - 2026-12-23
+
+### Added
+
+- Link a phone without sharing its screen: open Lumen on the phone, press **Add phone** on the **Phones** page of the desktop app, pick the phone and enter its PIN.
+- The phone stays linked in the background, also after it restarts or Lumen updates. Android shows a quiet notification for as long as the phone is linked or ready to link. If Android's battery saving can pause Lumen, the phone app offers to change that under **Settings > Link**.
+- New screenshots on the phone can go to the PC's clipboard. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. Lumen reads only that folder. It needs notification access, and a phone that shows a notification for each screenshot, as Samsung's do; phones with plain Android 11 or later may show none.
+
+### Changed
+
+- The **Phones** page lists your saved phones only. Other phones on the network, and adding one by its address, are now under **Add phone**.
+- The PC finds the phone sooner and links again faster after either one slept, woke up or changed networks.
+- The PC's sound reaches the phone with less delay when it plays in stereo on the phone's own speaker or a wired output. Some of the phone's sound effects, such as an equalizer, may not apply then.
+- Something copied while the phone and the PC were out of touch still goes over if they link again within five minutes.
+
+### Fixed
+
+- Copied pictures are more reliable: more kinds are recognized, a busy clipboard is tried again, and an older picture no longer replaces a newer copy.
+
+## [1.7.0] - 2026-12-23
+
+### Added
+
 - The desktop app for Linux, as packages for Ubuntu 24.04, Debian 13 and Fedora 40 or later, on Wayland and X11. It does what the app for Windows does, except for the panel in the Start menu: phones in their own windows with sound and control, notifications, the shared clipboard, the PC's sound on the phone and the PC's screen on the phone.
 - **Choose apps** in the phone app, under **Settings > Notifications**: every app on the phone with its icon and a switch, to pick whose notifications show on the PC. Before, an app was listed only after it had sent a notification. Turn **All apps** off to send only the apps you pick; apps you install later then stay off too. Apps you had muted stay muted.
 - Copies go from the phone to the PC as you make them, in any app, without opening Lumen. Turn it on in the phone app under **Settings > Clipboard > Send copies right away**: it needs Lumen's accessibility service, because Android hides the clipboard from apps in the background. Until then, copies still go out when you open Lumen.
@@ -18,8 +47,6 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 - The desktop app said it was up to date even when it had not checked yet, could not reach GitHub, or was a copy that does not update itself. It now says which.
 - Outlined buttons that cannot be pressed at the moment look dimmed, like the filled ones.
-- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
-- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 
 ## [1.6.0] - 2026-12-22
 
@@ -127,7 +154,9 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
+[1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Beelzebub2/lumen/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Beelzebub2/lumen/compare/v1.3.0...v1.4.0

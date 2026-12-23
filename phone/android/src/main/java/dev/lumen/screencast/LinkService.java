@@ -64,16 +64,17 @@ public class LinkService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!Bridge.linkShouldRun()) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
         ensureChannel(this);
+        // Android expects this from every service started for the foreground, even one that stops right away.
         try {
             startForeground(NOTIFICATION, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } catch (RuntimeException e) {
             Log.w(TAG, "Not allowed to run link service in foreground", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!Bridge.linkShouldRun()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }

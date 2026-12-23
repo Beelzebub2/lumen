@@ -3281,7 +3281,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumen-desktop"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-kit"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -3343,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-link"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -3365,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-phone"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -3412,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-setup"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "brotli",
  "egui",
@@ -3428,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-start"
-version = "1.6.0"
+version = "1.8.0"
 dependencies = [
  "serde",
  "serde_json",
