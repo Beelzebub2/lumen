@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
@@ -25,10 +26,10 @@ import java.util.ArrayDeque;
 
 /**
  * Lumen's accessibility service: carries out what a PC watching the phone asks for. libLumen.so reads the PC's
- * messages and passes them on only while the person allows control (see control.rs). The service listens to no
- * accessibility events and keeps nothing.
+ * messages and passes them on only while the person allows control (see control.rs). While clipboard sync is on it also
+ * looks out for copies (see CopyWatch); otherwise it listens to no accessibility events. It keeps nothing.
  *
- * Everything runs on one background thread, in the order the commands arrive. Its name, package included, is what
+ * Commands run on one background thread, in the order they arrive. Its name, package included, is what
  * Android remembers the person's permission by: keep it.
  */
 public class ControlService extends AccessibilityService {
@@ -63,8 +64,16 @@ public class ControlService extends AccessibilityService {
     private float touchSlop;
     private final TouchStream touch = new TouchStream();
     private final Typing typing = new Typing();
+    private final CopyWatch copies = new CopyWatch(this);
 
     // Called by libLumen.so, from any thread.
+
+    public static void watchCopies(boolean on) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            ControlService service = running;
+            if (service != null) service.copies.watch(on);
+        });
+    }
 
     public static void touch(long viewer, int action, double x, double y) {
         run(service -> service.onTouch(viewer, action, x, y));
@@ -117,6 +126,7 @@ public class ControlService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        copies.onEvent(event);
     }
 
     @Override
@@ -140,6 +150,7 @@ public class ControlService extends AccessibilityService {
             running = null;
             Bridge.controlReady(false);
         }
+        copies.stop();
         handler = null;
         if (thread != null) thread.quitSafely();
         thread = null;

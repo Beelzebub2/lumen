@@ -11,7 +11,7 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | Feature | Phone | PC |
 | --- | --- | --- |
 | Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as Windows notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
-| Clipboard | Sends what was copied when Lumen comes to the front (Android 10+ hides the clipboard from apps in the background), and text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard | Watches the clipboard and sends copied text; puts the phone's text on the PC's clipboard |
+| Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
 | Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's card in Lumen's window and in the notification-area menu |
 | Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's card, and in the notification-area menu |
@@ -38,11 +38,14 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - On the PC: hide the text of every notification (app name only), show nothing while Windows is presenting, in
   full screen or in focus mode, or while Lumen shows this PC on the phone, strip the text while the PC is locked,
   and play no sound if asked.
-- Copied passwords stay put. On the phone, copies an app marks sensitive (Android 13+) stay there unless the
+- The phone's clipboard is read only when something was copied or Lumen is opened, and only while clipboard sync is on
+  and a PC that wants copies is linked. The accessibility service gets no events at all while clipboard sync is off.
+- Copied passwords stay put. On the phone, copies an app marks sensitive stay there unless the
   person turns that off. Text a password manager marks as not for clipboard history
-  (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Text from
-  the phone never goes to Windows' cloud clipboard, and text the phone marks sensitive stays out of clipboard
+  (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Nothing
+  copied on the phone goes to Windows' cloud clipboard, and what the phone marks sensitive stays out of clipboard
   history too.
+- The phone keeps the last two pictures from PCs in its cache, because Android's clipboard holds only their address.
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
 
@@ -78,6 +81,23 @@ phone and that PC know the hash. "key" below means that hash.
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
 it does not know. Each side sends `ping` after 20 seconds of silence and drops the link after 45.
 
+### Clipboard
+
+Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists `pictures` in `hello` also takes copied
+pictures: `text` is empty and `picture` holds a PNG or JPEG file in base64, 700 KB at most so that it fits in a message.
+The side that sends a picture converts and shrinks it as needed; the phone writes photos anew, upright and without the
+place they were taken at. A side that does not list `pictures` never gets one, because it would read it as empty text.
+
+Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
+windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
+language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. It then opens
+an empty window for a fraction of a second, which gets the focus and may read the clipboard. The keyboard and the
+selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
+
+On Android 12 and later the system then shows "Lumen pasted from your clipboard"; on older phones Lumen shows "Copied to"
+with the PC's name. For a copy from a PC, Android 13 and later show a preview; on older phones, and on Samsung's,
+Lumen shows "Copied from" with the PC's name.
+
 ### Sound
 
 Both sides list `speaker` in `hello` when they can do it. `{"type":"speaker","on":true}` starts the sound: the PC sends
@@ -93,8 +113,9 @@ stutters. When the link drops, both sides remember: the sound goes on if the PC 
 
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
   should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
-- Clipboard on Android 10 and later can only be read while Lumen is in front, or sent from the share sheet; the
-  phone cannot watch it in the background.
+- A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
+  Before Android 13 the system shows no message of its own, so this happens more often there.
+- Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
 - Link runs while Lumen's process runs. With notification access on, Android keeps the listener, and so the
   process, alive; without it, Android may stop Lumen some time after it leaves the screen. A foreground "linked"
   service is still to come.
@@ -114,7 +135,8 @@ running behind other apps. Every switch takes effect at once:
 - Notifications: notification access (opens Android's switch for Lumen), send notifications, choose apps, and show
   private content. Choose apps has a switch for all apps and one for each app, the ones that sent notifications
   first; the picked apps and the turned-off ones are both kept when the switch for all apps changes.
-- Clipboard: sync the clipboard, and keep sensitive copies on the phone.
+- Clipboard: sync the clipboard, send copies right away (sets up the accessibility service), and keep sensitive copies
+  on the phone.
 - About: version and what Lumen does with the data.
 
 The home screen shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and
