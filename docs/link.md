@@ -126,8 +126,13 @@ it with `"on":false`. Each `{"type":"sound","data":<base64>}` holds one 20 ms Op
 256 kbps. A phone that lists `surround` too can also get `"channels":6` (5.1, about 512 kbps) or `"channels":8` (7.1,
 about 640 kbps): packets with several Opus streams, laid out as RFC 7845 says for mapping family 1. The number can
 change from one packet to the next, because the PC sends the channels it hears. The PC sends nothing once it has been
-silent for a second, and starts again with the next sound. The phone plays from a short reserve that grows when Wi-Fi
-stutters. When the link drops, both sides remember: the sound goes on if the PC is back within 90 seconds.
+silent for a second, and starts again with the next sound. When the link drops, both sides remember the session and
+playback resumes if the PC is back within 90 seconds.
+
+On low-latency stereo outputs the phone writes each decoded packet directly to AAudio without blocking the link.
+It keeps any unwritten samples for the next packet and increases the reserve after underruns. Repeated underruns,
+surround outputs and routes without fast playback use the audio callback with an adaptive queue. The PC uses the
+same packet size and bitrate on every playback path.
 
 ### Known limits
 
