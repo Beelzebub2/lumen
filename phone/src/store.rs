@@ -1,7 +1,7 @@
 //! What the phone keeps between runs: its settings, its PIN and discovery ID, and the PCs it saved. One JSON file
 //! in the app's private files folder, written whole to a temporary file and then renamed over the old one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -71,8 +71,14 @@ pub struct Settings {
     /// Whether notifications marked private, and one-time codes, are sent with their text; off sends them as
     /// "Hidden".
     pub notification_sensitive: bool,
-    /// Apps whose notifications are never sent: package name to the app's label.
+    /// Send only the notifications of `picked_apps`, instead of every app's but those in `muted_apps`.
+    pub only_picked_apps: bool,
+    /// Apps the person picked for `only_picked_apps`: package name to the app's label.
+    pub picked_apps: BTreeMap<String, String>,
+    /// Apps left out while every app's notifications are sent: package name to the app's label.
     pub muted_apps: BTreeMap<String, String>,
+    /// Banks, password managers and the like that the person turned on, by package name: they don't start muted.
+    pub allowed_apps: BTreeSet<String>,
     pub clipboard: bool,
     /// Whether copies an app marks sensitive (passwords, codes) stay on the phone.
     pub clipboard_skip_sensitive: bool,
@@ -105,7 +111,10 @@ impl Default for Settings {
             link: true,
             notifications: true,
             notification_sensitive: false,
+            only_picked_apps: false,
+            picked_apps: BTreeMap::new(),
             muted_apps: BTreeMap::new(),
+            allowed_apps: BTreeSet::new(),
             // Off until the person turns it on, like notification access.
             clipboard: false,
             clipboard_skip_sensitive: true,
@@ -190,7 +199,7 @@ impl Settings {
             return false;
         }
         let first = self.notification_apps.insert(app.to_string(), label.to_string()).is_none();
-        if first && crate::privacy::starts_muted(app, label) {
+        if first && !self.allowed_apps.contains(app) && crate::privacy::starts_muted(app, label) {
             self.muted_apps.insert(app.to_string(), label.to_string());
         }
         while self.notification_apps.len() > MAX_NOTIFICATION_APPS {
@@ -198,6 +207,34 @@ impl Settings {
             self.notification_apps.remove(&drop);
         }
         true
+    }
+
+    /// Whether this app's notifications go to linked PCs.
+    pub fn sends_app(&self, app: &str, label: &str) -> bool {
+        if self.only_picked_apps {
+            return self.picked_apps.contains_key(app);
+        }
+        // An app that hasn't posted yet is as `remember_app` will have it.
+        let seen = self.notification_apps.contains_key(app) || self.allowed_apps.contains(app);
+        !self.muted_apps.contains_key(app) && (seen || !crate::privacy::starts_muted(app, label))
+    }
+
+    /// The person turned an app on or off. Sending every app and sending only picked ones each keep their own list,
+    /// so going from one to the other and back loses nothing.
+    pub fn choose_app(&mut self, app: &str, label: &str, on: bool) {
+        if !self.only_picked_apps {
+            if on && crate::privacy::starts_muted(app, label) {
+                self.allowed_apps.insert(app.to_string());
+            } else {
+                self.allowed_apps.remove(app);
+            }
+        }
+        let (list, listed) = if self.only_picked_apps { (&mut self.picked_apps, on) } else { (&mut self.muted_apps, !on) };
+        if listed {
+            list.insert(app.to_string(), label.to_string());
+        } else {
+            list.remove(app);
+        }
     }
 }
 
@@ -352,6 +389,51 @@ mod tests {
         let mut settings = Settings::default();
         settings.take_over(&serde_json::json!({ "pin": "12", "fps": "FPS75", "resolution": 3, "sound": "yes", "saved_pcs": "" }));
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn every_app_is_sent_but_the_muted_ones() {
+        let mut settings = Settings::default();
+        assert!(settings.sends_app("com.chat", "Chat"));
+        assert!(!settings.sends_app("com.bank", "My Bank"), "a bank starts muted, also before it posts");
+        settings.choose_app("com.chat", "Chat", false);
+        settings.choose_app("com.bank", "My Bank", true);
+        assert!(!settings.sends_app("com.chat", "Chat") && settings.sends_app("com.bank", "My Bank"));
+        // Its first notification changes nothing about the person's choice.
+        settings.remember_app("com.bank", "My Bank");
+        assert!(settings.sends_app("com.bank", "My Bank"));
+        settings.choose_app("com.chat", "Chat", true);
+        assert!(settings.sends_app("com.chat", "Chat") && settings.muted_apps.is_empty());
+        // Choosing doesn't make it look as if the app had posted.
+        assert!(!settings.notification_apps.contains_key("com.chat"));
+        settings.choose_app("com.bank", "My Bank", false);
+        assert!(!settings.sends_app("com.bank", "My Bank"));
+    }
+
+    #[test]
+    fn only_picked_apps_are_sent_when_asked() {
+        let mut settings = Settings::default();
+        settings.choose_app("com.game", "Game", false);
+        settings.only_picked_apps = true;
+        assert!(!settings.sends_app("com.chat", "Chat"));
+        settings.choose_app("com.chat", "Chat", true);
+        settings.remember_app("com.new", "New");
+        assert!(settings.sends_app("com.chat", "Chat") && !settings.sends_app("com.new", "New"));
+        // Each way of choosing keeps its list.
+        settings.only_picked_apps = false;
+        assert!(settings.sends_app("com.new", "New") && !settings.sends_app("com.game", "Game"));
+        settings.only_picked_apps = true;
+        assert!(settings.sends_app("com.chat", "Chat") && !settings.sends_app("com.game", "Game"));
+        settings.choose_app("com.chat", "Chat", false);
+        assert!(!settings.sends_app("com.chat", "Chat"));
+    }
+
+    #[test]
+    fn settings_from_before_picking_apps_keep_their_muted_ones() {
+        let old = r#"{"muted_apps":{"com.game":"Game"},"notification_apps":{"com.game":"Game","com.bank":"My Bank"}}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert!(!settings.sends_app("com.game", "Game") && settings.sends_app("com.new", "New"));
+        assert!(settings.sends_app("com.bank", "My Bank"), "a bank the person had unmuted stays so");
     }
 
     #[test]

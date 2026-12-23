@@ -66,6 +66,12 @@ pub const ARROW_BACK: Icon = Icon(&[Path("M19.5 12h-15M10.5 6l-6 6 6 6")], 24.0)
 pub const CHECK: Icon = Icon(&[Path("M5.4 12.6l4.35 4.35 8.85-9.6")], 24.0);
 pub const SETTINGS: Icon = Icon(&[Path("M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"), Circle { x: 16.0, y: 7.5, r: 2.5 }, Circle { x: 10.0, y: 16.5, r: 2.5 }], 24.0);
 pub const BELL: Icon = Icon(&[Path("M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"), Path("M10 21h4")], 24.0);
+pub const APPS: Icon = Icon(&[
+    Round { x: 4.5, y: 4.5, w: 6.0, h: 6.0, r: 1.8 },
+    Round { x: 13.5, y: 4.5, w: 6.0, h: 6.0, r: 1.8 },
+    Round { x: 4.5, y: 13.5, w: 6.0, h: 6.0, r: 1.8 },
+    Round { x: 13.5, y: 13.5, w: 6.0, h: 6.0, r: 1.8 },
+], 24.0);
 pub const CLIPBOARD: Icon = Icon(&[Round { x: 5.5, y: 4.5, w: 13.0, h: 16.5, r: 2.2 }, Round { x: 9.0, y: 3.0, w: 6.0, h: 3.5, r: 1.2 }, Path("M9 12h6M9 15.5h4")], 24.0);
 pub const SHIELD: Icon = Icon(&[Path("M12 3.5l7 2.8V12l-7 8.5L5 12V6.3z"), Path("M9.2 11.8l2 2 3.8-4")], 24.0);
 pub const INFO: Icon = Icon(&[Circle { x: 12.0, y: 12.0, r: 8.5 }, Path("M12 11v5.2M12 7.9h.01")], 24.0);
