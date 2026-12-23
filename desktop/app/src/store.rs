@@ -1,9 +1,10 @@
 //! What Lumen keeps between runs: this PC's id, the phones that saved it, typed addresses and a few choices.
-//! One JSON file under %LOCALAPPDATA%\dev.lumen.desktop, written whole to a temporary file and moved into place,
-//! so a crash never leaves half a file.
+//! One JSON file under %LOCALAPPDATA%\dev.lumen.desktop, or ~/.local/share/dev.lumen.desktop on Linux, written whole
+//! to a temporary file and moved into place, so a crash never leaves half a file.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use lumen_link::message::Look;
@@ -240,10 +241,22 @@ impl Store {
             let _ = std::fs::create_dir_all(dir);
         }
         let temporary = path.with_extension("json.tmp");
-        if std::fs::write(&temporary, json).is_ok() && std::fs::rename(&temporary, path).is_err() {
+        if write_private(&temporary, &json).is_ok() && std::fs::rename(&temporary, path).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
     }
+}
+
+/// Writes a file that only this person can read, as the keys of their phones are in it. On Windows its folder is
+/// theirs alone already.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // One left behind would keep who could read it.
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
 }
 
 /// Lumen's folder in the user's local application data; the same one the Tauri builds used. LUMEN_DATA_DIR
@@ -301,5 +314,22 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
         assert!(settings.open_saved && settings.remember);
         assert_eq!(settings.addresses.len(), 1);
+    }
+
+    #[test]
+    fn settings_are_saved_for_this_person_alone() {
+        let dir = std::env::temp_dir().join(format!("lumen-store-{}", random_hex(8)));
+        let path = dir.join("settings.json");
+        let store = Store { path: Some(path.clone()), settings: Mutex::default() };
+        // One left behind by a Lumen that was stopped while it saved.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(path.with_extension("json.tmp"), "half a").unwrap();
+        store.save_phone("phone", Some(&"ab".repeat(32)), "Ana's phone");
+        store.save_phone("phone", None, "Ana's new phone");
+        let saved: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved.phones["phone"].name, "Ana's new phone");
     }
 }
