@@ -1,6 +1,6 @@
 //! Control of this phone from the PCs watching it: command.rs reads what they ask, ControlService.java, Lumen's
 //! accessibility service, does it. Nothing happens unless the person turned that service on in Android's settings
-//! and left control allowed in Lumen.
+//! and left control allowed in Lumen. The same service looks out for copies while clipboard sync is on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,6 +32,10 @@ pub fn refresh(core: &Core) {
     if changed {
         log::info!("Control from PCs: {now:?}");
         core.notify();
+    }
+    if now != Control::Setup {
+        let settings = core.store.get();
+        jvm::call("watchCopies", "(Z)V", &[JValue::Bool((settings.link && settings.clipboard) as u8)]);
     }
 }
 

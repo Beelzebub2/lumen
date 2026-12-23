@@ -67,6 +67,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut away = View { linked: Vec::new(), ..home.clone() };
     away.settings.link = false;
     away.settings.pcs.push(pc("d", "Office", 900_000_000));
+    let clipboard_setup = View { control: Control::Setup, restricted_settings: true, ..home.clone() };
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
     let checked = |check| View { check, ..home.clone() };
@@ -104,6 +105,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("apps-quiet", vec![Settings, Notifications, Apps], quiet),
         ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
+        ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
         ("about-failed", vec![Settings, About], checked(Check::Failed)),

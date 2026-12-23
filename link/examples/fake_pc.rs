@@ -1,8 +1,10 @@
 //! A pretend Lumen PC, for testing a phone's Link without the desktop app. It links to the phone at the given
 //! address, asks for everything, optionally puts a text on the phone's clipboard, and prints what the phone sends
-//! for a while. With FAKE_PC_DISMISS set to a title, it dismisses each notification with that title. With
-//! FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its length as a little-endian u16), it
-//! makes the phone its speaker and plays the file over and over; FAKE_PC_CHANNELS says how many channels it has.
+//! for a while. FAKE_PC_PICTURE names a PNG or JPEG file to put on the phone's clipboard, and pictures copied on the
+//! phone are saved in the folder FAKE_PC_PICTURES names. With FAKE_PC_DISMISS set to a title, it dismisses each
+//! notification with that title. With FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its
+//! length as a little-endian u16), it makes the phone its speaker and plays the file over and over; FAKE_PC_CHANNELS
+//! says how many channels it has.
 //!
 //! cargo run -p lumen-link --example fake_pc -- <host:port> <phone id> <PC id> <saved key: 64 hex> [seconds] [clip text]
 
@@ -47,15 +49,22 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     };
     let mut session = handshake.finish(&reply).map_err(|error| format!("{error:?}"))?;
     println!("linked to {phone}");
-    let hello = Message::Hello(Hello { name: "Fake PC".into(), features: vec![features::SPEAKER.into()], ..Default::default() });
+    let hello = Message::Hello(Hello { name: "Fake PC".into(), features: vec![features::SPEAKER.into(), features::PICTURES.into()], ..Default::default() });
     ws.send(Frame::binary(session.seal(&hello))).await.map_err(|error| error.to_string())?;
     let wants = Message::Wants(Wants { notifications: true, clipboard: true, status: true });
     ws.send(Frame::binary(session.seal(&wants))).await.map_err(|error| error.to_string())?;
     if let Some(text) = clip {
-        let message = Message::Clip(Clip { text, sensitive: false });
+        let message = Message::Clip(Clip::text(text, false));
         ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
         println!("sent a clip");
     }
+    if let Ok(path) = std::env::var("FAKE_PC_PICTURE") {
+        let clip = Clip::picture(&std::fs::read(path).expect("the picture"), false).expect("a PNG or JPEG that is small enough");
+        ws.send(Frame::binary(session.seal(&Message::Clip(clip)))).await.map_err(|error| error.to_string())?;
+        println!("sent a picture");
+    }
+    let pictures = std::env::var("FAKE_PC_PICTURES").ok();
+    let mut saved = 0;
     let sound = std::env::var("FAKE_PC_SOUND").ok().map(|path| packets(&std::fs::read(path).expect("the sound file")));
     if sound.is_some() {
         ws.send(Frame::binary(session.seal(&Message::Speaker { on: true }))).await.map_err(|error| error.to_string())?;
@@ -94,6 +103,15 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
                     let message = Message::Dismiss { key: notification.key.clone() };
                     ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
                     println!("dismissed {}", notification.key);
+                }
+            }
+            Message::Clip(clip) if clip.picture.is_some() => {
+                let file = clip.picture_file().ok_or("the phone sent a broken picture")?;
+                println!("got a picture, {} bytes", file.len());
+                if let Some(folder) = &pictures {
+                    saved += 1;
+                    let kind = if file.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+                    std::fs::write(format!("{folder}/{saved}.{kind}"), &file).map_err(|error| error.to_string())?;
                 }
             }
             Message::Ping => {

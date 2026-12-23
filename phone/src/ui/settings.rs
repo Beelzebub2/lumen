@@ -103,7 +103,7 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     if card.link(ui, "notifications", &icons::BELL, "Notifications", &notifications_summary(view)) {
         nav.open(Screen::Notifications, now);
     }
-    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", &clipboard_summary(settings)) {
+    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", clipboard_summary(view)) {
         nav.open(Screen::Clipboard, now);
     }
     card.end(ui);
@@ -166,12 +166,7 @@ fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         if entry(ui, &mut card, "setup", (&icons::POINTER, true), "Let your PC control this phone", detail, &[(None, "Set up", Kind::Primary)]).1.is_some() {
             *action = Some(Action::Accessibility);
         }
-        if view.restricted_settings {
-            let detail = "Open App info, tap the menu at the top and choose Allow restricted settings. Then set up again.";
-            if entry(ui, &mut card, "app-info", (&icons::SHIELD, false), "Is the setting restricted?", detail, &[(None, "App info", Kind::Ghost)]).1.is_some() {
-                *action = Some(Action::AppInfo);
-            }
-        }
+        restricted(ui, &mut card, view, action);
     } else {
         let detail = "PCs that watch this phone can click, scroll, type and change the volume.";
         if let Some(on) = card.icon(&icons::POINTER, view.control == Control::On).switch(ui, "control", "Allow control", detail, view.settings.control, true) {
@@ -182,7 +177,18 @@ fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         }
     }
     card.end(ui);
-    page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and nothing else.", theme::FAINT);
+    page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and no other.", theme::FAINT);
+}
+
+/// What to do when Android keeps the Accessibility setting shut, under the row that opens it.
+fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
+    if !view.restricted_settings {
+        return;
+    }
+    let detail = "Open App info, tap the menu at the top and choose Allow restricted settings. Then set up again.";
+    if entry(ui, card, "app-info", (&icons::SHIELD, false), "Is the setting restricted?", detail, &[(None, "App info", Kind::Ghost)]).1.is_some() {
+        *action = Some(Action::AppInfo);
+    }
 }
 
 fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
@@ -249,7 +255,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     if card.link(ui, "notifications", &icons::BELL, "Notifications", &notifications_summary(view)) {
         nav.open(Screen::Notifications, now);
     }
-    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", &clipboard_summary(settings)) {
+    if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", clipboard_summary(view)) {
         nav.open(Screen::Clipboard, now);
     }
     let detail = "Linked PCs show the battery level and whether Do Not Disturb is on.";
@@ -386,12 +392,20 @@ fn picture(ui: &Ui, nav: &mut Nav, app: &str, icon: Option<&Arc<ColorImage>>) ->
 fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "Text you copy here goes to your linked PCs, and text copied on them comes here.";
+    let detail = "What you copy here goes to your linked PCs, and what you copy on them comes here: text and pictures.";
     if let Some(on) = card.icon(&icons::CLIPBOARD, settings.clipboard).switch(ui, "clipboard", "Sync the clipboard", detail, settings.clipboard, settings.link) {
         change(action, move |settings| settings.clipboard = on);
     }
-    let detail = "Passwords and codes that apps mark sensitive stay on this phone.";
     let enabled = settings.link && settings.clipboard;
+    let setup = enabled && view.control == Control::Setup;
+    if setup {
+        let detail = "Android hides the clipboard from apps in the background. Turn on Lumen in its Accessibility settings to send copies as you make them.";
+        if entry(ui, &mut card, "copies", (&icons::CLIPBOARD, true), "Send copies right away", detail, &[(None, "Set up", Kind::Primary)]).1.is_some() {
+            *action = Some(Action::Accessibility);
+        }
+        restricted(ui, &mut card, view, action);
+    }
+    let detail = "Passwords and codes that apps mark sensitive stay on this phone.";
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Keep sensitive copies here", detail, settings.clipboard_skip_sensitive, enabled) {
         change(action, move |settings| settings.clipboard_skip_sensitive = on);
     }
@@ -399,11 +413,12 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
-    page.note(
-        ui,
-        "Android lets apps read what you copy only while they are open, so text copied on this phone goes out when you open Lumen. Text copied on a PC arrives right away.",
-        theme::FAINT,
-    );
+    let note = if setup {
+        "Until then, copies go out when you open Lumen. The same access lets a PC control this phone while you share its screen; you can turn that off under Control from your PC."
+    } else {
+        "Lumen notices a copy by the button you tap or a message such as “Copied”. If an app shows neither, the copy goes out when you open Lumen."
+    };
+    page.note(ui, note, theme::FAINT);
 }
 
 fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
@@ -496,11 +511,12 @@ fn apps_summary(settings: &Settings) -> String {
     }
 }
 
-fn clipboard_summary(settings: &Settings) -> String {
-    match (settings.link, settings.clipboard) {
-        (false, _) => "Off while Link is off".to_string(),
-        (true, true) => "Syncing".to_string(),
-        (true, false) => "Off".to_string(),
+fn clipboard_summary(view: &View) -> &'static str {
+    match (view.settings.link, view.settings.clipboard, view.control) {
+        (false, ..) => "Off while Link is off",
+        (true, false, _) => "Off",
+        (true, true, Control::Setup) => "Sends copies when you open Lumen",
+        (true, true, _) => "Syncing",
     }
 }
 
@@ -523,6 +539,11 @@ mod tests {
         assert_eq!(notifications_summary(&view), "Sending · no apps");
         view.settings.choose_app("b", "B", true);
         assert_eq!(notifications_summary(&view), "Sending · only 1 app");
+        assert_eq!(clipboard_summary(&view), "Off");
+        view.settings.clipboard = true;
+        assert_eq!(clipboard_summary(&view), "Sends copies when you open Lumen");
+        view.control = Control::Off;
+        assert_eq!(clipboard_summary(&view), "Syncing");
         assert_eq!(spaced_pin("123456"), "123 456");
     }
 

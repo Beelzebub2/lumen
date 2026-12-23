@@ -1,0 +1,133 @@
+package dev.lumen.screencast.control;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.graphics.PixelFormat;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.WindowManager.LayoutParams;
+import android.view.accessibility.AccessibilityEvent;
+import dev.lumen.screencast.Bridge;
+import dev.lumen.screencast.PhoneLink;
+
+/**
+ * Notices that something was copied in any app and sends it to the linked PCs.
+ *
+ * Android tells no app in the background that the clipboard changed, and lets it read the clipboard only while one
+ * of its windows has the focus. So this looks for signs of copying (see CopySigns), then takes the focus for a moment
+ * with a window nobody sees. The keyboard and the selection stay as they are. Everything runs on the main thread.
+ */
+final class CopyWatch {
+
+    private static final String TAG = "LumenCopies";
+    private static final int EVENTS = AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_ANNOUNCEMENT
+        | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED;
+    /** One copy gives several signs, and the first can come before the clipboard changed. */
+    private static final long SETTLE_MS = 200;
+    private static final long GIVE_UP_MS = 1_000;
+
+    private final AccessibilityService service;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable read = this::read;
+    private final Runnable close = this::close;
+    private View window;
+
+    CopyWatch(AccessibilityService service) {
+        this.service = service;
+    }
+
+    /** Starts or stops listening. Off, the service gets no accessibility events at all. */
+    void watch(boolean on) {
+        AccessibilityServiceInfo info = service.getServiceInfo();
+        int events = on ? EVENTS : 0;
+        if (info == null || info.eventTypes == events) return;
+        info.eventTypes = events;
+        service.setServiceInfo(info);
+        if (!on) stop();
+    }
+
+    void stop() {
+        main.removeCallbacks(read);
+        close();
+    }
+
+    void onEvent(AccessibilityEvent event) {
+        if (!saysCopied(event) || Bridge.clipWanted() == 0) return;
+        // A PC's copy that Lumen just put there gives the same signs.
+        if (SystemClock.uptimeMillis() - PhoneLink.clipSetAt() < GIVE_UP_MS) return;
+        main.removeCallbacks(read);
+        main.postDelayed(read, SETTLE_MS);
+    }
+
+    private boolean saysCopied(AccessibilityEvent event) {
+        if (service.getPackageName().contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) return false;
+        switch (event.getEventType()) {
+            case AccessibilityEvent.TYPE_VIEW_CLICKED:
+                String copy = service.getString(android.R.string.copy);
+                String cut = service.getString(android.R.string.cut);
+                for (CharSequence text : event.getText()) {
+                    if (CopySigns.button(text, copy, cut)) return true;
+                }
+                return CopySigns.button(event.getContentDescription(), copy, cut);
+            case AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED:
+                // Only the short messages at the bottom of the screen: notifications are none of its business.
+                if (!"android.widget.Toast".contentEquals(event.getClassName() == null ? "" : event.getClassName())) return false;
+                break;
+            case AccessibilityEvent.TYPE_ANNOUNCEMENT:
+                break;
+            default:
+                return false;
+        }
+        for (CharSequence text : event.getText()) {
+            if (CopySigns.message(text)) return true;
+        }
+        return false;
+    }
+
+    private void read() {
+        if (window != null) return;
+        View view = new View(service) {
+            @Override
+            public void onWindowFocusChanged(boolean focused) {
+                super.onWindowFocusChanged(focused);
+                if (!focused || window != this) return;
+                PhoneLink.readClip();
+                main.removeCallbacks(close);
+                main.post(close);
+            }
+        };
+        // Without FLAG_ALT_FOCUSABLE_IM the keyboard would go away. A window with no alpha never gets the focus, so
+        // this one is empty instead.
+        LayoutParams params = new LayoutParams(1, 1, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            LayoutParams.FLAG_NOT_TOUCHABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | LayoutParams.FLAG_ALT_FOCUSABLE_IM, PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.setTitle("Lumen clipboard");
+        try {
+            service.getSystemService(WindowManager.class).addView(view, params);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read the clipboard", e);
+            return;
+        }
+        window = view;
+        main.postDelayed(close, GIVE_UP_MS);
+    }
+
+    private void close() {
+        main.removeCallbacks(close);
+        if (window == null) return;
+        View view = window;
+        window = null;
+        try {
+            service.getSystemService(WindowManager.class).removeViewImmediate(view);
+        } catch (RuntimeException e) {
+            // Android took it away with the service.
+            Log.w(TAG, "The window was gone already", e);
+        }
+    }
+}

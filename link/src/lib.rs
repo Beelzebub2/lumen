@@ -22,6 +22,9 @@ pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(45);
 /// The largest message either side accepts, after decryption.
 pub const MAX_MESSAGE: usize = 1 << 20;
 
+/// The largest file of a copied picture: in base64 it still fits in a message. A larger one is shrunk first.
+pub const MAX_PICTURE: usize = 700 * 1024;
+
 /// Lower-case hex of `bytes`.
 pub fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

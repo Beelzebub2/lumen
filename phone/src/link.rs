@@ -65,7 +65,8 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     });
     let name = name.unwrap_or_else(|| "A PC".into());
     let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
-    core.change(|state| state.linked.push(LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false }));
+    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false, copies: false, pictures: false };
+    core.change(|state| state.linked.push(linked));
     log::info!("Linked to {name}");
 
     let mut out = core.link_out.subscribe();
@@ -125,7 +126,7 @@ fn upright(json: &str) -> Option<Look> {
 impl Link<'_> {
     async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>) -> Result<(), String> {
         let settings = core.store.get();
-        let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS];
+        let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS];
         if settings.ring {
             can.push(features::RING);
         }
@@ -194,6 +195,7 @@ impl Link<'_> {
             Message::Wants(wants) => {
                 let first = self.wants == Wants::default();
                 self.wants = wants;
+                self.know(core, |linked| linked.copies = wants.clipboard);
                 if first && wants.status && settings.status {
                     if let Some(status) = core.link_state().status {
                         self.send(&Message::Status(status)).await?;
@@ -203,11 +205,11 @@ impl Link<'_> {
                     let shared = core.link_state_mut(|state| state.shared.take());
                     if let Some((when, text)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
-                        self.send(&Message::Clip(Clip { text, sensitive: false })).await?;
+                        self.send(&Message::Clip(Clip::text(text, false))).await?;
                     }
                 }
             }
-            Message::Clip(clip) if settings.clipboard => set_clip(core, &clip),
+            Message::Clip(clip) if settings.clipboard => set_clip(core, &clip, &self.name),
             Message::Dismiss { key } if settings.notifications => {
                 with_strings("dismiss", &[&key], &[]);
             }
@@ -222,11 +224,9 @@ impl Link<'_> {
                 jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
             }
             Message::Hello(hello) => {
-                let (id, plays) = (self.id, hello.can(features::SPEAKER));
-                core.change(|state| {
-                    if let Some(linked) = state.linked.iter_mut().find(|linked| linked.link == id) {
-                        linked.plays = plays;
-                    }
+                self.know(core, |linked| {
+                    linked.plays = hello.can(features::SPEAKER);
+                    linked.pictures = hello.can(features::PICTURES);
                 });
             }
             Message::Speaker { on: true } => {
@@ -244,6 +244,19 @@ impl Link<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Notes what this PC can do or wants, for the rest of the app.
+    fn know(&self, core: &Core, note: impl FnOnce(&mut LinkedPc)) {
+        core.change(|state| {
+            if let Some(linked) = state.linked.iter_mut().find(|linked| linked.link == self.id) {
+                note(linked);
+            }
+        });
+    }
+
+    fn takes_pictures(&self, core: &Core) -> bool {
+        core.state().linked.iter().any(|linked| linked.link == self.id && linked.pictures)
     }
 
     /// Something from the phone: sent if this PC wants it and the settings let it go.
@@ -266,6 +279,7 @@ impl Link<'_> {
             }
             Message::NotificationRemoved { .. } if self.wants.notifications && settings.notifications => self.send(&message).await,
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
+            Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
             Message::Clip(_) if self.wants.clipboard && (settings.clipboard || shared) => self.send(&message).await,
             _ => Ok(()),
         }
@@ -299,18 +313,38 @@ fn with_strings(method: &str, texts: &[&str], rest: &[JValue]) {
     });
 }
 
-/// Puts text a PC copied on the phone's clipboard.
-fn set_clip(core: &Core, clip: &Clip) {
+/// Puts what a PC copied on the phone's clipboard.
+fn set_clip(core: &Core, clip: &Clip, pc: &str) {
+    if let Some(file) = clip.picture_file() {
+        jvm::with_env(|env| {
+            let class = jvm::bridge(env)?;
+            let (file, pc) = (env.byte_array_from_slice(&file)?, env.new_string(pc)?);
+            let args = [JValue::Object(&file), JValue::Bool(clip.sensitive as u8), JValue::Object(&pc)];
+            env.call_static_method(class, "setPicture", "([BZLjava/lang/String;)V", &args)?;
+            Ok(())
+        });
+        return;
+    }
     if clip.text.is_empty() || clip.text.len() > lumen_link::MAX_MESSAGE {
         return;
     }
     core.link_state_mut(|state| state.from_pc = Some(clip.text.clone()));
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
-        let text = env.new_string(&clip.text)?;
-        env.call_static_method(class, "setClip", "(Ljava/lang/String;Z)V", &[JValue::Object(&text), JValue::Bool(clip.sensitive as u8)])?;
+        let (text, pc) = (env.new_string(&clip.text)?, env.new_string(pc)?);
+        let args = [JValue::Object(&text), JValue::Bool(clip.sensitive as u8), JValue::Object(&pc)];
+        env.call_static_method(class, "setClip", "(Ljava/lang/String;ZLjava/lang/String;)V", &args)?;
         Ok(())
     });
+}
+
+/// The linked PCs that get what is copied on this phone now, by name.
+fn copies_go_to(core: &Core, picture: bool) -> Vec<String> {
+    let settings = core.store.get();
+    if !(settings.link && settings.clipboard) {
+        return Vec::new();
+    }
+    core.state().linked.into_iter().filter(|linked| linked.copies && (linked.pictures || !picture)).map(|linked| linked.name).collect()
 }
 
 /// Tells mDNS where this phone listens, so PCs find it.
@@ -414,23 +448,59 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_status(_env: JNIEnv, _class:
     }
 }
 
+/// Whether a copy made now would go to a PC: 0 when not, 1 unless an app marked it sensitive, 2 in any case. Lumen
+/// leaves the clipboard alone otherwise.
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied(mut env: JNIEnv, _class: JClass, text: JString, sensitive: jboolean) {
-    let Some(core) = core::get() else { return };
-    let text = string(&mut env, &text);
-    if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
-        return;
+extern "system" fn Java_dev_lumen_screencast_Bridge_clipWanted(_env: JNIEnv, _class: JClass) -> jint {
+    match core::get() {
+        Some(core) if !copies_go_to(core, false).is_empty() => 2 - core.store.get().clipboard_skip_sensitive as jint,
+        _ => 0,
     }
-    // Text a PC just put there is not sent back.
-    let fresh = core.link_state_mut(|state| {
-        let fresh = state.from_pc.as_deref() != Some(text.as_str()) && state.copied.as_deref() != Some(text.as_str());
-        state.copied = Some(text.clone());
-        fresh
+}
+
+/// Sends what was copied on this phone: a text, or a picture's file. Returns the names of the PCs it went to, or
+/// null when it went nowhere.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    text: JString<'a>,
+    picture: JByteArray<'a>,
+    sensitive: jboolean,
+) -> JString<'a> {
+    let sent = core::get().and_then(|core| {
+        let sensitive = sensitive != 0;
+        if sensitive && core.store.get().clipboard_skip_sensitive {
+            return None;
+        }
+        let clip = if picture.is_null() {
+            let text = string(&mut env, &text);
+            if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
+                return None;
+            }
+            // Text a PC just put there is not sent back.
+            let echo = core.link_state_mut(|state| {
+                let echo = state.from_pc.as_deref() == Some(text.as_str());
+                if !echo {
+                    state.from_pc = None;
+                }
+                echo
+            });
+            if echo {
+                return None;
+            }
+            Clip::text(text, sensitive)
+        } else {
+            Clip::picture(&env.convert_byte_array(&picture).ok()?, sensitive)?
+        };
+        let names = copies_go_to(core, clip.picture.is_some());
+        if names.is_empty() {
+            return None;
+        }
+        let _ = core.link_out.send(Out::new(Message::Clip(clip)));
+        Some(names.join(", "))
     });
-    let settings = core.store.get();
-    if fresh && settings.clipboard && !(sensitive != 0 && settings.clipboard_skip_sensitive) {
-        let _ = core.link_out.send(Out::new(Message::Clip(Clip { text, sensitive: sensitive != 0 })));
-    }
+    sent.and_then(|names| env.new_string(names).ok()).unwrap_or_default()
 }
 
 /// Text from the share sheet's "Send to PC". Returns how many PCs it went to: -1 when Link is off, 0 when no PC
@@ -450,7 +520,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, 
         core.link_state_mut(|state| state.shared = Some((Instant::now(), text)));
         return 0;
     }
-    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip { text, sensitive: false })) });
+    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip::text(text, false))) });
     linked as jint
 }
 
