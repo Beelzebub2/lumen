@@ -1,11 +1,11 @@
 //! One outbound client for each enabled pairing. A LAN session suppresses remote traffic.
 use crate::{
     core::{self, Core, Out},
-    jvm, link,
+    link,
     ui::Remote,
 };
 use jni::{
-    objects::{JClass, JString, JValue},
+    objects::{JClass, JString},
     JNIEnv,
 };
 use lumen_link::{
@@ -35,20 +35,16 @@ fn say(core: &Core, pc: &str, state: Option<Remote>) {
             all.remote.remove(pc);
         }
     });
+    link::sync_service(core);
 }
 
-/// What Remote Link's notification says.
-fn notice(core: &Core) -> &'static str {
-    let state = core.state();
-    if state.linked.iter().any(|pc| pc.remote) {
-        "Linked over the internet"
-    } else if !state.linked.is_empty() {
-        "Linked on this network"
-    } else if state.remote.values().any(|state| matches!(state, Remote::Trouble(_))) {
-        "Can't link away from home right now"
-    } else {
-        "Waiting for your PC"
+/// What the notification says while no PC is linked, if PCs can also link from other networks.
+pub fn waits(core: &Core) -> Option<&'static str> {
+    if !active(core) {
+        return None;
     }
+    let trouble = core.state().remote.values().any(|state| matches!(state, Remote::Trouble(_)));
+    Some(if trouble { "Can't link away from home right now" } else { "Waiting for your PC" })
 }
 
 fn active(core: &Core) -> bool {
@@ -60,26 +56,9 @@ pub async fn supervise(core: &'static Core) {
     let mut changes = core.watch_settings();
     let mut running = HashSet::new();
     let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
-    let mut service = false;
-    let (changed, mut state) = tokio::sync::watch::channel(());
-    core.on_change(move || {
-        let _ = changed.send(());
-    });
-    let mut said = "";
     loop {
         let settings = core.store.get();
-        let enabled = active(core);
-        if enabled != service {
-            jvm::call("remoteService", "(Z)V", &[JValue::Bool(enabled as u8)]);
-            service = enabled;
-            said = "";
-        }
-        let text = notice(core);
-        if enabled && said != text {
-            jvm::call_texts("remoteNotice", &[text]);
-            said = text;
-        }
-        if enabled {
+        if active(core) {
             for (pc, device) in settings.relays {
                 if device.enabled && running.insert(pc.clone()) {
                     let done = done.clone();
@@ -95,7 +74,6 @@ pub async fn supervise(core: &'static Core) {
         }
         tokio::select! {
             _=changes.changed()=>{},
-            _=state.changed()=>{},
             Some(pc)=completed.recv()=>{running.remove(&pc);},
         }
     }
@@ -285,18 +263,10 @@ pub async fn revocations(core: &'static Core) {
 }
 
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_networkChanged(_: JNIEnv, _: JClass) {
+extern "system" fn Java_dev_lumen_screencast_Bridge_defaultNetworkChanged(_: JNIEnv, _: JClass) {
     if let Some(core) = core::get() {
         core.network.send_modify(|n| *n += 1);
     }
-}
-
-#[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_remoteEnabled(
-    _: JNIEnv,
-    _: JClass,
-) -> jni::sys::jboolean {
-    core::get().is_some_and(active) as u8
 }
 
 #[no_mangle]

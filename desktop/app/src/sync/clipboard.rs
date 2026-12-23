@@ -4,13 +4,14 @@
 //! to, and marks sensitive copies from a phone the same way. Nothing from a phone is offered to the cloud
 //! clipboard.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
@@ -41,11 +42,12 @@ struct Open;
 
 impl Open {
     fn new(owner: Option<HWND>) -> Option<Open> {
-        for attempt in 0..5 {
+        const WAITS_MS: [u64; 10] = [10, 15, 20, 30, 40, 50, 60, 60, 60, 60];
+        for wait in WAITS_MS {
             if unsafe { OpenClipboard(owner) }.is_ok() {
                 return Some(Open);
             }
-            std::thread::sleep(Duration::from_millis(10 * (attempt + 1)));
+            std::thread::sleep(Duration::from_millis(wait));
         }
         None
     }
@@ -59,8 +61,53 @@ impl Drop for Open {
     }
 }
 
-fn format(name: windows::core::PCWSTR) -> u32 {
-    unsafe { RegisterClipboardFormatW(name) }
+fn cached_format(slot: &OnceLock<u32>, name: windows::core::PCWSTR) -> u32 {
+    *slot.get_or_init(|| unsafe { RegisterClipboardFormatW(name) })
+}
+
+fn png_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("PNG"))
+}
+
+fn image_png_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("image/png"))
+}
+
+fn jfif_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("JFIF"))
+}
+
+fn image_jpeg_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("image/jpeg"))
+}
+
+fn exclude_monitor_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("ExcludeClipboardContentFromMonitorProcessing"))
+}
+
+fn viewer_ignore_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("Clipboard Viewer Ignore"))
+}
+
+fn include_history_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("CanIncludeInClipboardHistory"))
+}
+
+fn upload_cloud_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("CanUploadToCloudClipboard"))
+}
+
+/// Windows' monotonic clipboard sequence counter, usable without opening the clipboard.
+pub fn sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 fn available(format: u32) -> bool {
@@ -90,9 +137,9 @@ fn dword(format: u32) -> Option<u32> {
 
 /// Whether a password manager or another app asked clipboard tools to leave the current content alone.
 fn marked_secret() -> bool {
-    available(format(w!("ExcludeClipboardContentFromMonitorProcessing")))
-        || available(format(w!("Clipboard Viewer Ignore")))
-        || dword(format(w!("CanIncludeInClipboardHistory"))) == Some(0)
+    available(exclude_monitor_format())
+        || available(viewer_ignore_format())
+        || dword(include_history_format()) == Some(0)
 }
 
 /// Whether `window` put the current content there: Lumen itself, writing what a phone sent.
@@ -100,22 +147,43 @@ pub fn owned_by(window: Owner) -> bool {
     unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == window.0)
 }
 
+/// Result of reading the clipboard, distinguishing secret entries (never retry) from empty/delayed ones.
+pub enum ReadResult {
+    Content(Content),
+    Secret,
+    Empty,
+}
+
 /// What the clipboard holds, unless it is nothing Lumen shares, it is too large, or `skip_secret` is set and it is
 /// marked secret. What a program offers as text and as a picture, such as cells of a table, counts as text.
-pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
-    let _open = Open::new(None)?;
+pub fn read_checked(skip_secret: bool, pictures: bool) -> ReadResult {
+    let Some(_open) = Open::new(None) else { return ReadResult::Empty };
     if skip_secret && marked_secret() {
-        return None;
+        return ReadResult::Secret;
     }
     if available(CF_UNICODETEXT.0 as u32) {
-        return text().map(Content::Text);
+        if let Some(text) = text() {
+            return ReadResult::Content(Content::Text(text));
+        }
     }
     if !pictures {
-        return None;
+        return ReadResult::Empty;
     }
-    // The PNG keeps what is see-through.
-    let copied = bytes(format(w!("PNG"))).map(Copied::Png).or_else(|| bytes(CF_DIB.0 as u32).map(Copied::Dib));
-    copied.map(Content::Picture)
+    // Prefer PNG to keep transparency, then direct JPEG, then raw DIB.
+    let copied = bytes(png_format())
+        .or_else(|| bytes(image_png_format()))
+        .map(Copied::Png)
+        .or_else(|| bytes(jfif_format()).or_else(|| bytes(image_jpeg_format())).map(Copied::Jpeg))
+        .or_else(|| bytes(CF_DIB.0 as u32).map(Copied::Dib));
+    copied.map_or(ReadResult::Empty, |c| ReadResult::Content(Content::Picture(c)))
+}
+
+#[cfg(test)]
+pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
+    match read_checked(skip_secret, pictures) {
+        ReadResult::Content(content) => Some(content),
+        ReadResult::Secret | ReadResult::Empty => None,
+    }
 }
 
 /// The bytes stored under `format`, when there are any.
@@ -171,51 +239,61 @@ fn global(bytes: &[u8]) -> Option<HANDLE> {
     }
 }
 
-/// Puts `text` on the clipboard, owned by `window`.
-pub fn write_text(window: Owner, text: &str, sensitive: bool) -> bool {
+/// Puts `text` on the clipboard, owned by `window`. Returns the new clipboard sequence number on success.
+pub fn write_text(window: Owner, text: &str, sensitive: bool) -> Option<u32> {
     let units = text.encode_utf16().chain([0]);
     let bytes: Vec<u8> = units.flat_map(|unit| unit.to_le_bytes()).collect();
     write(window, &[(CF_UNICODETEXT.0 as u32, &bytes)], sensitive)
 }
 
 /// Puts a picture on the clipboard, owned by `window`: as the bitmap every program can paste, and as the PNG when
-/// it came as one, for programs that show what is see-through.
-pub fn write_picture(window: Owner, file: &[u8], dib: &[u8], sensitive: bool) -> bool {
+/// it came as one, for programs that show what is see-through. Returns the new clipboard sequence number on success.
+pub fn write_picture(window: Owner, file: &[u8], dib: &[u8], sensitive: bool) -> Option<u32> {
     let mut formats = vec![(CF_DIB.0 as u32, dib)];
     if file.starts_with(b"\x89PNG") {
-        formats.insert(0, (format(w!("PNG")), file));
+        formats.insert(0, (png_format(), file));
     }
     write(window, &formats, sensitive)
 }
 
 /// Replaces what the clipboard holds. A sensitive copy is kept out of clipboard history and other clipboard tools;
 /// nothing from a phone goes to the cloud clipboard.
-fn write(window: Owner, formats: &[(u32, &[u8])], sensitive: bool) -> bool {
-    let Some(_open) = Open::new(Some(window.0)) else { return false };
-    unsafe {
-        if EmptyClipboard().is_err() {
-            return false;
-        }
-        for (format, bytes) in formats {
-            let Some(memory) = global(bytes) else { return false };
-            if SetClipboardData(*format, Some(memory)).is_err() {
-                return false;
+fn write(window: Owner, formats: &[(u32, &[u8])], sensitive: bool) -> Option<u32> {
+    {
+        let Some(_open) = Open::new(Some(window.0)) else {
+            log::warn!("Could not open clipboard for writing");
+            return None;
+        };
+        unsafe {
+            if let Err(error) = EmptyClipboard() {
+                log::warn!("Could not empty clipboard: {error}");
+                return None;
             }
-        }
-        let zero = 0u32.to_le_bytes();
-        if let Some(memory) = global(&zero) {
-            let _ = SetClipboardData(format(w!("CanUploadToCloudClipboard")), Some(memory));
-        }
-        if sensitive {
+            for (format, bytes) in formats {
+                let Some(memory) = global(bytes) else {
+                    log::warn!("Could not allocate clipboard buffer for format {format}");
+                    return None;
+                };
+                if let Err(error) = SetClipboardData(*format, Some(memory)) {
+                    log::warn!("Could not set clipboard data for format {format}: {error}");
+                    return None;
+                }
+            }
+            let zero = 0u32.to_le_bytes();
             if let Some(memory) = global(&zero) {
-                let _ = SetClipboardData(format(w!("CanIncludeInClipboardHistory")), Some(memory));
+                let _ = SetClipboardData(upload_cloud_format(), Some(memory));
             }
-            if let Some(memory) = global(&[]) {
-                let _ = SetClipboardData(format(w!("ExcludeClipboardContentFromMonitorProcessing")), Some(memory));
+            if sensitive {
+                if let Some(memory) = global(&zero) {
+                    let _ = SetClipboardData(include_history_format(), Some(memory));
+                }
+                if let Some(memory) = global(&[]) {
+                    let _ = SetClipboardData(exclude_monitor_format(), Some(memory));
+                }
             }
         }
     }
-    true
+    Some(sequence_number())
 }
 
 #[cfg(test)]
@@ -254,18 +332,18 @@ mod tests {
         let (window, desktop) = window_apart();
         assert!(read(false, true).is_none(), "a new clipboard is empty");
 
-        assert!(write_text(window, "Olá \u{1F44B}\nsecond line", false));
+        assert!(write_text(window, "Olá \u{1F44B}\nsecond line", false).is_some());
         assert!(owned_by(window));
         assert!(matches!(read(true, true), Some(Content::Text(text)) if text == "Olá \u{1F44B}\nsecond line"));
 
-        assert!(write_text(window, "a password", true));
+        assert!(write_text(window, "a password", true).is_some());
         assert!(read(true, true).is_none(), "marked secret");
         assert!(matches!(read(false, true), Some(Content::Text(_))));
 
         // A red and a green pixel.
         let mut bitmap: Vec<u8> = [40, 2, 1, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|value: &u32| value.to_le_bytes()).collect();
         bitmap.extend([0, 0, 255, 255, 0, 255, 0, 255]);
-        let file = super::super::picture::to_send(&Copied::Dib(bitmap)).unwrap();
+        let file = super::super::picture::to_send(Copied::Dib(bitmap)).unwrap();
         let dib = super::super::picture::to_paste(&file).unwrap();
         // Pictures are written from a thread other than the window's.
         std::thread::scope(|scope| {
@@ -273,7 +351,7 @@ mod tests {
             let (file, dib) = (&file, &dib);
             let written = scope.spawn(move || {
                 unsafe { SetThreadDesktop(HDESK(desktop as *mut _)) }.unwrap();
-                write_picture(window, file, dib, false)
+                write_picture(window, file, dib, false).is_some()
             });
             assert!(written.join().unwrap());
         });

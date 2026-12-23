@@ -40,14 +40,14 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - On the PC: hide the text of every notification (app name only), show nothing while Windows is presenting, in
   full screen or in focus mode, or while Lumen shows this PC on the phone, strip the text while the PC is locked,
   and play no sound if asked.
-- The phone's clipboard is read only when something was copied or Lumen is opened, and only while clipboard sync is on
-  and a PC that wants copies is linked. The accessibility service gets no events at all while clipboard sync is off.
+- The phone's clipboard is read only on a copy signal or when Lumen opens, with sync on and either a linked PC that
+  wants copies or a saved PC waiting to reconnect. The accessibility service gets no events while clipboard sync is off.
 - Copied passwords stay put. On the phone, copies an app marks sensitive stay there unless the
   person turns that off. Text a password manager marks as not for clipboard history
   (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Nothing
   copied on the phone goes to Windows' cloud clipboard, and what the phone marks sensitive stays out of clipboard
   history too.
-- The phone keeps the last two pictures from PCs in its cache, because Android's clipboard holds only their address.
+- The phone keeps the last four pictures from PCs in its cache, because Android's clipboard holds only their address.
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
 
@@ -61,27 +61,43 @@ Decided by the person, enforced where the data starts, and again where it ends:
 ## How the phone and the PC talk
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
-for connections, and a phone has no firewall to pass. Only PCs the phone saved ("Remember this PC" after the PIN)
-can link. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
+after entering the PIN during screen sharing, or straight from **Add phone** on the **Phones** page on the PC without sharing the
+screen. The main **Phones** list shows saved phones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
 the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
 phone and that PC know the hash. "key" below means that hash.
 
-1. The phone announces `_lumen._tcp` over mDNS while Link is on, with `live=1` in the TXT record while it also
-   shares its screen. `/info` gains `"live": true|false` and `"link": 1`.
-2. The PC opens `ws://<phone>/link`. The phone sends
+1. While Link or screen sharing is on, the phone announces `_lumen._tcp` over mDNS and answers the single-packet
+   LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. `/info` reports
+   `"live": true|false`, `"link": 1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
+   addresses and sends the UDP probe immediately on startup, wake, unlock, and network changes, falling back to a
+   `/24` TCP sweep only when a phone is still missing.
+2. To pair without sharing the screen, the PC opens `ws://<phone>/link`, receives `challenge`, and sends
+   `{"type":"pair","v":1,"pin":<6 digits>,"pc":<pc id>,"name":<pc name>}`. The phone checks the PIN with the same
+   rate limiter as screen sharing and answers `{"type":"paired","key":<64 hex bytes>}` or `error` (`bad-pin`,
+   `locked` with `retry_after`, `off`, or `version`).
+3. To link, the PC opens `ws://<phone>/link`. The phone sends
    `{"type":"challenge","v":1,"phone":<phone id>,"nonce":<32 hex bytes>}`.
-3. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
+4. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
    HMAC-SHA256(key, `"lumen link 1 pc" || phone nonce || pc nonce`).
-4. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
+5. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
    `"lumen link 1 phone" || …`, so the PC knows it reached the real phone. An unknown PC gets
    `{"type":"error","code":"unknown-pc"}`: the phone forgot it, and the PC stops trying until it is saved again.
-5. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
+6. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
    per direction from HKDF-SHA256(key, salt = phone nonce || pc nonce, info = `"lumen link 1 pc>phone"` or
    `"lumen link 1 phone>pc"`), and the 96-bit nonce holding a counter that starts at 0 and grows by one per frame.
    A frame that does not open, or comes out of order, ends the connection.
 
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
-it does not know. Each side sends `ping` after 20 seconds of silence and drops the link after 45.
+it does not know. Each side sends `ping` after 25 seconds of silence (expecting `pong` within 5 seconds) and drops
+the link after 60 seconds without hearing anything. Network changes, wake, and unlock events trigger an immediate
+`ping` probe with a 2-second deadline, and a fresh link from the same PC supersedes any stale connection.
+Through a server these times are longer, because a phone asleep on its battery may answer late: a `ping` after 50
+seconds, a 10-second deadline for a probe, and 115 seconds of silence. A link through a server ends as soon as there is
+one on the local network, and never takes the place of one there.
+Both sides keep the most recent outgoing clipboard copy in memory for up to 5 minutes so copies made during a brief
+disconnect are flushed on reconnect. On Android, `CopyWatch` listens for system clipboard overlays, snackbars, and
+toasts (never status-bar notifications) so clipboard sync continues while Lumen's activity is closed.
 
 ### Clipboard
 
@@ -89,6 +105,13 @@ Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists
 pictures: `text` is empty and `picture` holds a PNG or JPEG file in base64, 700 KB at most so that it fits in a message.
 The side that sends a picture converts and shrinks it as needed; the phone writes photos anew, upright and without the
 place they were taken at. A side that does not list `pictures` never gets one, because it would read it as empty text.
+
+With clipboard sync and notification access on, tap **Set up** under **Copy screenshots to PC** on the home screen.
+Allow the **Screenshots** folder once (usually in **DCIM** on Samsung or **Pictures** on other phones).
+**Settings → Clipboard** lets you choose or forget the folder later. Lumen uses the system screenshot notification only to detect
+the save. Its preview can be cropped. Lumen looks for a uniquely closest image named `Screenshot…` in the
+selected folder, modified from two seconds before to one second after the capture time. If it cannot identify
+or read the file, it leaves the PC clipboard alone. The usual picture size limit applies.
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
@@ -108,8 +131,13 @@ it with `"on":false`. Each `{"type":"sound","data":<base64>}` holds one 20 ms Op
 256 kbps. A phone that lists `surround` too can also get `"channels":6` (5.1, about 512 kbps) or `"channels":8` (7.1,
 about 640 kbps): packets with several Opus streams, laid out as RFC 7845 says for mapping family 1. The number can
 change from one packet to the next, because the PC sends the channels it hears. The PC sends nothing once it has been
-silent for a second, and starts again with the next sound. The phone plays from a short reserve that grows when Wi-Fi
-stutters. When the link drops, both sides remember: the sound goes on if the PC is back within 90 seconds.
+silent for a second, and starts again with the next sound. When the link drops, both sides remember the session and
+playback resumes if the PC is back within 90 seconds.
+
+On low-latency stereo outputs the phone writes each decoded packet directly to AAudio without blocking the link.
+It keeps any unwritten samples for the next packet and increases the reserve after underruns. Repeated underruns,
+surround outputs and routes without fast playback use the audio callback with an adaptive queue. The PC uses the
+same packet size and bitrate on every playback path.
 
 ### Remote Link
 
@@ -127,9 +155,11 @@ link has proven who it is. [remote-link.md](remote-link.md) describes the way th
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
   Before Android 13 the system shows no message of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
-- Link runs while Lumen's process runs. With notification access on, Android keeps the listener, and so the
-  process, alive; without it, Android may stop Lumen some time after it leaves the screen. A foreground "linked"
-  service is still to come.
+- When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
+  service (`LinkService`) and restarts it after reboot or an app update. Remote Link uses the same service. On Android 12 and later, if the system
+  blocks starting that service from the background, it starts the next time Lumen opens or one of its bound
+  services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
+  background links.
 
 ## Settings on the phone
 

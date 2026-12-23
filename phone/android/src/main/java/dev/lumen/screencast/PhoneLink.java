@@ -13,6 +13,11 @@ import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.Uri;
@@ -24,14 +29,22 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** What linking needs from Android besides notifications: battery and Do Not Disturb, the clipboard, ringing, and being found on the network. */
 public final class PhoneLink {
+
+    public static final int CLIP_UNCHANGED = 0;
+    public static final int CLIP_SENT = 1;
+    public static final int CLIP_RETRY = 2;
 
     private static final String TAG = "LumenLink";
     private static final String SERVICE_TYPE = "_lumen._tcp";
     private static final int MAX_NAME_LENGTH = 40;
     private static final long RING_FOR_MS = 30_000;
+    private static final long OWN_CLIP_LISTENER_GUARD_MS = 200;
     private static final String CLIP_LABEL = "Lumen";
     /** ClipDescription.EXTRA_IS_SENSITIVE. Android itself knows it since 13, but password managers set it before too. */
     private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
@@ -40,12 +53,34 @@ public final class PhoneLink {
     private static final Handler main = new Handler(Looper.getMainLooper());
     /** Apart from `main`, which stopping the ringing empties. */
     private static final Handler clips = new Handler(Looper.getMainLooper());
+    private static final ExecutorService pictureWorker = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "lumen-picture");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final Runnable stopRingTask = PhoneLink::stopRinging;
+    private static final Runnable reannounceTask = PhoneLink::registerAnnouncement;
+    private static final Runnable retryAnnounceTask = PhoneLink::registerAnnouncement;
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
     private static volatile long lastCopy;
     private static volatile long clipSetAt;
+    private static final AtomicLong clipGeneration = new AtomicLong();
+    private static volatile long latestCaptureMs;
+    private static volatile String sentScreenshot;
+    private static final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
+        if (SystemClock.uptimeMillis() - clipSetAt >= OWN_CLIP_LISTENER_GUARD_MS) {
+            clips.post(PhoneLink::readClip);
+        }
+    };
     private static Ringtone ringtone;
     private static int volumeBefore = -1;
     private static NsdManager.RegistrationListener registration;
+    private static boolean unregistering;
+    private static boolean announceActive;
+    private static int announcePort;
+    private static String announceName;
+    private static String announceId;
+    private static boolean announceRetried;
 
     private PhoneLink() {
     }
@@ -63,9 +98,68 @@ public final class PhoneLink {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         context.registerReceiver(receiver, filter);
+        ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+        if (clipboard != null) {
+            try {
+                clipboard.addPrimaryClipChangedListener(clipListener);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not listen for clipboard changes", e);
+            }
+        }
+        watchNetworks();
     }
 
-    private static void reportStatus() {
+    private static void watchNetworks() {
+        ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
+        if (connectivity == null) return;
+        try {
+            connectivity.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    Bridge.defaultNetworkChanged();
+                }
+                @Override public void onLost(Network network) {
+                    Bridge.defaultNetworkChanged();
+                }
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not watch the way to the internet", e);
+        }
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) {
+                onNetworkChanged();
+            }
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                onNetworkChanged();
+            }
+            @Override public void onLost(Network network) {
+                onNetworkChanged();
+            }
+        };
+        try {
+            NetworkRequest request = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build();
+            connectivity.registerNetworkCallback(request, callback);
+        } catch (RuntimeException e) {
+            try {
+                connectivity.registerDefaultNetworkCallback(callback);
+            } catch (RuntimeException ignored) {
+                Log.w(TAG, "Could not watch network changes", ignored);
+            }
+        }
+    }
+
+    private static void onNetworkChanged() {
+        Bridge.networkChanged();
+        main.post(() -> {
+            if (!announceActive) return;
+            main.removeCallbacks(reannounceTask);
+            main.postDelayed(reannounceTask, 300);
+        });
+    }
+
+    static void reportStatus() {
         BatteryManager battery = context.getSystemService(BatteryManager.class);
         int level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         boolean charging = battery.isCharging();
@@ -76,14 +170,25 @@ public final class PhoneLink {
 
     /** Puts text on the clipboard, from the PC called `pc` unless that is null. */
     static void setClip(String text, boolean sensitive, String pc) {
-        clips.post(() -> putClip(ClipData.newPlainText(CLIP_LABEL, text), sensitive, pc));
+        long gen = clipGeneration.incrementAndGet();
+        clips.post(() -> {
+            if (clipGeneration.get() != gen) return;
+            putClip(ClipData.newPlainText(CLIP_LABEL, text), sensitive, pc);
+        });
     }
 
     /** Puts a PC's copied picture on the clipboard: the bytes of a PNG or JPEG file. */
     static void setPicture(byte[] file, boolean sensitive, String pc) {
-        Uri address = ClipPictures.keep(context, file);
-        if (address == null) return;
-        clips.post(() -> putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc));
+        long gen = clipGeneration.incrementAndGet();
+        pictureWorker.execute(() -> {
+            if (clipGeneration.get() != gen) return;
+            Uri address = ClipPictures.keep(context, file);
+            if (address == null || clipGeneration.get() != gen) return;
+            clips.post(() -> {
+                if (clipGeneration.get() != gen) return;
+                putClip(ClipData.newUri(context.getContentResolver(), CLIP_LABEL, address), sensitive, pc);
+            });
+        });
     }
 
     private static void putClip(ClipData clip, boolean sensitive, String pc) {
@@ -92,9 +197,24 @@ public final class PhoneLink {
         if (sensitive) extras.putBoolean(SENSITIVE, true);
         if (pc != null && Build.VERSION.SDK_INT >= 34) extras.putBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, true);
         if (!extras.isEmpty()) clip.getDescription().setExtras(extras);
+        ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
         clipSetAt = SystemClock.uptimeMillis();
-        context.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-        if (pc != null && !showsCopies()) say(context.getString(R.string.clip_from_pc, pc));
+        try {
+            clipboard.setPrimaryClip(clip);
+            ClipDescription written = clipboard.getPrimaryClipDescription();
+            if (written != null) lastCopy = written.getTimestamp();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not update clipboard", e);
+            return;
+        }
+        if (pc != null && !showsCopies()) {
+            try {
+                say(context.getString(R.string.clip_from_pc, pc));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not show clipboard toast", e);
+            }
+        }
     }
 
     /** When Lumen last put something on the clipboard itself, on the clock of SystemClock.uptimeMillis(). */
@@ -113,34 +233,95 @@ public final class PhoneLink {
      * later then says "Lumen pasted from your clipboard"; before that, Lumen says where the copy went. Call it on the
      * main thread.
      */
-    public static void readClip() {
+    private static boolean isImageUri(ClipDescription about, Uri address) {
+        if (about.hasMimeType("image/*")) return true;
+        try {
+            String type = context.getContentResolver().getType(address);
+            return type != null && type.startsWith("image/");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    public static int readClip() {
         int wanted = Bridge.clipWanted();
-        if (wanted == 0) return;
+        if (wanted == 0) return CLIP_UNCHANGED;
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-        ClipDescription about = clipboard.getPrimaryClipDescription();
-        if (about == null || about.getTimestamp() == lastCopy) return;
+        if (clipboard == null) return CLIP_UNCHANGED;
+        ClipDescription about;
+        try {
+            about = clipboard.getPrimaryClipDescription();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not inspect clipboard description", e);
+            return CLIP_RETRY;
+        }
+        if (about == null || about.getTimestamp() == lastCopy) return CLIP_UNCHANGED;
         long copy = about.getTimestamp();
-        lastCopy = copy;
         boolean sensitive = about.getExtras() != null && about.getExtras().getBoolean(SENSITIVE, false);
         // Passwords that stay here are not even read.
-        if (sensitive && wanted == 1) return;
-        ClipData clip = clipboard.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) return;
+        if (sensitive && wanted == 1) {
+            lastCopy = copy;
+            return CLIP_SENT;
+        }
+        ClipData clip;
+        try {
+            clip = clipboard.getPrimaryClip();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read clipboard", e);
+            return CLIP_RETRY;
+        }
+        if (clip == null || clip.getItemCount() == 0) return CLIP_RETRY;
         ClipData.Item item = clip.getItemAt(0);
         Uri address = item.getUri();
         boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
-        if (file && about.hasMimeType("image/*")) {
+        if (file && isImageUri(about, address)) {
             // A PC's own picture does not go back.
-            if (ClipPictures.authority(context).equals(address.getAuthority())) return;
-            new Thread(() -> {
+            if (ClipPictures.authority(context).equals(address.getAuthority())) {
+                lastCopy = copy;
+                return CLIP_SENT;
+            }
+            long gen = clipGeneration.incrementAndGet();
+            pictureWorker.execute(() -> {
+                if (clipGeneration.get() != gen) return;
                 byte[] picture = ClipPictures.read(context, address);
-                // Something else may have been copied in the meantime.
-                if (picture != null && lastCopy == copy) sentTo(Bridge.clipCopied(null, picture, sensitive));
-            }, "lumen-picture").start();
-            return;
+                if (picture != null && clipGeneration.get() == gen) {
+                    lastCopy = copy;
+                    sentTo(Bridge.clipCopied(null, picture, sensitive));
+                }
+            });
+            return CLIP_SENT;
         }
         CharSequence text = file ? item.getText() : item.coerceToText(context);
-        if (text != null && text.length() > 0) sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+        if (text != null && text.length() > 0) {
+            clipGeneration.incrementAndGet();
+            lastCopy = copy;
+            sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+            return CLIP_SENT;
+        }
+        return CLIP_RETRY;
+    }
+
+    /** A notification signals a save. Only the matching file can supply the pixels. */
+    static void sendScreenshot(Context ctx, String token, long captureMs) {
+        if (token.equals(sentScreenshot) || captureMs <= latestCaptureMs) return;
+        Uri tree = ScreenshotFolder.selected(ctx);
+        if (tree == null || Bridge.clipWanted() == 0) return;
+        long previousMs = latestCaptureMs;
+        latestCaptureMs = captureMs;
+        long gen = clipGeneration.get();
+        // Let the save finish without blocking ordinary copies. A later copy always wins.
+        long delay = Math.min(ScreenshotNotification.SAVE_GRACE_MS,
+            Math.max(0, captureMs + ScreenshotNotification.SAVE_GRACE_MS - System.currentTimeMillis()));
+        clips.postDelayed(() -> pictureWorker.execute(() -> {
+            if (latestCaptureMs != captureMs || clipGeneration.get() != gen || token.equals(sentScreenshot)) return;
+            if (Bridge.clipWanted() == 0 || !tree.equals(ScreenshotFolder.selected(ctx))) return;
+            byte[] picture = ScreenshotFolder.read(ctx, tree, captureMs, previousMs);
+            if (picture != null && latestCaptureMs == captureMs && tree.equals(ScreenshotFolder.selected(ctx))
+                    && Bridge.clipWanted() != 0 && clipGeneration.compareAndSet(gen, gen + 1)) {
+                sentScreenshot = token;
+                sentTo(Bridge.clipCopied(null, picture, false));
+            }
+        }), delay);
     }
 
     private static void sentTo(String pcs) {
@@ -166,12 +347,12 @@ public final class PhoneLink {
             ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
             if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
             ringtone.play();
-            main.postDelayed(PhoneLink::stopRinging, RING_FOR_MS);
+            main.postDelayed(stopRingTask, RING_FOR_MS);
         });
     }
 
     static void stopRinging() {
-        main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(stopRingTask);
         if (ringtone != null) {
             ringtone.stop();
             ringtone = null;
@@ -185,31 +366,109 @@ public final class PhoneLink {
     /** Announces Lumen on the local network, as "_lumen._tcp" with the phone's id. */
     static void announce(int port, String name, String id) {
         main.post(() -> {
-            NsdManager manager = context.getSystemService(NsdManager.class);
-            if (registration != null) {
-                try {
-                    manager.unregisterService(registration);
-                } catch (IllegalArgumentException ignored) {
-                    // Never registered.
-                }
-            }
-            NsdServiceInfo info = new NsdServiceInfo();
-            info.setServiceName(name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) : name);
-            info.setServiceType(SERVICE_TYPE);
-            info.setPort(port);
-            info.setAttribute("v", "1");
-            info.setAttribute("id", id);
-            registration = new NsdManager.RegistrationListener() {
-                @Override public void onServiceRegistered(NsdServiceInfo registered) {
-                    Log.i(TAG, "Announced as \"" + registered.getServiceName() + "\" on port " + port);
-                }
-                @Override public void onRegistrationFailed(NsdServiceInfo failed, int error) {
-                    Log.w(TAG, "Not announced: " + error);
-                }
-                @Override public void onServiceUnregistered(NsdServiceInfo gone) { }
-                @Override public void onUnregistrationFailed(NsdServiceInfo gone, int error) { }
-            };
-            manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
+            announceActive = true;
+            announcePort = port;
+            announceName = name;
+            announceId = id;
+            announceRetried = false;
+            main.removeCallbacks(reannounceTask);
+            main.removeCallbacks(retryAnnounceTask);
+            registerAnnouncement();
         });
+    }
+
+    static void unannounce() {
+        main.post(() -> {
+            announceActive = false;
+            main.removeCallbacks(reannounceTask);
+            main.removeCallbacks(retryAnnounceTask);
+            unregisterCurrent();
+        });
+    }
+
+    private static void unregisterCurrent() {
+        NsdManager.RegistrationListener current = registration;
+        if (current == null || unregistering) return;
+        NsdManager manager = context.getSystemService(NsdManager.class);
+        if (manager == null) {
+            registration = null;
+            return;
+        }
+        unregistering = true;
+        try {
+            manager.unregisterService(current);
+        } catch (IllegalArgumentException ignored) {
+            registration = null;
+            unregistering = false;
+        }
+    }
+
+    private static void registerAnnouncement() {
+        if (!announceActive || announceName == null || announceId == null) return;
+        if (registration != null) {
+            unregisterCurrent();
+            if (unregistering) {
+                // Wait briefly in case onServiceUnregistered is delayed by Android's NSD daemon.
+                main.removeCallbacks(reannounceTask);
+                main.postDelayed(reannounceTask, 250);
+                return;
+            }
+        }
+        NsdManager manager = context.getSystemService(NsdManager.class);
+        if (manager == null) return;
+        int port = announcePort;
+        String name = announceName;
+        String id = announceId;
+        NsdServiceInfo info = new NsdServiceInfo();
+        info.setServiceName(name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH) : name);
+        info.setServiceType(SERVICE_TYPE);
+        info.setPort(port);
+        info.setAttribute("v", "1");
+        info.setAttribute("id", id);
+        NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(NsdServiceInfo registered) {
+                main.post(() -> main.removeCallbacks(reannounceTask));
+                announceRetried = false;
+                Log.i(TAG, "Announced as \"" + registered.getServiceName() + "\" on port " + port);
+            }
+            @Override public void onRegistrationFailed(NsdServiceInfo failed, int error) {
+                Log.w(TAG, "Not announced: " + error);
+                main.post(() -> {
+                    if (registration == this) registration = null;
+                    if (announceActive && !announceRetried) {
+                        announceRetried = true;
+                        main.removeCallbacks(retryAnnounceTask);
+                        main.postDelayed(retryAnnounceTask, 2_000);
+                    }
+                });
+            }
+            @Override public void onServiceUnregistered(NsdServiceInfo gone) {
+                main.post(() -> {
+                    if (registration == this) {
+                        registration = null;
+                        unregistering = false;
+                    }
+                    main.removeCallbacks(reannounceTask);
+                    if (announceActive) {
+                        main.post(reannounceTask);
+                    }
+                });
+            }
+            @Override public void onUnregistrationFailed(NsdServiceInfo gone, int error) {
+                main.post(() -> {
+                    if (registration == this) {
+                        registration = null;
+                        unregistering = false;
+                    }
+                });
+            }
+        };
+        registration = listener;
+        try {
+            manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
+        } catch (RuntimeException e) {
+            registration = null;
+            Log.w(TAG, "Could not register NSD service", e);
+        }
     }
 }

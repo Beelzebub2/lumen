@@ -1,5 +1,6 @@
 package dev.lumen.screencast;
 
+import android.annotation.SuppressLint;
 import android.app.NotificationManager;
 import android.app.WallpaperColors;
 import android.app.WallpaperManager;
@@ -29,6 +30,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -65,20 +67,18 @@ public final class Bridge {
         context = appContext.getApplicationContext();
         PhoneLink.init(context);
         start(context);
+        PhoneLink.reportStatus();
     }
 
     private static native void start(Context context);
 
-    static native void networkChanged();
-    static native boolean remoteEnabled();
+    /** The network the phone reaches the internet over changed; `networkChanged` tells about the local network. */
+    static native void defaultNetworkChanged();
+
     static native void enroll(String pc, String url, String token);
 
     static void remoteDialog(String pc) {
         main.post(() -> LumenActivity.remoteDialog(pc));
-    }
-
-    static void remoteNotice(String text) {
-        main.post(() -> RemoteLinkService.say(context, text));
     }
 
     /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
@@ -90,10 +90,6 @@ public final class Bridge {
         } catch (android.content.ActivityNotFoundException none) {
             main.post(() -> Toast.makeText(context, page, Toast.LENGTH_LONG).show());
         }
-    }
-
-    static void remoteService(boolean enabled) {
-        main.post(() -> RemoteLinkService.update(context, enabled));
     }
 
     static byte[] protect(byte[] input, boolean encrypt) throws java.security.GeneralSecurityException, java.io.IOException {
@@ -236,6 +232,18 @@ public final class Bridge {
 
     static void leave() {
         LumenActivity.leave();
+    }
+
+    static boolean screenshotAccess() {
+        return ScreenshotFolder.selected(context) != null;
+    }
+
+    static void chooseScreenshots() {
+        LumenActivity.chooseScreenshots();
+    }
+
+    static void forgetScreenshots() {
+        ScreenshotFolder.forget(context);
     }
 
     /** Puts the address for the PC's browser on the clipboard. */
@@ -492,6 +500,41 @@ public final class Bridge {
     static void announce(int port, String name, String id) {
         PhoneLink.announce(port, name, id);
     }
+
+    static void unannounce() {
+        PhoneLink.unannounce();
+    }
+
+    static void updateLinkService(boolean shouldRun, String title, String text) {
+        LinkService.update(context, shouldRun, title, text);
+    }
+
+    static boolean batteryUnrestricted() {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power == null || power.isIgnoringBatteryOptimizations(context.getPackageName());
+    }
+
+    @SuppressLint("BatteryLife")
+    static void requestBatteryUnrestricted() {
+        main.post(() -> {
+            Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + context.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                context.startActivity(direct);
+            } catch (RuntimeException e) {
+                try {
+                    context.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (RuntimeException ignored) {
+                    Toast.makeText(context, R.string.open_app_info, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    static native void networkChanged();
+
+    static native boolean linkShouldRun();
 
     static void setClip(String text, boolean sensitive, String pc) {
         PhoneLink.setClip(text, sensitive, pc);

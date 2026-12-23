@@ -221,6 +221,20 @@ fn body_cards(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, ac
         card.end(ui);
         ui.add_space(GAP);
     }
+    if settings.link && settings.clipboard && view.notification_access && !view.screenshot_access
+        && !settings.hide_screenshot_tip && !settings.pcs.is_empty()
+    {
+        let mut card = Card::begin(ui, page);
+        let detail = "Allow the Screenshots folder once. Then take a screenshot and paste it on your PC.";
+        let buttons = [(None, "Not now", Kind::Ghost), (None, "Set up", Kind::Primary)];
+        match entry(ui, &mut card, "screenshot-tip", (&icons::CLIPBOARD, true), "Copy screenshots to PC", detail, &buttons).1 {
+            Some(0) => change(action, |settings| settings.hide_screenshot_tip = true),
+            Some(_) => *action = Some(Action::ChooseScreenshots),
+            None => {}
+        }
+        card.end(ui);
+        ui.add_space(GAP);
+    }
     pcs(ui, page, nav, view, now, action);
     let tip = settings.link && settings.notifications && !view.notification_access && !settings.hide_notification_tip && !settings.pcs.is_empty();
     if tip {

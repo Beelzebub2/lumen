@@ -14,8 +14,8 @@ mod layout;
 
 use codec::Decoder;
 pub use codec::Encoder;
-pub use layout::{Frame, Layout, SILENCE};
 use layout::{place, Limiter, WIDEST};
+pub use layout::{Frame, Layout, SILENCE};
 
 pub const RATE: u32 = 48_000;
 /// The channels of the phone's own sound.
@@ -26,6 +26,8 @@ pub const BLOCK_FRAMES: usize = RATE as usize / 50;
 const PER_MS: usize = RATE as usize / 1000;
 /// Sound kept back before playing starts, and again after the queue ran dry.
 const START_MS: usize = 40;
+/// A phone playing a PC already has a buffer in Android. Start with one packet.
+const SPEAKER_START_MS: usize = BLOCK_FRAMES / PER_MS;
 /// Above the start by this much, the queue is played a little faster (one sample in 64 skipped, too little to
 /// hear) until it is back down, so a sender whose clock runs ahead never builds up delay.
 const CATCH_UP_MS: usize = 50;
@@ -65,6 +67,8 @@ struct Queue {
     /// Frames played since the last skipped or repeated one.
     since_skip: usize,
     start_ms: usize,
+    /// The least that is kept back, however evenly packets come.
+    least_ms: usize,
     /// Learns from late packets how much sound to keep back.
     patient: bool,
     /// When the queue ran dry.
@@ -87,8 +91,8 @@ impl Queue {
         if dry.is_some_and(|dry| now.duration_since(dry) < LATE) {
             self.start_ms = (self.start_ms + PATIENCE_MS).min(LONGEST_START_MS);
             self.changed = now;
-        } else if self.start_ms > START_MS && now.duration_since(self.changed) > CALM {
-            self.start_ms = self.start_ms.saturating_sub(PATIENCE_MS / 2).max(START_MS);
+        } else if self.start_ms > self.least_ms && now.duration_since(self.changed) > CALM {
+            self.start_ms = self.start_ms.saturating_sub(PATIENCE_MS / 2).max(self.least_ms);
             self.changed = now;
         }
     }
@@ -106,15 +110,17 @@ impl Player {
         Player::with(true)
     }
 
-    /// Start learning again on a new speaker link. Allow two extra packets over the relay.
+    /// Start learning again on a new speaker link. Packets from another network arrive less evenly: more sound is
+    /// kept back for them, and never as little as on the local network.
     pub fn set_speaker_path(&self, remote: bool) {
         let mut queue = self.queue.lock().unwrap();
-        queue.start_ms = if remote { START_MS + 40 } else { START_MS };
+        (queue.least_ms, queue.start_ms) = if remote { (START_MS, START_MS + 40) } else { (SPEAKER_START_MS, SPEAKER_START_MS) };
         queue.changed = Instant::now();
     }
 
     fn with(patient: bool) -> Arc<Player> {
-        let room = (LONGEST_START_MS + MOST_MS) * PER_MS * 2;
+        // One more packet can arrive before push trims the queue.
+        let room = (LONGEST_START_MS + MOST_MS) * PER_MS + codec::LONGEST_PACKET;
         Arc::new(Player {
             decoder: Mutex::new(Decoder::new(Layout::Stereo)),
             queue: Mutex::new(Queue {
@@ -122,7 +128,8 @@ impl Player {
                 limiter: Limiter::new(),
                 priming: true,
                 since_skip: 0,
-                start_ms: START_MS,
+                start_ms: if patient { SPEAKER_START_MS } else { START_MS },
+                least_ms: if patient { SPEAKER_START_MS } else { START_MS },
                 patient,
                 dry: None,
                 changed: Instant::now(),
@@ -185,6 +192,25 @@ impl Player {
         self.broken.store(broken, Ordering::Relaxed);
     }
 
+    /// Takes up to `out.len()` stereo samples for an output that already buffers for jitter.
+    /// Returns the number of samples ready, without waiting for another packet or padding with silence.
+    pub fn drain_stereo(&self, out: &mut [f32], ramp: &mut f32, catch_up: bool) -> usize {
+        let target = f32::from_bits(self.gain.load(Ordering::Relaxed));
+        let mut queue = self.queue.lock().unwrap();
+        let Queue { frames, limiter, .. } = &mut *queue;
+        let count = frames.len().min(out.len() / CHANNELS);
+        let mut slots = out.chunks_exact_mut(CHANNELS);
+        let mut written = 0;
+        for (i, frame) in frames.drain(..count).enumerate() {
+            if catch_up && i % SKIP_EVERY == SKIP_EVERY - 1 {
+                continue;
+            }
+            render(&frame, slots.next().unwrap(), limiter, ramp, target);
+            written += CHANNELS;
+        }
+        written
+    }
+
     /// Fills the speakers' buffer: `out` holds `channels` interleaved channels, in the order of [`Frame`]. Sound
     /// with more channels than that is mixed down. `ramp` is the volume reached so far, kept by the caller between
     /// calls.
@@ -195,11 +221,10 @@ impl Player {
         if queue.priming && queue.has_ms(queue.start_ms) {
             queue.priming = false;
         }
-        let was_playing = !queue.priming;
+        // Android asks for exactly one packet. Using the last frame is fine if it filled the request.
+        let short = !queue.patient || queue.frames.len() < out.len() / channels.max(1);
         let (catch_up, fall_back) = ((queue.start_ms + CATCH_UP_MS) * PER_MS, queue.start_ms / 2 * PER_MS);
         for slot in out.chunks_exact_mut(channels.max(1)) {
-            // The volume glides over a few milliseconds so changing it never clicks.
-            *ramp += (target - *ramp) * 0.002;
             let frame = if queue.priming || queue.frames.is_empty() {
                 [0.0; WIDEST]
             } else {
@@ -221,19 +246,30 @@ impl Player {
                     queue.frames.pop_front().unwrap_or_default()
                 }
             };
-            place(&frame, slot);
-            queue.limiter.apply(slot);
-            for sample in slot {
-                *sample *= *ramp;
-            }
+            render(&frame, slot, &mut queue.limiter, ramp, target);
         }
-        if queue.frames.is_empty() {
+        if !queue.priming && short && queue.frames.is_empty() {
             // Ran dry: wait for a little sound again rather than stutter packet by packet.
             queue.priming = true;
-            if was_playing {
-                queue.dry = Some(Instant::now());
-            }
+            queue.dry = Some(Instant::now());
         }
+    }
+}
+
+fn render(frame: &Frame, slot: &mut [f32], limiter: &mut Limiter, ramp: &mut f32, target: f32) {
+    // The volume glides over a few milliseconds so changing it never clicks.
+    *ramp += (target - *ramp) * 0.002;
+    if let [left, right] = slot {
+        let [l, r] = layout::stereo(frame);
+        let scale = limiter.scale(l.abs().max(r.abs()));
+        *left = l * scale * *ramp;
+        *right = r * scale * *ramp;
+        return;
+    }
+    place(frame, slot);
+    limiter.apply(slot);
+    for sample in slot {
+        *sample *= *ramp;
     }
 }
 
@@ -244,6 +280,49 @@ mod tests {
     fn queue_up(player: &Player, value: f32, ms: usize) {
         let frame = [value, value, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         player.queue.lock().unwrap().frames.extend(std::iter::repeat_n(frame, ms * PER_MS));
+    }
+
+    #[test]
+    fn direct_speaker_takes_the_first_packet_and_only_the_space_available() {
+        let player = Player::patient();
+        let mut ramp = 1.0;
+        queue_up(&player, 0.25, 20);
+        let mut half = [0f32; BLOCK_FRAMES];
+        assert_eq!(player.drain_stereo(&mut half, &mut ramp, false), half.len());
+        assert!(half.iter().all(|v| *v == 0.25));
+        assert_eq!(player.queued_ms(), 10);
+        assert_eq!(player.drain_stereo(&mut half, &mut ramp, false), half.len());
+        assert_eq!(player.drain_stereo(&mut half, &mut ramp, false), 0);
+    }
+
+    #[test]
+    fn speaker_catches_up_without_losing_the_stereo_mix_or_mute() {
+        let player = Player::patient();
+        let mut ramp = 1.0;
+        let mut out = [0.0; BLOCK_FRAMES * CHANNELS];
+        player.queue.lock().unwrap().frames.extend([[0.5; 8]; BLOCK_FRAMES]);
+        let n = player.drain_stereo(&mut out, &mut ramp, true);
+        assert_eq!(n, (BLOCK_FRAMES - BLOCK_FRAMES / SKIP_EVERY) * CHANNELS);
+        assert!(out[..n].iter().all(|v| *v > 0.9 && *v <= 1.0));
+        player.set_gain(0.0);
+        queue_up(&player, 0.5, 20);
+        player.drain_stereo(&mut out, &mut ramp, false);
+        assert!(out[0] > out[out.len() - 1] && out[out.len() - 1] < 0.1);
+    }
+
+    #[test]
+    fn speaker_callback_plays_one_packet_and_learns_only_from_a_short_fill() {
+        let player = Player::patient();
+        let mut ramp = 1.0;
+        let mut out = [0.0; BLOCK_FRAMES * CHANNELS];
+        queue_up(&player, 0.25, 20);
+        player.fill(&mut out, CHANNELS, &mut ramp);
+        assert!(out.iter().all(|v| *v == 0.25));
+        assert!(player.queue.lock().unwrap().dry.is_none());
+        player.fill(&mut out, CHANNELS, &mut ramp);
+        assert!(player.queue.lock().unwrap().dry.is_some());
+        player.push(Layout::Stereo, &[0xf8, 0xff, 0xfe]);
+        assert_eq!(player.queue.lock().unwrap().start_ms, SPEAKER_START_MS + PATIENCE_MS);
     }
 
     #[test]
@@ -293,21 +372,26 @@ mod tests {
         player.queue.lock().unwrap().dry = Some(now - Duration::from_millis(80));
         player.queue.lock().unwrap().learn(now);
         assert_eq!(start(), START_MS + 40 + PATIENCE_MS);
+        player.queue.lock().unwrap().changed = now - CALM * 2;
+        for minutes in 1..60 {
+            player.queue.lock().unwrap().learn(now + CALM * 2 * minutes);
+        }
+        assert_eq!(start(), START_MS, "a calm connection still keeps more back than the local network");
         player.clear();
         player.set_speaker_path(false);
-        assert_eq!(start(), START_MS);
+        assert_eq!(start(), SPEAKER_START_MS);
     }
 
     #[test]
     fn a_patient_queue_that_runs_low_stretches() {
         let player = Player::patient();
         player.queue.lock().unwrap().priming = false;
-        queue_up(&player, 0.1, 19);
-        let mut out = vec![0f32; 10 * PER_MS * CHANNELS];
+        queue_up(&player, 0.1, 9);
+        let mut out = vec![0f32; 8 * PER_MS * CHANNELS];
         let mut ramp = 1.0;
         player.fill(&mut out, CHANNELS, &mut ramp);
-        // 10 ms played out of fewer samples: 480 frames, of which 7 are repeats.
-        assert_eq!(player.queue.lock().unwrap().frames.len(), 9 * PER_MS + 7);
+        // 8 ms played out of fewer samples: 384 frames, of which 6 are repeats.
+        assert_eq!(player.queue.lock().unwrap().frames.len(), PER_MS + 6);
     }
 
     #[test]
@@ -321,9 +405,9 @@ mod tests {
             queue.learn(at);
         };
         ran_dry(Duration::from_millis(80), now);
-        assert_eq!(start(), START_MS + PATIENCE_MS, "a late packet");
+        assert_eq!(start(), SPEAKER_START_MS + PATIENCE_MS, "a late packet");
         ran_dry(Duration::from_secs(5), now);
-        assert_eq!(start(), START_MS + PATIENCE_MS, "the PC was silent");
+        assert_eq!(start(), SPEAKER_START_MS + PATIENCE_MS, "the PC was silent");
         for _ in 0..20 {
             ran_dry(Duration::from_millis(80), now);
         }
@@ -400,7 +484,9 @@ mod tests {
     fn tone(block: usize, channels: std::ops::Range<usize>) -> Vec<Frame> {
         let at = |frame: usize| (block * BLOCK_FRAMES + frame) as f32 / RATE as f32;
         let sample = |frame: usize| (at(frame) * 440.0 * std::f32::consts::TAU).sin() * 0.5;
-        (0..BLOCK_FRAMES).map(|frame| std::array::from_fn(|channel| if channels.contains(&channel) { sample(frame) } else { 0.0 })).collect()
+        (0..BLOCK_FRAMES)
+            .map(|frame| std::array::from_fn(|channel| if channels.contains(&channel) { sample(frame) } else { 0.0 }))
+            .collect()
     }
 
     fn loudness(samples: &[f32]) -> f32 {

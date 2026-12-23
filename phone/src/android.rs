@@ -36,9 +36,11 @@ struct Said {
     at: Instant,
     /// Whether Lumen may read notifications.
     notification_access: bool,
+    screenshot_access: bool,
     /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
     max_fps: u32,
     restricted_settings: bool,
+    battery_restricted: bool,
 }
 
 impl Said {
@@ -46,8 +48,10 @@ impl Said {
         Said {
             at: Instant::now(),
             notification_access: jvm::call_bool("notificationAccess", "()Z", &[]).unwrap_or(false),
+            screenshot_access: jvm::call_bool("screenshotAccess", "()Z", &[]).unwrap_or(false),
             max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
             restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
+            battery_restricted: !jvm::call_bool("batteryUnrestricted", "()Z", &[]).unwrap_or(true),
         }
     }
 }
@@ -120,6 +124,7 @@ fn android_main(app: AndroidApp) {
         draw_at: None,
     };
     phone.run(&app);
+    *WAKER.lock().unwrap() = None;
     log::info!("The window is closed for good");
 }
 
@@ -410,6 +415,14 @@ impl Phone {
                 self.said = None;
                 jvm::call("openNotificationAccess", "()V", &[]);
             }
+            (Some(Action::ChooseScreenshots), _) => {
+                self.said = None;
+                jvm::call("chooseScreenshots", "()V", &[]);
+            }
+            (Some(Action::ForgetScreenshots), _) => {
+                jvm::call("forgetScreenshots", "()V", &[]);
+                self.said = None;
+            }
             (Some(Action::CopyLink), Some(core)) => {
                 if let Some(url) = core.url() {
                     jvm::call_texts("copyLink", &[&url]);
@@ -433,6 +446,10 @@ impl Phone {
             }
             (Some(Action::AppInfo), _) => {
                 jvm::call("openAppInfo", "()V", &[]);
+            }
+            (Some(Action::BatteryOptimization), _) => {
+                self.said = None;
+                jvm::call("requestBatteryUnrestricted", "()V", &[]);
             }
             _ => {}
         }
@@ -485,6 +502,8 @@ fn screen_view(said: Said) -> View {
         meter: state.meter,
         status: core.link_state().status,
         notification_access: said.notification_access,
+        screenshot_access: said.screenshot_access,
+        battery_restricted: said.battery_restricted,
         apps: apps::read(),
         remote: state.remote,
         max_fps: said.max_fps,

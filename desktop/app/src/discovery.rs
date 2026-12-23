@@ -13,14 +13,21 @@ use std::time::Duration;
 
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
+use tokio::net::UdpSocket;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
+
+use crate::store::Store;
 
 const SERVICE_TYPE: &str = "_lumen._tcp.local.";
 /// The phone serves on the first free port of this range, almost always the first.
 const FIRST_PORT: u16 = 8080;
 const LAST_PORT: u16 = 8090;
-const CHECK_EVERY: Duration = Duration::from_secs(3);
+const ACTIVE_CHECK: Duration = Duration::from_secs(5);
+const IDLE_CHECK: Duration = Duration::from_secs(15);
+const NUDGE_BACKOFF_SECS: [u64; 5] = [3, 6, 12, 20, 30];
+const FIRST_SWEEP_DELAY: Duration = Duration::from_millis(1200);
+const UDP_WINDOW: Duration = Duration::from_millis(400);
 /// A phone is dropped after this many failed checks in a row.
 const MAX_MISSES: u8 = 2;
 const SWEEP_PARALLEL: usize = 256;
@@ -46,6 +53,8 @@ pub struct Phone {
     pub live: bool,
     /// The phone takes links (`/link`).
     pub link: bool,
+    /// The phone supports pairing over `/link` without screen sharing.
+    pub pair: bool,
 }
 
 /// The list as the window shows it. The revision grows with every change, so the window can tell an answer
@@ -67,6 +76,10 @@ struct Info {
     live: bool,
     #[serde(default)]
     link: u32,
+    #[serde(default)]
+    pair: bool,
+    #[serde(default)]
+    port: Option<u16>,
 }
 
 fn sharing() -> bool {
@@ -84,6 +97,7 @@ struct Entry {
     fallback: Option<(SocketAddr, Via)>,
     live: bool,
     link: bool,
+    pair: bool,
 }
 
 /// What a failed check means for a phone.
@@ -98,7 +112,7 @@ enum Miss {
 
 impl Entry {
     fn new(name: String, address: SocketAddr, via: Via, mdns_name: Option<String>) -> Self {
-        Self { name, address, via, misses: 0, mdns_name, fallback: None, live: true, link: false }
+        Self { name, address, via, misses: 0, mdns_name, fallback: None, live: true, link: false, pair: false }
     }
 
     /// Takes in a new sighting of this phone. Returns true when what the list shows changed.
@@ -157,15 +171,28 @@ impl Entry {
 }
 
 pub struct Discovery {
+    store: Arc<Store>,
+    runtime: tokio::runtime::Handle,
     notify: Arc<dyn Fn() + Send + Sync>,
+    on_network_change: Arc<dyn Fn() + Send + Sync>,
     client: reqwest::Client,
     phones: Mutex<HashMap<String, Entry>>,
     revision: AtomicU64,
     searching: AtomicBool,
+    probing: AtomicBool,
+    active: AtomicBool,
+    mdns_restart: Arc<Notify>,
+    check_wake: Arc<Notify>,
+    nudge_failures: Mutex<u32>,
 }
 
 impl Discovery {
-    pub fn start(notify: Arc<dyn Fn() + Send + Sync>) -> Arc<Self> {
+    pub fn start(
+        store: Arc<Store>,
+        runtime: tokio::runtime::Handle,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        on_network_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Arc<Self> {
         let client = reqwest::Client::builder()
             // Phones are on the local network: never go through a proxy, never keep sockets open.
             .no_proxy()
@@ -175,19 +202,29 @@ impl Discovery {
             .build()
             .expect("HTTP client without TLS always builds");
         let discovery = Arc::new(Self {
+            store,
+            runtime,
             notify,
+            on_network_change,
             client,
             phones: Mutex::new(HashMap::new()),
             revision: AtomicU64::new(0),
             searching: AtomicBool::new(false),
+            probing: AtomicBool::new(false),
+            active: AtomicBool::new(true),
+            mdns_restart: Arc::new(Notify::new()),
+            check_wake: Arc::new(Notify::new()),
+            nudge_failures: Mutex::new(0),
         });
-        tokio::spawn(discovery.clone().browse());
-        tokio::spawn(discovery.clone().keep_checking());
-        // If mDNS stays silent (blocked by a firewall or the router), look around once by address.
+        discovery.runtime.spawn(discovery.clone().browse());
+        discovery.runtime.spawn(discovery.clone().keep_checking());
+        // Probe remembered addresses and send a single-packet UDP discovery query immediately.
+        discovery.nudge();
+        // If mDNS and UDP stay silent (blocked by a firewall or the router), look around once by address.
         let first_search = discovery.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2500)).await;
-            if first_search.is_empty() {
+        discovery.runtime.spawn(async move {
+            tokio::time::sleep(FIRST_SWEEP_DELAY).await;
+            if first_search.is_empty() || first_search.missing_saved_link_phone() {
                 first_search.search().await;
             }
         });
@@ -205,6 +242,7 @@ impl Discovery {
                 via: entry.via,
                 live: entry.live,
                 link: entry.link,
+                pair: entry.pair,
             })
             .collect();
         list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
@@ -235,6 +273,112 @@ impl Discovery {
         self.phones.lock().unwrap().is_empty()
     }
 
+    fn missing_saved_link_phone(&self) -> bool {
+        let settings = self.store.get();
+        if !settings.link {
+            return false;
+        }
+        let phones = self.phones.lock().unwrap();
+        settings.phones.iter().any(|(id, saved)| saved.link && !phones.contains_key(id))
+    }
+
+    fn missing_manual_address(&self) -> bool {
+        let settings = self.store.get();
+        if settings.addresses.is_empty() {
+            return false;
+        }
+        let listed: HashSet<String> = self.phones.lock().unwrap().values().map(|entry| entry.address.to_string()).collect();
+        settings.addresses.iter().any(|address| !listed.contains(address))
+    }
+
+    /// Switches between foreground (5 s, all phones) and tray (15 s, saved phones only) discovery checks.
+    pub fn set_active(&self, active: bool) {
+        let was = self.active.swap(active, Ordering::SeqCst);
+        if active && !was {
+            *self.nudge_failures.lock().unwrap() = 0;
+            self.check_wake.notify_one();
+        }
+    }
+
+    /// Triggers an immediate probe of remembered addresses and a LAN UDP discovery broadcast.
+    pub fn nudge(self: &Arc<Self>) {
+        *self.nudge_failures.lock().unwrap() = 0;
+        self.nudge_inner();
+    }
+
+    fn nudge_inner(self: &Arc<Self>) {
+        if self.probing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            this.probe_fast().await;
+            this.probing.store(false, Ordering::SeqCst);
+        });
+    }
+
+    async fn probe_fast(self: &Arc<Self>) {
+        let known = Arc::clone(self);
+        let udp = Arc::clone(self);
+        let known_task = self.runtime.spawn(async move { known.probe_known().await });
+        let udp_task = self.runtime.spawn(async move { udp.udp_probe().await });
+        let _ = tokio::join!(known_task, udp_task);
+    }
+
+    async fn probe_known(self: &Arc<Self>) {
+        let addresses = self.store.known_addresses();
+        if addresses.is_empty() {
+            return;
+        }
+        let mut probes = JoinSet::new();
+        for text in addresses {
+            let Ok(address) = text.parse::<SocketAddr>() else { continue };
+            let this = Arc::clone(self);
+            probes.spawn(async move {
+                let info = this.probe(address).await?;
+                this.remember(info, address, Via::Nearby, None);
+                Some(())
+            });
+        }
+        while probes.join_next().await.is_some() {}
+    }
+
+    async fn udp_probe(self: &Arc<Self>) {
+        let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else { return };
+        let _ = socket.set_broadcast(true);
+        let mut targets = broadcast_targets();
+        for text in self.store.known_addresses() {
+            if let Ok(address) = text.parse::<SocketAddr>() {
+                let target = SocketAddr::new(address.ip(), lumen_link::DISCOVERY_PORT);
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+        }
+        for target in targets {
+            let _ = socket.send_to(lumen_link::DISCOVERY_QUERY, target).await;
+        }
+        let deadline = tokio::time::Instant::now() + UDP_WINDOW;
+        let mut seen = HashSet::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            let recv = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await;
+            let Ok(Ok((len, remote))) = recv else { break };
+            let IpAddr::V4(ip) = remote.ip() else { continue };
+            let Some((_, port)) = parse_udp_reply(&buf[..len]) else { continue };
+            let address = SocketAddr::new(IpAddr::V4(ip), port);
+            if !seen.insert(address) {
+                continue;
+            }
+            let this = Arc::clone(self);
+            self.runtime.spawn(async move {
+                if let Some(info) = this.probe(address).await {
+                    this.remember(info, address, Via::Nearby, None);
+                }
+            });
+        }
+    }
+
     /// Asks `address` whether a Lumen phone serves there.
     async fn probe(&self, address: SocketAddr) -> Option<Info> {
         let response = self.client.get(format!("http://{address}/info")).send().await.ok()?;
@@ -248,10 +392,11 @@ impl Discovery {
 
     fn remember(&self, info: Info, address: SocketAddr, via: Via, mdns_name: Option<String>) {
         let name = clean_name(&info.name);
-        let (live, link) = (info.live, info.link >= 1);
+        let id = info.id;
+        let (live, link, pair) = (info.live, info.link >= 1, info.pair);
         let changed = {
             let mut phones = self.phones.lock().unwrap();
-            let entry = phones.entry(info.id);
+            let entry = phones.entry(id.clone());
             let (entry, changed) = match entry {
                 std::collections::hash_map::Entry::Occupied(entry) => {
                     let entry = entry.into_mut();
@@ -260,12 +405,17 @@ impl Discovery {
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => (entry.insert(Entry::new(name, address, via, mdns_name)), true),
             };
-            let flags_changed = (entry.live, entry.link) != (live, link);
+            let flags_changed = (entry.live, entry.link, entry.pair) != (live, link, pair);
             entry.live = live;
             entry.link = link;
+            entry.pair = pair;
             changed || flags_changed
         };
+        if self.store.saved_key(&id).is_some() {
+            self.store.remember_address(&id, &address.to_string());
+        }
         if changed {
+            *self.nudge_failures.lock().unwrap() = 0;
             self.publish();
         }
     }
@@ -273,57 +423,70 @@ impl Discovery {
     // ------------------------------------------------------------------ mDNS
 
     async fn browse(self: Arc<Self>) {
-        let daemon = match ServiceDaemon::new() {
-            Ok(daemon) => daemon,
-            Err(error) => {
-                eprintln!("mDNS unavailable: {error}");
-                return;
-            }
-        };
-        let events = match daemon.browse(SERVICE_TYPE) {
-            Ok(events) => events,
-            Err(error) => {
-                eprintln!("mDNS browse failed: {error}");
-                return;
-            }
-        };
-        while let Ok(event) = events.recv_async().await {
-            match event {
-                ServiceEvent::ServiceResolved(service) => {
-                    let port = service.port;
-                    let addresses: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
-                    let instance = service.fullname.clone();
-                    let this = self.clone();
-                    tokio::spawn(async move {
-                        for ip in addresses {
-                            let address = SocketAddr::new(IpAddr::V4(ip), port);
-                            if let Some(info) = this.probe(address).await {
-                                this.remember(info, address, Via::Nearby, Some(instance));
-                                break;
+        loop {
+            let daemon = match ServiceDaemon::new() {
+                Ok(daemon) => daemon,
+                Err(error) => {
+                    eprintln!("mDNS unavailable: {error}");
+                    return;
+                }
+            };
+            let events = match daemon.browse(SERVICE_TYPE) {
+                Ok(events) => events,
+                Err(error) => {
+                    eprintln!("mDNS browse failed: {error}");
+                    let _ = daemon.shutdown();
+                    return;
+                }
+            };
+            let mut restart = false;
+            loop {
+                tokio::select! {
+                    _ = self.mdns_restart.notified() => {
+                        restart = true;
+                        break;
+                    }
+                    event = events.recv_async() => match event {
+                        Ok(ServiceEvent::ServiceResolved(service)) => {
+                            let port = service.port;
+                            let addresses: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
+                            let instance = service.fullname.clone();
+                            let this = self.clone();
+                            self.runtime.spawn(async move {
+                                for ip in addresses {
+                                    let address = SocketAddr::new(IpAddr::V4(ip), port);
+                                    if let Some(info) = this.probe(address).await {
+                                        this.remember(info, address, Via::Nearby, Some(instance));
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                        Ok(ServiceEvent::ServiceRemoved(_, instance)) => {
+                            // Android withdraws and repeats announcements when the network changes; trust the phone.
+                            let known = {
+                                let phones = self.phones.lock().unwrap();
+                                phones
+                                    .iter()
+                                    .find(|(_, entry)| entry.mdns_name.as_deref() == Some(instance.as_str()))
+                                    .map(|(id, entry)| (id.clone(), entry.address))
+                            };
+                            if let Some((id, address)) = known {
+                                if self.probe(address).await.is_none() {
+                                    self.forget(&id);
+                                }
                             }
                         }
-                    });
-                }
-                ServiceEvent::ServiceRemoved(_, instance) => {
-                    // Android withdraws and repeats announcements when the network changes; trust the phone.
-                    let known = {
-                        let phones = self.phones.lock().unwrap();
-                        phones
-                            .iter()
-                            .find(|(_, entry)| entry.mdns_name.as_deref() == Some(instance.as_str()))
-                            .map(|(id, entry)| (id.clone(), entry.address))
-                    };
-                    if let Some((id, address)) = known {
-                        if self.probe(address).await.is_none() {
-                            self.forget(&id);
-                        }
+                        Ok(_) => {}
+                        Err(_) => break,
                     }
                 }
-                _ => {}
+            }
+            let _ = daemon.shutdown();
+            if !restart {
+                break;
             }
         }
-        // Keep the daemon alive for as long as events arrive.
-        drop(daemon);
     }
 
     fn forget(&self, id: &str) {
@@ -336,11 +499,46 @@ impl Discovery {
     // ------------------------------------------------------------------ checks
 
     async fn keep_checking(self: Arc<Self>) {
+        let mut last_sig = local_v4_signature();
+        let mut next_nudge = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(CHECK_EVERY).await;
+            let interval = if self.active.load(Ordering::SeqCst) { ACTIVE_CHECK } else { IDLE_CHECK };
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = self.check_wake.notified() => {}
+            }
+            let active = self.active.load(Ordering::SeqCst);
+            let sig = local_v4_signature();
+            if sig != last_sig {
+                last_sig = sig;
+                self.mdns_restart.notify_one();
+                (self.on_network_change)();
+                next_nudge = tokio::time::Instant::now();
+                self.nudge();
+            } else if self.missing_saved_link_phone() || (active && self.missing_manual_address()) {
+                let now = tokio::time::Instant::now();
+                if now >= next_nudge {
+                    let delay = {
+                        let mut failures = self.nudge_failures.lock().unwrap();
+                        let delay = nudge_backoff(*failures);
+                        *failures = failures.saturating_add(1);
+                        delay
+                    };
+                    next_nudge = now + delay;
+                    self.nudge_inner();
+                }
+            } else {
+                *self.nudge_failures.lock().unwrap() = 0;
+                next_nudge = tokio::time::Instant::now();
+            }
             let known: Vec<(String, SocketAddr)> = {
+                let saved = self.store.get().phones;
                 let phones = self.phones.lock().unwrap();
-                phones.iter().map(|(id, entry)| (id.clone(), entry.address)).collect()
+                phones
+                    .iter()
+                    .filter(|(id, _)| active || saved.contains_key(*id))
+                    .map(|(id, entry)| (id.clone(), entry.address))
+                    .collect()
             };
             let mut checks = JoinSet::new();
             for (id, address) in known {
@@ -381,6 +579,7 @@ impl Discovery {
             return self.phones.lock().unwrap().len();
         }
         (self.notify)();
+        self.probe_fast().await;
         let hosts = sweep_hosts();
         // The usual port everywhere first, so most phones show up within a second.
         self.sweep(&hosts, FIRST_PORT..=FIRST_PORT).await;
@@ -424,7 +623,7 @@ impl Discovery {
                 return self.phone(&id).ok_or_else(|| "The phone went away.".to_string());
             }
         }
-        Err("No Lumen phone answered at that address. Check that it is live and on the same Wi-Fi.".into())
+        Err("No Lumen phone answered at that address. Check that Lumen is open and on the same Wi-Fi.".into())
     }
 }
 
@@ -432,6 +631,11 @@ impl Discovery {
 pub fn window_label(id: &str) -> String {
     let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
     format!("phone-{safe}")
+}
+
+fn nudge_backoff(failures: u32) -> Duration {
+    let index = (failures as usize).min(NUDGE_BACKOFF_SECS.len() - 1);
+    Duration::from_secs(NUDGE_BACKOFF_SECS[index])
 }
 
 fn clean_name(name: &str) -> String {
@@ -457,12 +661,10 @@ fn parse_address(text: &str) -> Result<Vec<SocketAddr>, String> {
     Err("Type the address shown in the Lumen app, for example 192.168.1.20:8080.".into())
 }
 
-/// Every other address of this PC's private IPv4 networks, one /24 per network adapter. Virtual adapters
-/// (WSL, Hyper-V, VPNs) are skipped: phones are not there.
-fn sweep_hosts() -> Vec<Ipv4Addr> {
+/// Active non-virtual private IPv4 interfaces as `(address, netmask)`.
+fn usable_v4_interfaces() -> Vec<(Ipv4Addr, Ipv4Addr)> {
     const VIRTUAL: [&str; 7] = ["vethernet", "virtual", "vmware", "hyper-v", "wsl", "loopback", "tailscale"];
-    let mut own = HashSet::new();
-    let mut networks = BTreeSet::new();
+    let mut found = Vec::new();
     for interface in if_addrs::get_if_addrs().unwrap_or_default() {
         let if_addrs::IfAddr::V4(v4) = &interface.addr else { continue };
         let name = interface.name.to_lowercase();
@@ -473,10 +675,51 @@ fn sweep_hosts() -> Vec<Ipv4Addr> {
             && v4.ip.is_private()
             && !VIRTUAL.iter().any(|word| name.contains(word));
         if usable {
-            own.insert(v4.ip);
-            let [a, b, c, _] = v4.ip.octets();
-            networks.insert([a, b, c]);
+            found.push((v4.ip, v4.netmask));
         }
+    }
+    found
+}
+
+fn local_v4_signature() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut sig = usable_v4_interfaces();
+    sig.sort();
+    sig.dedup();
+    sig
+}
+
+fn subnet_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(netmask))
+}
+
+fn broadcast_targets() -> Vec<SocketAddr> {
+    let mut targets = BTreeSet::new();
+    for (ip, netmask) in usable_v4_interfaces() {
+        targets.insert(subnet_broadcast(ip, netmask));
+    }
+    targets.insert(Ipv4Addr::BROADCAST);
+    targets.into_iter().map(|ip| SocketAddr::new(IpAddr::V4(ip), lumen_link::DISCOVERY_PORT)).collect()
+}
+
+fn parse_udp_reply(bytes: &[u8]) -> Option<(Info, u16)> {
+    let info: Info = serde_json::from_slice(bytes).ok()?;
+    let valid = info.app == "lumen" && !info.id.is_empty() && info.id.len() <= 64;
+    if !valid {
+        return None;
+    }
+    let port = info.port.unwrap_or(FIRST_PORT);
+    (port > 0).then_some((info, port))
+}
+
+/// Every other address of this PC's private IPv4 networks, one /24 per network adapter. Virtual adapters
+/// (WSL, Hyper-V, VPNs) are skipped: phones are not there.
+fn sweep_hosts() -> Vec<Ipv4Addr> {
+    let mut own = HashSet::new();
+    let mut networks = BTreeSet::new();
+    for (ip, _) in usable_v4_interfaces() {
+        own.insert(ip);
+        let [a, b, c, _] = ip.octets();
+        networks.insert([a, b, c]);
     }
     networks
         .into_iter()
@@ -542,5 +785,46 @@ mod tests {
     fn names_are_trimmed() {
         assert_eq!(clean_name("  Galaxy\u{7} A7 "), "Galaxy A7");
         assert_eq!(clean_name(""), "Phone");
+    }
+
+    #[test]
+    fn computes_subnet_broadcast_and_parses_udp_reply() {
+        assert_eq!(subnet_broadcast("192.168.1.42".parse().unwrap(), "255.255.255.0".parse().unwrap()), Ipv4Addr::new(192, 168, 1, 255));
+        assert_eq!(subnet_broadcast("10.0.12.5".parse().unwrap(), "255.255.0.0".parse().unwrap()), Ipv4Addr::new(10, 0, 255, 255));
+        let (info, port) = parse_udp_reply(br#"{"app":"lumen","id":"p1","name":"Pixel","live":false,"link":1,"pair":true,"port":8082}"#).unwrap();
+        assert_eq!((info.id.as_str(), info.pair, port), ("p1", true, 8082));
+        let (_, fallback_port) = parse_udp_reply(br#"{"app":"lumen","id":"p1","name":"Pixel"}"#).unwrap();
+        assert_eq!(fallback_port, FIRST_PORT);
+        assert!(parse_udp_reply(br#"{"app":"other","id":"p1","name":"X"}"#).is_none());
+        assert!(parse_udp_reply(br#"{"app":"lumen","id":"p1","name":"X","port":0}"#).is_none());
+    }
+
+    #[test]
+    fn nudge_works_from_non_tokio_thread() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let store = Arc::new(Store::open_memory_for_test());
+        let discovery = Discovery::start(store, runtime.handle().clone(), Arc::new(|| {}), Arc::new(|| {}));
+        let wait_idle = |d: &Arc<Discovery>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while d.probing.load(Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline, "probe did not finish in time");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_idle(&discovery);
+        // Calling nudge from a thread without an entered Tokio runtime must not panic.
+        discovery.nudge();
+        wait_idle(&discovery);
+        runtime.shutdown_background();
+    }
+
+    #[test]
+    fn nudge_backoff_grows_and_caps() {
+        assert_eq!(nudge_backoff(0), Duration::from_secs(3));
+        assert_eq!(nudge_backoff(1), Duration::from_secs(6));
+        assert_eq!(nudge_backoff(2), Duration::from_secs(12));
+        assert_eq!(nudge_backoff(3), Duration::from_secs(20));
+        assert_eq!(nudge_backoff(4), Duration::from_secs(30));
+        assert_eq!(nudge_backoff(99), Duration::from_secs(30));
     }
 }

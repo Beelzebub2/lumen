@@ -88,6 +88,7 @@ pub struct Settings {
     pub notification_apps: BTreeMap<String, String>,
     /// Whether the person closed the home screen's tip about notification access.
     pub hide_notification_tip: bool,
+    pub hide_screenshot_tip: bool,
     /// Battery and Do Not Disturb.
     pub status: bool,
     /// Whether a PC may make this phone ring to find it.
@@ -124,6 +125,7 @@ impl Default for Settings {
             clipboard_skip_sensitive: true,
             notification_apps: BTreeMap::new(),
             hide_notification_tip: false,
+            hide_screenshot_tip: false,
             status: true,
             ring: true,
             speaker: true,
@@ -133,6 +135,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Also checked when an automatic copy leaves the reconnect queue.
+    pub fn sends_copy(&self, sensitive: bool) -> bool {
+        self.link && self.clipboard && !(sensitive && self.clipboard_skip_sensitive)
+    }
+
     /// Fills in what a fresh or damaged file lacks: an ID and a valid PIN.
     fn complete(&mut self) -> bool {
         let mut changed = false;
@@ -482,6 +489,19 @@ mod tests {
         let settings: Settings = serde_json::from_str(old).unwrap();
         assert!(!settings.sends_app("com.game", "Game") && settings.sends_app("com.new", "New"));
         assert!(settings.sends_app("com.bank", "My Bank"), "a bank the person had unmuted stays so");
+    }
+
+    #[test]
+    fn automatic_copies_follow_the_current_settings() {
+        let mut settings = Settings::default();
+        assert!(!settings.sends_copy(false));
+        settings.clipboard = true;
+        assert!(settings.sends_copy(false));
+        assert!(!settings.sends_copy(true));
+        settings.clipboard_skip_sensitive = false;
+        assert!(settings.sends_copy(true));
+        settings.link = false;
+        assert!(!settings.sends_copy(false));
     }
 
     #[test]

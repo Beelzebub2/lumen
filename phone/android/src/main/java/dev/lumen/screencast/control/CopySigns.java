@@ -50,6 +50,12 @@ final class CopySigns {
         return false;
     }
 
+    /** A generic toast or snackbar still needs a copy message. */
+    static boolean windowClass(CharSequence className) {
+        if (className == null) return false;
+        return lower(className).contains("clipboard");
+    }
+
     /** Whether a word of `text` starts with `word`, or is all of it when `whole`. */
     private static boolean word(String text, String word, boolean whole) {
         if (word.isEmpty()) return false;

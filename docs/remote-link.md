@@ -20,6 +20,8 @@ Turn the switch off to pause it. **Forget** on the phone ends the pairing and fr
 - The phone's screen opens from the PC while the phone shares it. The two try to reach each other directly, and use the server only when that fails. The picture is at most 720p at 30 frames a second, with up to 8 Mbps directly and 4 Mbps through the server. **Statistics** in the viewer shows which way it takes.
 - One PC can watch from away, and only while nobody watches on the phone's own network. The phone makes one picture for everyone, so a slow connection far away would spoil it for those at home.
 - Showing the PC's screen on the phone works on the local network only.
+- Pairing with the PIN works on the local network only.
+- The PC's sound on the phone arrives a little later than at home, because more of it is kept back against uneven connections.
 - A copied picture that is too large for the server stays on the device it was copied on.
 
 ## Lumen's server

@@ -19,6 +19,7 @@ import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import dev.lumen.screencast.Bridge;
+import dev.lumen.screencast.LinkService;
 import dev.lumen.screencast.control.ControlMath.Drag;
 import dev.lumen.screencast.control.ControlMath.Spot;
 import dev.lumen.screencast.control.ControlMath.TextChange;
@@ -57,6 +58,7 @@ public class ControlService extends AccessibilityService {
     /** Stands in for the viewer while a wheel step runs, so a press from any viewer takes over. */
     private static final long SCROLLER = -1;
 
+    private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile ControlService running;
 
     private HandlerThread thread;
@@ -69,7 +71,7 @@ public class ControlService extends AccessibilityService {
     // Called by libLumen.so, from any thread.
 
     public static void watchCopies(boolean on) {
-        new Handler(Looper.getMainLooper()).post(() -> {
+        main.post(() -> {
             ControlService service = running;
             if (service != null) service.copies.watch(on);
         });
@@ -122,6 +124,7 @@ public class ControlService extends AccessibilityService {
         handler = new Handler(thread.getLooper());
         running = this;
         Bridge.controlReady(true);
+        LinkService.syncIfNeeded(this);
     }
 
     @Override

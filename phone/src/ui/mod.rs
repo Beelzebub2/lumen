@@ -232,6 +232,10 @@ pub struct View {
     pub look: Option<Shape>,
     /// Whether Android lets Lumen read notifications.
     pub notification_access: bool,
+    /// Read access to the chosen Screenshots folder.
+    pub screenshot_access: bool,
+    /// Whether Android's battery optimization may pause Lumen in the background.
+    pub battery_restricted: bool,
     /// The apps on this phone, once they are read; only while the page that lists them is open.
     pub apps: Option<Arc<Vec<App>>>,
     /// Where Remote Link stands, by the saved PC's ID.
@@ -257,6 +261,8 @@ pub enum Action {
     /// Copy the sign-in code and open GitHub's page for it.
     RemoteCode(String),
     RemoteCancel(String),
+    ChooseScreenshots,
+    ForgetScreenshots,
     /// Copy the address for the PC's browser, or send it with another app.
     CopyLink,
     SendLink,
@@ -272,6 +278,8 @@ pub enum Action {
     /// Open Android's Accessibility settings, or its page about Lumen.
     Accessibility,
     AppInfo,
+    /// Ask Android to let Lumen run unrestricted in the background.
+    BatteryOptimization,
 }
 
 fn change(action: &mut Option<Action>, change: impl FnOnce(&mut Settings) + Send + 'static) {

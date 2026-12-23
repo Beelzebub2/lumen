@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 /// How many typed addresses are kept and looked for again.
 const MAX_ADDRESSES: usize = 8;
+/// How many recently used addresses are remembered per saved phone for instant reconnection.
+const MAX_PHONE_ADDRESSES: usize = 4;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -28,11 +30,14 @@ pub struct SavedPhone {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Recently seen `ip:port` addresses for this phone, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
 }
 
 impl Default for SavedPhone {
     fn default() -> Self {
-        SavedPhone { relay: None, key: String::new(), name: String::new(), link: true, model: String::new(), look: None }
+        SavedPhone { relay: None, key: String::new(), name: String::new(), link: true, model: String::new(), look: None, addresses: Vec::new() }
     }
 }
 
@@ -241,6 +246,54 @@ impl Store {
         });
     }
 
+    /// Remembers a working `ip:port` address for a saved phone, avoiding disk writes when unchanged.
+    pub fn remember_address(&self, phone: &str, address: &str) {
+        if address.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut settings = self.settings.lock().unwrap();
+            let Some(saved) = settings.phones.get_mut(phone) else { return };
+            if saved.addresses.first().map(String::as_str) == Some(address) {
+                false
+            } else {
+                saved.addresses.retain(|item| item != address);
+                saved.addresses.insert(0, address.to_string());
+                saved.addresses.truncate(MAX_PHONE_ADDRESSES);
+                true
+            }
+        };
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Deduplicated candidate addresses to probe first: saved link-enabled phones' recent addresses, then typed ones.
+    pub fn known_addresses(&self) -> Vec<String> {
+        let settings = self.settings.lock().unwrap();
+        let mut out = Vec::new();
+        for saved in settings.phones.values().filter(|saved| settings.link && saved.link) {
+            for address in &saved.addresses {
+                if !out.contains(address) {
+                    out.push(address.clone());
+                }
+            }
+        }
+        for address in &settings.addresses {
+            if !out.contains(address) {
+                out.push(address.clone());
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn open_memory_for_test() -> Store {
+        let mut settings = Settings::default();
+        settings.pc_id = random_hex(16);
+        Store { path: None, settings: Mutex::new(settings) }
+    }
+
     fn save(&self) {
         let Some(path) = &self.path else { return };
         let settings = self.settings.lock().unwrap();
@@ -382,6 +435,25 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
         assert!(settings.open_saved && settings.remember);
         assert_eq!(settings.addresses.len(), 1);
+    }
+
+    #[test]
+    fn remembers_phone_addresses_deduplicated_and_capped() {
+        let store = Store { path: None, settings: Mutex::new(Settings::default()) };
+        let key = "a".repeat(64);
+        store.save_phone("p1", Some(&key), "Phone");
+        store.add_address("192.168.1.99:8080");
+        for i in 1..=5 {
+            store.remember_address("p1", &format!("192.168.1.{i}:8080"));
+        }
+        store.remember_address("p1", "192.168.1.3:8080");
+        let saved = store.get().phones.remove("p1").unwrap();
+        assert_eq!(saved.addresses, vec!["192.168.1.3:8080", "192.168.1.5:8080", "192.168.1.4:8080", "192.168.1.2:8080"]);
+        let known = store.known_addresses();
+        assert_eq!(known[0], "192.168.1.3:8080");
+        assert_eq!(known.last().map(String::as_str), Some("192.168.1.99:8080"));
+        let old_saved: SavedPhone = serde_json::from_str(r#"{"key":"abc","name":"Old"}"#).unwrap();
+        assert!(old_saved.addresses.is_empty());
     }
 
     #[test]

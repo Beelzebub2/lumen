@@ -38,7 +38,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
         Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|error| error.to_string())?,
         other => return Err(format!("no challenge: {other:?}")),
     };
-    if let Hand::Error { code } = &challenge {
+    if let Hand::Error { code, .. } = &challenge {
         return Err(format!("refused: {code}"));
     }
     let (handshake, hello) = PcHandshake::answer(&challenge, phone, pc, key).map_err(|error| format!("{error:?}"))?;

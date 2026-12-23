@@ -14,7 +14,7 @@ use super::{Request, View};
 use crate::discovery::{Phone, Via};
 use crate::shared::Shared;
 use crate::store::{SavedPhone, Settings};
-use crate::sync::link::{PhoneLink, State as LinkState};
+use crate::sync::link::{PairError, PhoneLink, State as LinkState};
 use crate::ui::device::{Device, Seen};
 use crate::ui::form::{self, Card, Page};
 use crate::ui::icons::{self, Icon};
@@ -25,7 +25,7 @@ use crate::UserEvent;
 /// The height of a phone's card while its options are closed.
 const HERO: f32 = 148.0;
 
-/// A phone in the list: one on the network, or a saved one that is away.
+/// A saved phone in the list: either reachable on the network or away.
 struct Row {
     id: String,
     name: String,
@@ -33,13 +33,16 @@ struct Row {
     live: Option<Phone>,
     /// Where the phone answers, sharing or not.
     address: Option<(String, Via)>,
-    saved: bool,
+    /// Address where this saved phone accepts screen-free re-pairing over `/link`.
+    pair_address: Option<String>,
 }
 
 /// What one frame of the page shows.
 pub struct List {
     rows: Vec<Row>,
-    /// How many phones share now.
+    /// Unsaved phones found on this network, shown only inside Add phone.
+    nearby: Vec<Phone>,
+    /// How many saved phones share now.
     pub live: usize,
     pub searching: bool,
     settings: Settings,
@@ -74,6 +77,47 @@ impl Drop for RemoteForm {
     }
 }
 
+fn saved_rows(found: &[Phone], settings: &Settings) -> Vec<Row> {
+    let mut rows: Vec<Row> = settings
+        .phones
+        .iter()
+        .map(|(id, saved)| {
+            let phone = found.iter().find(|phone| phone.id == *id);
+            let name = phone
+                .map(|phone| phone.name.as_str())
+                .filter(|name| !name.is_empty())
+                .or_else(|| (!saved.name.is_empty()).then_some(saved.name.as_str()))
+                .unwrap_or("Saved phone")
+                .to_string();
+            Row {
+                id: id.clone(),
+                name,
+                live: phone.filter(|phone| phone.live).cloned(),
+                address: phone.map(|phone| (phone.address.clone(), phone.via)),
+                pair_address: phone.filter(|phone| phone.link && phone.pair).map(|phone| phone.address.clone()),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        (!a.live.is_some(), a.address.is_none(), a.name.to_lowercase(), a.id.as_str())
+            .cmp(&(!b.live.is_some(), b.address.is_none(), b.name.to_lowercase(), b.id.as_str()))
+    });
+    rows
+}
+
+fn nearby_phones(found: &[Phone], settings: &Settings) -> Vec<Phone> {
+    let mut nearby: Vec<Phone> = found
+        .iter()
+        .filter(|phone| !settings.phones.contains_key(&phone.id) && (phone.live || (phone.link && phone.pair)))
+        .cloned()
+        .collect();
+    nearby.sort_by(|a, b| {
+        (a.via != Via::Added, !a.live, a.name.to_lowercase(), a.id.as_str())
+            .cmp(&(b.via != Via::Added, !b.live, b.name.to_lowercase(), b.id.as_str()))
+    });
+    nearby
+}
+
 pub struct Phones {
     remote: HashMap<String, RemoteForm>,
     window_id: winit::window::WindowId,
@@ -95,6 +139,16 @@ pub struct Phones {
     add_pending: bool,
     add_results: (Sender<Result<Phone, String>>, Receiver<Result<Phone, String>>),
     focus_add: bool,
+    pairing: Option<String>,
+    pin_text: String,
+    pin_pending: bool,
+    pin_error: Option<String>,
+    focus_pin: bool,
+    pair_results: (
+        Sender<(String, String, String, Result<String, PairError>)>,
+        Receiver<(String, String, String, Result<String, PairError>)>,
+    ),
+    paired_changed: bool,
 }
 
 impl Phones {
@@ -121,6 +175,13 @@ impl Phones {
             add_pending: false,
             add_results: channel(),
             focus_add: false,
+            pairing: None,
+            pin_text: String::new(),
+            pin_pending: false,
+            pin_error: None,
+            focus_pin: false,
+            pair_results: channel(),
+            paired_changed: false,
         }
     }
 
@@ -158,7 +219,20 @@ impl Phones {
                 Ok(phone) => {
                     self.shared.store.add_address(&phone.address);
                     self.add_text.clear();
-                    self.add_message = Some((format!("Added {}.", phone.name), false, Some(Instant::now() + Duration::from_secs(3))));
+                    if self.shared.store.get().phones.contains_key(&phone.id) {
+                        self.shared.store.remember_address(&phone.id, &phone.address);
+                        self.shared.links.wake();
+                        self.add_open = false;
+                        self.add_message = None;
+                    } else {
+                        self.add_message = Some((format!("Found {}.", phone.name), false, Some(Instant::now() + Duration::from_secs(3))));
+                        if phone.link && phone.pair {
+                            self.pairing = Some(phone.id.clone());
+                            self.pin_text.clear();
+                            self.pin_error = None;
+                            self.focus_pin = true;
+                        }
+                    }
                 }
                 Err(error) => self.add_message = Some((error, true, None)),
             }
@@ -168,46 +242,77 @@ impl Phones {
                 self.add_message = None;
             }
         }
+        while let Ok((id, name, address, result)) = self.pair_results.1.try_recv() {
+            self.pin_pending = false;
+            match result {
+                Ok(key) => {
+                    self.shared.store.save_phone(&id, Some(&key), &name);
+                    self.shared.store.remember_address(&id, &address);
+                    self.shared.links.wake();
+                    if self.pairing.as_deref() == Some(id.as_str()) {
+                        self.pairing = None;
+                        self.pin_text.clear();
+                        self.pin_error = None;
+                    }
+                    self.add_open = false;
+                    self.add_message = None;
+                    self.paired_changed = true;
+                }
+                Err(error) => {
+                    if self.pairing.as_deref() == Some(id.as_str()) {
+                        self.pin_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
         let found = self.shared.discovery.phones();
         let settings = self.shared.store.get();
         self.remote.retain(|id, _| settings.phones.get(id).is_some_and(|phone| phone.relay.is_none()));
-        // Phones with Link on stay on the network when they do not share; one that is not saved shows up only
-        // while it does.
-        let mut rows: Vec<Row> = found
-            .iter()
-            .filter(|phone| phone.live)
-            .map(|phone| Row {
-                id: phone.id.clone(),
-                name: phone.name.clone(),
-                live: Some(phone.clone()),
-                address: Some((phone.address.clone(), phone.via)),
-                saved: settings.phones.contains_key(&phone.id),
-            })
-            .collect();
-        let live = rows.len();
-        for (id, saved) in &settings.phones {
-            if !rows.iter().any(|row| row.id == *id) {
-                let name = if saved.name.is_empty() { "Saved phone".to_string() } else { saved.name.clone() };
-                let address = found.iter().find(|phone| phone.id == *id).map(|phone| (phone.address.clone(), phone.via));
-                rows.push(Row { id: id.clone(), name, live: None, address, saved: true });
-            }
-        }
+        let rows = saved_rows(&found, &settings);
+        let nearby = nearby_phones(&found, &settings);
+        let live = rows.iter().filter(|row| row.live.is_some()).count();
         let now = Instant::now();
         self.arrived.retain(|id, _| rows.iter().any(|row| row.id == *id));
         for row in &rows {
             self.arrived.entry(row.id.clone()).or_insert(now);
         }
-        List { rows, live, searching: self.shared.discovery.is_searching(), settings }
+        List { rows, nearby, live, searching: self.shared.discovery.is_searching(), settings }
+    }
+
+    fn open_add(&mut self, list: &List) {
+        self.add_open = true;
+        self.focus_add = list.nearby.is_empty();
+        self.shared.discovery.nudge();
+    }
+
+    fn toggle_add(&mut self, list: &List) {
+        if self.add_open {
+            self.add_open = false;
+            self.add_message = None;
+            if self.pairing.as_deref().is_some_and(|id| !list.settings.phones.contains_key(id)) {
+                self.pairing = None;
+                self.pin_error = None;
+            }
+        } else {
+            self.open_add(list);
+        }
     }
 
     /// Draws the page. `height` is how much of it the window shows.
     pub fn page(&mut self, ui: &mut Ui, page: &Page, height: f32, view: &View, list: &List, requests: &mut Vec<Request>) {
+        if std::mem::take(&mut self.paired_changed) {
+            requests.push(Request::Changed);
+        }
         let top = ui.cursor().min.y;
-        self.header(ui, page, list);
-        form::reveal(ui, Id::unique("add-by-address"), self.add_open, |ui| self.add_form(ui, page));
+        self.header(ui, page, list, view);
+        form::reveal(ui, Id::unique("add-phone"), self.add_open, |ui| self.add_panel(ui, page, view, list, requests));
         if list.rows.is_empty() {
-            let room = (height - (ui.cursor().min.y - top) - 72.0).max(EMPTY);
-            empty_state(ui, page, room);
+            if !self.add_open {
+                let room = (height - (ui.cursor().min.y - top) - 72.0).max(EMPTY);
+                if empty_state(ui, page, room) {
+                    self.open_add(list);
+                }
+            }
             return;
         }
         for row in &list.rows {
@@ -235,13 +340,17 @@ impl Phones {
         card.end(ui);
     }
 
-    fn header(&mut self, ui: &mut Ui, page: &Page, list: &List) {
+    fn header(&mut self, ui: &mut Ui, page: &Page, list: &List, view: &View) {
         let top = ui.cursor().min.y;
-        let subtitle = match list.live {
-            1 => "1 phone is sharing its screen".to_string(),
-            2.. => format!("{} phones are sharing their screens", list.live),
-            0 if list.searching => "Looking on your Wi-Fi…".to_string(),
-            0 => "Watching your Wi-Fi for phones".to_string(),
+        let linked = view.links.values().filter(|link| link.state == LinkState::Linked).count();
+        let subtitle = match (list.live, linked) {
+            (1, _) => "1 phone is sharing its screen".to_string(),
+            (2.., _) => format!("{} phones are sharing their screens", list.live),
+            (0, 1) => "1 phone linked".to_string(),
+            (0, 2..) => format!("{linked} phones linked"),
+            (0, 0) if list.searching => "Looking on your Wi-Fi…".to_string(),
+            (0, 0) if list.rows.is_empty() => "Add your phone to stay linked on this Wi-Fi".to_string(),
+            (0, 0) => "Watching your Wi-Fi for your phones".to_string(),
         };
         page.heading(ui, "Phones", &subtitle);
 
@@ -249,27 +358,25 @@ impl Phones {
         let look = IconLook { size: 36.0, icon: 18.0, radius: 11, stroke: 1.8, border: true, danger: false, on: list.searching, dim: false };
         let response = widgets::icon_button(ui, Id::unique("search"), search, &icons::REFRESH, look, "Search the network again");
         if response.clicked() && !list.searching {
+            self.shared.discovery.nudge();
+            self.shared.links.verify_and_wake();
             let discovery = Arc::clone(&self.shared.discovery);
             self.shared.runtime.spawn(async move {
                 discovery.search().await;
             });
         }
-        let label = "Add by address";
+        let label = "Add phone";
         let width = widgets::action_width(ui, label);
         let add = Rect::from_min_size(pos2(search.min.x - 8.0 - width, top), vec2(width, 36.0));
-        let hint = if self.add_open { "" } else { "For a phone that does not show up by itself" };
+        let hint = if self.add_open { "" } else { "Link a phone on this Wi-Fi or by address" };
         if widgets::action_button(ui, Id::unique("add"), add, &icons::PLUS, label, self.add_open, hint).clicked() {
-            self.add_open = !self.add_open;
-            self.focus_add = self.add_open;
-            if !self.add_open {
-                self.add_message = None;
-            }
+            self.toggle_add(list);
         }
     }
 
-    fn add_form(&mut self, ui: &mut Ui, page: &Page) {
+    fn add_panel(&mut self, ui: &mut Ui, page: &Page, view: &View, list: &List, requests: &mut Vec<Request>) {
         let mut card = Card::begin(ui, page);
-        let note = "Lumen on the phone shows its address while it shares.";
+        let note = "Enter the address shown in Lumen on your phone, or pick a nearby phone below.";
         let (message, color) = match &self.add_message {
             Some((message, true, _)) => (message.as_str(), DANGER),
             Some((message, false, _)) => (message.as_str(), MUTED),
@@ -306,7 +413,79 @@ impl Phones {
             self.submit_address(ui);
         }
         card.end(ui);
-        page.space(ui, 14.0);
+
+        page.space(ui, 12.0);
+        page.subheading(ui, "Nearby on this Wi-Fi");
+        let mut card = Card::begin(ui, page);
+        if list.nearby.is_empty() {
+            let detail = if list.searching {
+                "Looking for phones running Lumen on this Wi-Fi…"
+            } else {
+                "Open Lumen on your phone on the same Wi-Fi, or enter its address above."
+            };
+            card.text(ui, "No new phones found yet", detail);
+        } else {
+            for phone in &list.nearby {
+                let can_pair = phone.link && phone.pair;
+                let pairing = can_pair && self.pairing.as_deref() == Some(phone.id.as_str());
+                let is_open = view.open.contains(&phone.id);
+                let screen_btn = phone.live.then(|| {
+                    let (label, kind) = if is_open { ("Show screen", Kind::Ghost) } else { ("Open screen", Kind::Primary) };
+                    let look = Look::small(kind);
+                    let width = widgets::button_width(ui, label, &look);
+                    (label, look, width)
+                });
+                let link_btn = can_pair.then(|| {
+                    let kind = if phone.live || pairing { Kind::Ghost } else { Kind::Primary };
+                    let look = Look::small(kind);
+                    let width = widgets::button_width(ui, "Link", &look);
+                    (look, width)
+                });
+                let gap = if screen_btn.is_some() && link_btn.is_some() { 8.0 } else { 0.0 };
+                let buttons_width = screen_btn.as_ref().map_or(0.0, |(_, _, w)| *w) + gap + link_btn.as_ref().map_or(0.0, |(_, w)| *w);
+                let detail = if phone.live {
+                    format!("Sharing its screen · {}", phone.address)
+                } else {
+                    format!("Ready to link · {}", phone.address)
+                };
+                card.icon(&icons::PHONE, phone.live);
+                let (title, detail_galley, text_h) = card.texts(ui, &phone.name, &detail, buttons_width + 12.0, true);
+                let rect = card.row(ui, (text_h + page.sizes.above_below).max(58.0));
+                card.paint_texts(ui, rect, title, detail_galley, text_h);
+                let mut x = rect.max.x - page.sizes.side;
+                let y = rect.center().y - 18.0;
+                ui.push_id(("nearby", &phone.id), |ui| {
+                    if let Some((look, width)) = link_btn {
+                        x -= width;
+                        let button = Rect::from_min_size(pos2(x, y), vec2(width, 36.0));
+                        if widgets::button_in(ui, button, "Link", &look, true).clicked() {
+                            if pairing {
+                                self.pairing = None;
+                                self.pin_error = None;
+                            } else {
+                                self.pairing = Some(phone.id.clone());
+                                self.pin_text.clear();
+                                self.pin_error = None;
+                                self.focus_pin = true;
+                            }
+                        }
+                        x -= gap;
+                    }
+                    if let Some((label, look, width)) = screen_btn {
+                        x -= width;
+                        let button = Rect::from_min_size(pos2(x, y), vec2(width, 36.0));
+                        if widgets::button_in(ui, button, label, &look, true).clicked() {
+                            requests.push(Request::Open(phone.clone()));
+                        }
+                    }
+                });
+                form::reveal(ui, Id::unique(("nearby-pair", &phone.id)), pairing, |ui| {
+                    self.pair_form(ui, &mut card, page, &phone.id, &phone.name, &phone.address);
+                });
+            }
+        }
+        card.end(ui);
+        page.space(ui, 16.0);
     }
 
     fn submit_address(&mut self, ui: &Ui) {
@@ -342,11 +521,30 @@ impl Phones {
             ui.add_space(8.0 * (1.0 - t));
             let link = view.links.get(&row.id);
             let expanded = self.expanded.as_deref() == Some(row.id.as_str());
+            let can_repair = link.is_some_and(|link| link.state == LinkState::Refused) && row.pair_address.is_some();
+            let pairing = can_repair && self.pairing.as_deref() == Some(row.id.as_str());
             let mut card = Card::begin(ui, page);
             let rect = card.row(ui, HERO);
-            if hero(ui, rect, row, link, list, view.open.contains(&row.id), expanded, requests) {
+            let (toggle_more, toggle_pair) = hero(ui, rect, row, link, list, view.open.contains(&row.id), expanded, pairing, can_repair, requests);
+            if toggle_more {
                 self.expanded = if expanded { None } else { Some(row.id.clone()) };
                 self.forgetting = None;
+            }
+            if toggle_pair {
+                if pairing {
+                    self.pairing = None;
+                    self.pin_error = None;
+                } else {
+                    self.pairing = Some(row.id.clone());
+                    self.pin_text.clear();
+                    self.pin_error = None;
+                    self.focus_pin = true;
+                }
+            }
+            if let Some(address) = &row.pair_address {
+                form::reveal(ui, Id::unique(("pair", &row.id)), pairing, |ui| {
+                    self.pair_form(ui, &mut card, page, &row.id, &row.name, address);
+                });
             }
             form::reveal(ui, Id::unique(("options", &row.id)), expanded, |ui| self.options(ui, &mut card, row, link, list, requests));
             let rect = card.end(ui);
@@ -354,6 +552,67 @@ impl Phones {
                 ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, AMBER.gamma_multiply(0.32)), StrokeKind::Inside);
             }
         });
+    }
+
+    fn pair_form(&mut self, ui: &mut Ui, card: &mut Card, page: &Page, phone_id: &str, name: &str, address: &str) {
+        let (message, color) = if self.pin_pending {
+            ("Linking…", MUTED)
+        } else if let Some(error) = &self.pin_error {
+            (error.as_str(), DANGER)
+        } else {
+            ("Enter the 6-digit PIN shown in Lumen on your phone.", FAINT)
+        };
+        let message_height = widgets::text_height(ui, message, theme::regular(12.5), page.width - 32.0);
+        let rect = card.row(ui, 14.0 + 38.0 + 10.0 + message_height + 14.0);
+        widgets::paragraph(ui, pos2(rect.min.x + 16.0, rect.min.y + 62.0), message, theme::regular(12.5), color, page.width - 32.0);
+
+        let button = Rect::from_min_size(pos2(rect.max.x - 14.0 - 76.0, rect.min.y + 14.0), vec2(76.0, 38.0));
+        let field = Rect::from_min_max(rect.min + vec2(14.0, 14.0), pos2(button.min.x - 8.0, button.max.y));
+        let edit = egui::TextEdit::singleline(&mut self.pin_text)
+            .hint_text("123456")
+            .font(theme::regular(14.0))
+            .char_limit(12)
+            .desired_width(field.width())
+            .frame(
+                egui::Frame::new()
+                    .fill(WELL)
+                    .stroke(Stroke::new(1.0, HAIRLINE))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(egui::Margin::symmetric(12, 9)),
+            );
+        let response = ui.new_child(egui::UiBuilder::new().max_rect(field)).put(field, edit);
+        if self.focus_pin {
+            response.request_focus();
+            self.focus_pin = false;
+        }
+        widgets::focus_ring(ui, &response, field, 11);
+        let submit_by_key = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let clicked = widgets::button_in(ui, button, "Link", &Look::small(Kind::Primary), !self.pin_pending).clicked();
+        if (clicked || submit_by_key) && !self.pin_pending {
+            self.submit_pin(ui, phone_id, name, address);
+        }
+    }
+
+    fn submit_pin(&mut self, ui: &Ui, phone_id: &str, name: &str, address: &str) {
+        let pin: String = self.pin_text.chars().filter(|c| c.is_ascii_digit()).collect();
+        if pin.len() != 6 {
+            self.pin_error = Some("Enter the 6 digits shown on your phone.".into());
+            self.focus_pin = true;
+            return;
+        }
+        self.pin_pending = true;
+        self.pin_error = None;
+        let links = Arc::clone(&self.shared.links);
+        let sender = self.pair_results.0.clone();
+        let proxy = self.shared.proxy.clone();
+        let window_id = self.window_id;
+        let (phone_id, name, address) = (phone_id.to_string(), name.to_string(), address.to_string());
+        self.shared.runtime.spawn(async move {
+            let result = links.pair(&phone_id, &address, &pin).await;
+            let _ = sender.send((phone_id, name, address, result));
+            let _ = proxy.send_event(UserEvent::Wake(window_id));
+        });
+        ui.ctx().request_repaint();
     }
 
     fn options(&mut self, ui: &mut Ui, card: &mut Card, row: &Row, link: Option<&PhoneLink>, list: &List, requests: &mut Vec<Request>) {
@@ -372,9 +631,6 @@ impl Phones {
                 requests.push(Request::Changed);
             }
             self.remote_options(ui, card, &row.id, saved, list.settings.link && saved.link, requests);
-        } else {
-            let detail = "Open its screen and enter the PIN with Remember this PC ticked. It then stays here, opens by itself and can link to this PC.";
-            card.text(ui, "Not saved yet", detail);
         }
         if link.is_some_and(|link| link.state == LinkState::Linked && !link.can(features::SPEAKER)) {
             let detail = "To play this PC's sound, the phone needs Lumen 1.4 or later, with Play a PC's sound turned on in its Link settings.";
@@ -387,9 +643,6 @@ impl Phones {
                 Via::Added => "added by you",
             };
             card.text(ui, "Address", &format!("{address} · {via}"));
-        }
-        if !row.saved {
-            return;
         }
         if self.forgetting.as_deref() == Some(row.id.as_str()) {
             match card.confirm(ui, &format!("Forget {}?", row.name), "It unlinks from this PC, and asks for its PIN the next time you open it.", "Forget") {
@@ -538,10 +791,21 @@ enum Act {
     Speaker(bool),
 }
 
-/// The top of a phone's card: the phone itself, its name and state, and what it can do now. Returns true when its
-/// options should open or close.
+/// The top of a phone's card: the phone itself, its name and state, and what it can do now. Returns whether its
+/// options and pairing rows should toggle.
 #[allow(clippy::too_many_arguments)]
-fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &List, is_open: bool, expanded: bool, requests: &mut Vec<Request>) -> bool {
+fn hero(
+    ui: &mut Ui,
+    rect: Rect,
+    row: &Row,
+    link: Option<&PhoneLink>,
+    list: &List,
+    is_open: bool,
+    expanded: bool,
+    pairing: bool,
+    can_repair: bool,
+    requests: &mut Vec<Request>,
+) -> (bool, bool) {
     let base = Id::unique(("phone", &row.id));
     let live = row.live.is_some();
     // A phone on another network can show its screen over the internet.
@@ -552,6 +816,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
         via: Via::Added,
         live: false,
         link: true,
+        pair: false,
     });
     let status = status(row, link, &list.settings, is_open);
     ui.interact(rect, base, Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {status}", row.name)));
@@ -622,6 +887,18 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
         }
         x += width + 8.0;
     }
+    let mut toggle_pair = false;
+    if can_repair {
+        let kind = if live || pairing { Kind::Ghost } else { Kind::Primary };
+        let look = Look::small(kind);
+        let label = "Link";
+        let width = widgets::button_width(ui, label, &look);
+        let button = Rect::from_min_size(pos2(x, y), vec2(width, 36.0));
+        if ui.push_id(("pair-btn", &row.id), |ui| widgets::button_in(ui, button, label, &look, true)).inner.clicked() {
+            toggle_pair = true;
+        }
+        x += width + 8.0;
+    }
     let speaker = link.is_some_and(|link| link.speaker);
     let mut acts: Vec<(Act, &Icon, &str, &str, bool)> = Vec::new();
     if speaker || link.is_some_and(|link| link.can(features::SPEAKER)) {
@@ -638,7 +915,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
     // Labels, while they fit beside each other; icons alone otherwise.
     let widths: f32 = acts.iter().map(|(_, _, label, _, _)| widgets::action_width(ui, label) + 8.0).sum();
     let labelled = x + widths <= more.min.x;
-    let nothing_to_do = acts.is_empty() && !live && away.is_none();
+    let nothing_to_do = acts.is_empty() && !live && away.is_none() && !can_repair;
     for (index, (act, icon, label, hint, on)) in acts.into_iter().enumerate() {
         let width = if labelled { widgets::action_width(ui, label) } else { 36.0 };
         let button = Rect::from_min_size(pos2(x, y), vec2(width, 36.0));
@@ -664,7 +941,7 @@ fn hero(ui: &mut Ui, rect: Rect, row: &Row, link: Option<&PhoneLink>, list: &Lis
         widgets::paragraph(ui, pos2(left, more.center().y - height / 2.0), hint, theme::regular(12.5), FAINT, width);
     }
     let label = if expanded { "Hide this phone's options" } else { "This phone's options" };
-    widgets::disclosure(ui, base.with("more"), more, expanded, label).clicked()
+    (widgets::disclosure(ui, base.with("more"), more, expanded, label).clicked(), toggle_pair)
 }
 
 /// The phone as it said it looks when it last linked, or as its name suggests.
@@ -687,7 +964,13 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
     }
     let linking = settings.link && settings.phones.get(&row.id).is_some_and(|saved| saved.link);
     match link.map(|link| &link.state).filter(|_| linking) {
-        Some(LinkState::Refused) => return "The phone forgot this PC. Open its screen here and enter the PIN again.".into(),
+        Some(LinkState::Refused) => {
+            return if row.pair_address.is_some() {
+                "The phone forgot this PC. Click Link and enter the PIN again.".into()
+            } else {
+                "The phone forgot this PC. Open its screen here and enter the PIN again.".into()
+            };
+        }
         Some(LinkState::Failed(_)) => return "Could not link; trying again".into(),
         Some(LinkState::Connecting) => return "Linking…".into(),
         Some(LinkState::Linked) => parts.push(if link.is_some_and(|link| link.remote) { "Linked remotely" } else { "Linked" }),
@@ -709,10 +992,10 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
 }
 
 /// How tall the empty page's drawing and words are.
-const EMPTY: f32 = 330.0;
+const EMPTY: f32 = 375.0;
 
-/// Shown while no phone is listed: rings pulse out of a phone, like it calling out on the network.
-fn empty_state(ui: &mut Ui, page: &Page, height: f32) {
+/// Shown while no phone is saved: rings pulse out of a phone, like it calling out on the network.
+fn empty_state(ui: &mut Ui, page: &Page, height: f32) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let middle = page.left + page.width / 2.0;
     let center = pos2(middle, rect.center().y - EMPTY / 2.0 + 116.0);
@@ -735,18 +1018,24 @@ fn empty_state(ui: &mut Ui, page: &Page, height: f32) {
     device.shine(&painter, slot, 0.62);
     device.draw(&painter, slot, 1.0);
     let mut y = center.y + 116.0 + 22.0;
-    painter.text(pos2(middle, y), Align2::CENTER_TOP, "No phone is sharing yet", theme::semibold(18.0), TEXT);
+    painter.text(pos2(middle, y), Align2::CENTER_TOP, "No phone linked yet", theme::semibold(18.0), TEXT);
     y += 32.0;
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = page.width.min(330.0);
     job.halign = egui::Align::Center;
     let regular = egui::TextFormat { font_id: theme::regular(13.5), color: MUTED, line_height: Some(20.0), ..Default::default() };
     let strong = egui::TextFormat { font_id: theme::semibold(13.5), color: TEXT, line_height: Some(20.0), ..Default::default() };
-    job.append("Open Lumen on your phone and tap ", 0.0, regular.clone());
-    job.append("Go live", 0.0, strong);
-    job.append(". It shows up here by itself.", 0.0, regular);
+    job.append("Open ", 0.0, regular.clone());
+    job.append("Lumen", 0.0, strong);
+    job.append(" on your phone on the same Wi-Fi, then click Add phone to link it.", 0.0, regular);
     let galley = painter.layout_job(job);
+    let text_height = galley.size().y;
     painter.galley(pos2(middle, y), galley, MUTED);
+    let look = Look::small(Kind::Primary);
+    let label = "Add phone";
+    let width = widgets::button_width(ui, label, &look);
+    let button = Rect::from_center_size(pos2(middle, y + text_height + 20.0 + look.height / 2.0), vec2(width, look.height));
+    widgets::button_in(ui, button, label, &look, true).clicked()
 }
 
 #[cfg(test)]
@@ -754,10 +1043,14 @@ mod tests {
     use super::*;
     use lumen_link::Status;
 
+    fn phone(id: &str, name: &str, address: &str, via: Via, live: bool, link: bool, pair: bool) -> Phone {
+        Phone { id: id.into(), name: name.into(), address: address.into(), via, live, link, pair }
+    }
+
     fn row(live: bool) -> Row {
-        let phone = Phone { id: "a".into(), name: "A phone".into(), address: "192.168.1.20:8080".into(), via: Via::Nearby, live, link: true };
-        let address = Some((phone.address.clone(), phone.via));
-        Row { id: "a".into(), name: "A phone".into(), live: live.then_some(phone), address, saved: true }
+        let p = phone("a", "A phone", "192.168.1.20:8080", Via::Nearby, live, true, true);
+        let address = Some((p.address.clone(), p.via));
+        Row { id: "a".into(), name: "A phone".into(), live: live.then_some(p), address, pair_address: None }
     }
 
     fn settings() -> Settings {
@@ -790,7 +1083,10 @@ mod tests {
         assert_eq!(status(&row(false), Some(&linked), &settings, false), "Linked remotely · Do Not Disturb");
         assert_eq!(status(&row(false), Some(&link(LinkState::Waiting)), &settings, false), "Not on this network");
         assert_eq!(status(&row(false), None, &settings, false), "Not on this network");
-        assert!(status(&row(false), Some(&link(LinkState::Refused)), &settings, false).contains("PIN"));
+        assert!(status(&row(false), Some(&link(LinkState::Refused)), &settings, false).contains("Open its screen"));
+        let mut repairable = row(false);
+        repairable.pair_address = Some("192.168.1.20:8080".into());
+        assert!(status(&repairable, Some(&link(LinkState::Refused)), &settings, false).contains("Click Link"));
     }
 
     #[test]
@@ -799,5 +1095,50 @@ mod tests {
         settings.open_saved = false;
         settings.phones.get_mut("a").unwrap().link = false;
         assert_eq!(status(&row(false), Some(&link(LinkState::Waiting)), &settings, false), "Saved, not linked");
+    }
+
+    #[test]
+    fn saved_rows_excludes_unsaved_network_phones() {
+        let mut settings = Settings::default();
+        settings.phones.insert("saved".into(), SavedPhone { name: "My phone".into(), ..SavedPhone::default() });
+        let found = vec![
+            phone("saved", "My phone", "192.168.1.20:8080", Via::Nearby, false, true, true),
+            phone("other-live", "Other live", "192.168.1.21:8080", Via::Nearby, true, true, false),
+            phone("other-pair", "Other pair", "192.168.1.22:8080", Via::Nearby, false, true, true),
+        ];
+        let rows = saved_rows(&found, &settings);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["saved"]);
+        assert_eq!(rows[0].pair_address.as_deref(), Some("192.168.1.20:8080"));
+    }
+
+    #[test]
+    fn saved_rows_orders_live_then_reachable_then_offline() {
+        let mut settings = Settings::default();
+        settings.phones.insert("offline".into(), SavedPhone { name: "Alpha".into(), ..SavedPhone::default() });
+        settings.phones.insert("reach".into(), SavedPhone { name: "Charlie".into(), ..SavedPhone::default() });
+        settings.phones.insert("live".into(), SavedPhone { name: "Zulu".into(), ..SavedPhone::default() });
+        let found = vec![
+            phone("reach", "Charlie", "192.168.1.21:8080", Via::Nearby, false, true, false),
+            phone("live", "Zulu", "192.168.1.20:8080", Via::Nearby, true, true, true),
+        ];
+        let ids: Vec<String> = saved_rows(&found, &settings).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["live", "reach", "offline"]);
+    }
+
+    #[test]
+    fn nearby_phones_excludes_saved_and_prioritizes_added_then_live() {
+        let mut settings = Settings::default();
+        settings.phones.insert("saved".into(), SavedPhone::default());
+        let found = vec![
+            phone("saved", "Saved", "192.168.1.10:8080", Via::Added, true, true, true),
+            phone("idle", "Idle", "192.168.1.11:8080", Via::Nearby, false, true, false),
+            phone("pair-b", "Beta", "192.168.1.12:8080", Via::Nearby, false, true, true),
+            phone("pair-a", "Alpha", "192.168.1.13:8080", Via::Nearby, false, true, true),
+            phone("live", "Gamma", "192.168.1.14:8080", Via::Nearby, true, true, false),
+            phone("added", "Zeta", "192.168.1.15:8080", Via::Added, false, true, true),
+        ];
+        let ids: Vec<String> = nearby_phones(&found, &settings).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["added", "live", "pair-a", "pair-b"]);
     }
 }

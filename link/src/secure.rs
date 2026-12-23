@@ -24,6 +24,10 @@ pub mod codes {
     pub const UNKNOWN_PC: &str = "unknown-pc";
     /// The PC's proof did not match the key: it holds an old key.
     pub const BAD_PROOF: &str = "bad-proof";
+    /// The PIN sent during screen-free pairing was wrong.
+    pub const BAD_PIN: &str = "bad-pin";
+    /// Too many wrong PINs were tried; retry after `retry_after` milliseconds.
+    pub const LOCKED: &str = "locked";
     /// The PC speaks a protocol version the phone does not.
     pub const VERSION: &str = "version";
     /// The person turned Link off on the phone.
@@ -38,10 +42,26 @@ pub enum Hand {
     Challenge { v: u32, phone: String, nonce: String },
     /// PC to phone: who it is and its proof.
     Hello { v: u32, pc: String, nonce: String, proof: String },
+    /// PC to phone: pair without screen sharing, using the phone's 6-digit PIN.
+    Pair { v: u32, pin: String, pc: String, name: String },
+    /// Phone to PC: pairing succeeded; `key` is the saved 64-lowercase-hex secret.
+    Paired { key: String },
     /// Phone to PC: the PC is known, and the phone's own proof.
     Ok { proof: String },
     /// Phone to PC: refused; see `codes`.
-    Error { code: String },
+    Error {
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after: Option<u64>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairError {
+    /// The phone refused pairing with one of `codes`.
+    Refused { code: String, retry_after: Option<u64> },
+    /// The phone sent an unexpected or invalid pairing response.
+    Protocol(&'static str),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,7 +146,7 @@ impl PhoneHandshake {
     /// Checks the PC's hello. `key_for` gives the key saved for a PC id. On success, send the returned `Ok`
     /// and use the session; on failure, send the returned `Error` and close.
     pub fn finish(self, hello: &Hand, key_for: impl FnOnce(&str) -> Option<[u8; 32]>) -> Result<(String, Hand, Session), Hand> {
-        let refuse = |code: &str| Hand::Error { code: code.to_string() };
+        let refuse = |code: &str| Hand::Error { code: code.to_string(), retry_after: None };
         let Hand::Hello { v, pc, nonce, proof: answer } = hello else { return Err(refuse(codes::VERSION)) };
         if *v != VERSION {
             return Err(refuse(codes::VERSION));
@@ -172,8 +192,30 @@ impl PcHandshake {
                 Ok(Session::new(&self.key, Role::Pc, &self.phone_nonce, &self.nonce))
             }
             Hand::Ok { .. } => Err(LinkError::Impostor),
-            Hand::Error { code } => Err(LinkError::Refused(code.clone())),
+            Hand::Error { code, .. } => Err(LinkError::Refused(code.clone())),
             _ => Err(LinkError::Protocol("no reply to hello")),
+        }
+    }
+
+    /// Builds a screen-free pairing request after verifying the phone's challenge.
+    pub fn pair_request(challenge: &Hand, phone_id: &str, pin: &str, pc_id: &str, pc_name: &str) -> Result<Hand, LinkError> {
+        let Hand::Challenge { v, phone, .. } = challenge else { return Err(LinkError::Protocol("no challenge")) };
+        if *v != VERSION {
+            return Err(LinkError::Refused(codes::VERSION.into()));
+        }
+        if phone != phone_id {
+            return Err(LinkError::Protocol("another phone answered"));
+        }
+        Ok(Hand::Pair { v: VERSION, pin: pin.to_string(), pc: pc_id.to_string(), name: pc_name.to_string() })
+    }
+
+    /// Validates the phone's response to [`PcHandshake::pair_request`] and returns the saved key.
+    pub fn finish_pair(reply: &Hand) -> Result<String, PairError> {
+        match reply {
+            Hand::Paired { key } if crate::link_key(key).is_some() => Ok(key.clone()),
+            Hand::Paired { .. } => Err(PairError::Protocol("invalid pairing key")),
+            Hand::Error { code, retry_after } => Err(PairError::Refused { code: code.clone(), retry_after: *retry_after }),
+            _ => Err(PairError::Protocol("no reply to pair request")),
         }
     }
 }
@@ -243,7 +285,7 @@ mod tests {
         let (pc, hello) = PcHandshake::answer(&challenge, "phone-1", "pc-1", pc_key)?;
         let (pc_id, ok, phone_session) = match phone.finish(&hello, |id| (id == "pc-1").then_some(phone_key)) {
             Ok(done) => done,
-            Err(Hand::Error { code }) => return Err(LinkError::Refused(code)),
+            Err(Hand::Error { code, .. }) => return Err(LinkError::Refused(code)),
             Err(_) => unreachable!(),
         };
         assert_eq!(pc_id, "pc-1");
@@ -270,7 +312,7 @@ mod tests {
         let (phone, challenge) = PhoneHandshake::start("phone-1");
         let (_, hello) = PcHandshake::answer(&challenge, "phone-1", "pc-9", KEY).unwrap();
         let refusal = phone.finish(&hello, |_| None).err().unwrap();
-        assert_eq!(refusal, Hand::Error { code: codes::UNKNOWN_PC.into() });
+        assert_eq!(refusal, Hand::Error { code: codes::UNKNOWN_PC.into(), retry_after: None });
     }
 
     #[test]
@@ -301,5 +343,32 @@ mod tests {
         let (mut pc, _) = link(KEY, KEY).unwrap();
         let frame = pc.seal(&Message::Ping);
         assert_eq!(pc.open(&frame), Err(LinkError::Sealed), "a frame sent back to its sender");
+    }
+
+    #[test]
+    fn pair_handshake_round_trips_and_validates() {
+        let (_, challenge) = PhoneHandshake::start("phone-1");
+        let req = PcHandshake::pair_request(&challenge, "phone-1", "123456", "pc-1", "Desk").unwrap();
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(serde_json::from_str::<Hand>(&json).unwrap(), req);
+        assert!(PcHandshake::pair_request(&challenge, "phone-2", "123456", "pc-1", "Desk").is_err());
+
+        let key = "0123456789abcdef".repeat(4);
+        let paired = Hand::Paired { key: key.clone() };
+        let json = serde_json::to_string(&paired).unwrap();
+        assert_eq!(PcHandshake::finish_pair(&serde_json::from_str::<Hand>(&json).unwrap()), Ok(key));
+        assert_eq!(PcHandshake::finish_pair(&Hand::Paired { key: "bad".into() }), Err(PairError::Protocol("invalid pairing key")));
+    }
+
+    #[test]
+    fn error_hand_deserializes_with_or_without_retry_after() {
+        let old: Hand = serde_json::from_str(r#"{"type":"error","code":"unknown-pc"}"#).unwrap();
+        assert_eq!(old, Hand::Error { code: codes::UNKNOWN_PC.into(), retry_after: None });
+        let locked: Hand = serde_json::from_str(r#"{"type":"error","code":"locked","retry_after":60000}"#).unwrap();
+        assert_eq!(locked, Hand::Error { code: codes::LOCKED.into(), retry_after: Some(60_000) });
+        assert_eq!(
+            PcHandshake::finish_pair(&locked),
+            Err(PairError::Refused { code: codes::LOCKED.into(), retry_after: Some(60_000) })
+        );
     }
 }
