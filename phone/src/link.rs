@@ -126,7 +126,7 @@ async fn serve_pair(mut ws: Socket, remote: SocketAddr, core: &'static Core, v: 
     match gate::admit(&core.guard, &expected, &client, pin, "", true, |_| None) {
         Outcome::Admitted { .. } => {
             let (saved, key) = core.store.update(|settings| {
-                gate::add(&mut settings.pcs, name, Some(pc).filter(|id| !id.is_empty()).map(String::as_str), now_ms())
+                gate::add(&mut settings.pcs, name, Some(pc).filter(|id| !id.is_empty()), now_ms())
             });
             log::info!("Paired PC {} from {}", saved.name, remote.ip());
             core.notify();
