@@ -4,6 +4,7 @@
 use std::ffi::{c_void, CStr};
 use std::sync::OnceLock;
 
+use lumen_kit::sound::{Player, BLOCK_FRAMES, CHANNELS, RATE};
 use ndk_sys as ffi;
 
 type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
@@ -18,6 +19,8 @@ pub struct Wanted {
     pub block: usize,
     /// Frames that wait in Android's own buffer.
     pub buffer: usize,
+    /// Try feeding stereo directly from the link when the route and network allow it.
+    pub direct: bool,
 }
 
 struct Callbacks {
@@ -32,6 +35,59 @@ struct Callbacks {
 pub struct AudioOut {
     stream: *mut ffi::AAudioStream,
     callbacks: *mut Callbacks,
+    direct: Option<Direct>,
+}
+
+/// Keep any short write for the next packet. Never block the thread reading the link.
+struct Direct {
+    samples: Vec<f32>,
+    pending: usize,
+    ramp: f32,
+    underruns: i32,
+    extra_ms: usize,
+    steady: usize,
+}
+
+impl Direct {
+    fn new() -> Self {
+        Self { samples: vec![0.0; 3 * BLOCK_FRAMES * CHANNELS], pending: 0, ramp: 0.0, underruns: 0, extra_ms: 0, steady: 0 }
+    }
+
+    fn prepare(&mut self, player: &Player, underruns: i32, ahead: i64) {
+        const PER_MS: usize = RATE as usize / 1000;
+        if underruns > self.underruns {
+            // Count a run of empty bursts once. Rebuild headroom after a late packet.
+            if self.steady > 0 {
+                self.extra_ms = (self.extra_ms + 8).min(24);
+            }
+            self.steady = 0;
+            if self.pending == 0 {
+                self.pending = (8 + self.extra_ms) * PER_MS * CHANNELS;
+                self.samples[..self.pending].fill(0.0);
+            }
+        } else {
+            self.steady += 1;
+            // Stop trimming early if the late end of a burst leaves less than 4 ms.
+            if self.steady > 2 && ahead < (4 * PER_MS) as i64 {
+                self.extra_ms = self.extra_ms.max(6);
+            }
+            if self.steady >= 30 * RATE as usize / BLOCK_FRAMES {
+                self.extra_ms = self.extra_ms.saturating_sub(4);
+                self.steady = 0;
+            }
+        }
+        self.underruns = underruns;
+        // A short write during startup or clock drift can otherwise cost a packet forever.
+        let buffered = ahead + (self.pending / CHANNELS) as i64;
+        let catch_up = buffered > ((12 + self.extra_ms) * PER_MS) as i64;
+        self.pending += player.drain_stereo(&mut self.samples[self.pending..], &mut self.ramp, catch_up);
+    }
+
+    fn consume(&mut self, frames: usize) {
+        let done = frames * CHANNELS;
+        self.samples.copy_within(done..self.pending, 0);
+        self.pending -= done;
+    }
 }
 
 // AAudio streams may be used from any thread, and the callbacks are Send.
@@ -50,32 +106,101 @@ impl AudioOut {
             ffi::AAudioStreamBuilder_setFormat(builder, ffi::AAUDIO_FORMAT_PCM_FLOAT as i32);
             ffi::AAudioStreamBuilder_setSampleRate(builder, wanted.rate as i32);
             ffi::AAudioStreamBuilder_setSharingMode(builder, ffi::AAUDIO_SHARING_MODE_SHARED as i32);
-            // The way music plays, so the phone's own sound effects apply, such as its equalizer and spatial audio.
-            // Low latency goes around them; it would save about 0.2 s of delay (measured on a Galaxy A7).
-            ffi::AAudioStreamBuilder_setPerformanceMode(builder, ffi::AAUDIO_PERFORMANCE_MODE_NONE as i32);
+            let stereo = wanted.channels == CHANNELS;
+            if stereo && wanted.direct {
+                ffi::AAudioStreamBuilder_setPerformanceMode(builder, ffi::AAUDIO_PERFORMANCE_MODE_LOW_LATENCY as i32);
+            }
             ffi::AAudioStreamBuilder_setUsage(builder, ffi::AAUDIO_USAGE_MEDIA as i32);
             ffi::AAudioStreamBuilder_setContentType(builder, ffi::AAUDIO_CONTENT_TYPE_MUSIC as i32);
             // Sharing the phone's screen sends its sound too: the PC must not hear itself back.
             ffi::AAudioStreamBuilder_setAllowedCapturePolicy(builder, ffi::AAUDIO_ALLOW_CAPTURE_BY_NONE as i32);
+            if stereo && wanted.direct {
+                if let Some(out) = Self::try_direct(builder) {
+                    ffi::AAudioStreamBuilder_delete(builder);
+                    return Ok(out);
+                }
+                ffi::AAudioStreamBuilder_setBufferCapacityInFrames(builder, 0);
+            }
             // Left to itself, Android takes up to 80 ms at once.
             ffi::AAudioStreamBuilder_setFramesPerDataCallback(builder, wanted.block as i32);
             let callbacks = Box::into_raw(Box::new(Callbacks { channels: wanted.channels, fill, failed }));
             ffi::AAudioStreamBuilder_setDataCallback(builder, Some(fill_buffer), callbacks.cast());
             ffi::AAudioStreamBuilder_setErrorCallback(builder, Some(stream_failed), callbacks.cast());
             let mut stream = std::ptr::null_mut();
-            let opened = placed.and_then(|()| check(ffi::AAudioStreamBuilder_openStream(builder, &mut stream)));
+            let opened = placed.and_then(|()| {
+                let result = ffi::AAudioStreamBuilder_openStream(builder, &mut stream);
+                if result < 0 && stereo && wanted.direct {
+                    ffi::AAudioStreamBuilder_setPerformanceMode(builder, ffi::AAUDIO_PERFORMANCE_MODE_NONE as i32);
+                    return check(ffi::AAudioStreamBuilder_openStream(builder, &mut stream));
+                }
+                check(result)
+            });
             ffi::AAudioStreamBuilder_delete(builder);
             if let Err(error) = opened {
                 drop(Box::from_raw(callbacks));
                 return Err(error);
             }
-            let out = AudioOut { stream, callbacks };
+            let out = AudioOut { stream, callbacks, direct: None };
             ffi::AAudioStream_setBufferSizeInFrames(stream, wanted.buffer as i32);
             out.resume()?;
             let (rate, buffered) = (ffi::AAudioStream_getSampleRate(stream), ffi::AAudioStream_getBufferSizeInFrames(stream));
             log::info!("Playing {} channels at {rate} Hz, {buffered} frames buffered", wanted.channels);
             Ok(out)
         }
+    }
+
+    /// Only small hardware bursts can be fed by the incoming packets themselves. Bluetooth
+    /// often ignores the requested mode and needs the callback and adaptive queue instead.
+    unsafe fn try_direct(builder: *mut ffi::AAudioStreamBuilder) -> Option<Self> {
+        let block = BLOCK_FRAMES as i32;
+        ffi::AAudioStreamBuilder_setBufferCapacityInFrames(builder, 3 * block);
+        let mut stream = std::ptr::null_mut();
+        if ffi::AAudioStreamBuilder_openStream(builder, &mut stream) < 0 {
+            return None;
+        }
+        let mut out = AudioOut { stream, callbacks: std::ptr::null_mut(), direct: None };
+        if ffi::AAudioStream_getPerformanceMode(stream) != ffi::AAUDIO_PERFORMANCE_MODE_LOW_LATENCY as i32
+            || ffi::AAudioStream_getFramesPerBurst(stream) > block / 2
+            || ffi::AAudioStream_setBufferSizeInFrames(stream, block * 5 / 2) < block * 2
+        {
+            return None;
+        }
+        out.direct = Some(Direct::new());
+        out.resume().ok()?;
+        Some(out)
+    }
+
+    pub fn needs_reserve(&self) -> bool {
+        self.direct.as_ref().is_some_and(|direct| direct.extra_ms >= 24)
+    }
+
+    pub fn disconnected(&self) -> bool {
+        // Direct streams have no callback to report a route change during silence.
+        unsafe { self.direct.is_some() && ffi::AAudioStream_getState(self.stream) == ffi::AAUDIO_STREAM_STATE_DISCONNECTED as i32 }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(direct) = &mut self.direct {
+            direct.pending = 0;
+            direct.ramp = 0.0;
+            direct.steady = 0;
+            direct.extra_ms = 0;
+        }
+    }
+
+    pub fn write_ready(&mut self, player: &Player) -> Result<(), String> {
+        let Some(direct) = &mut self.direct else { return Ok(()) };
+        // SAFETY: this stream is open, stereo float, and has no competing data callback.
+        unsafe {
+            let underruns = ffi::AAudioStream_getXRunCount(self.stream);
+            let ahead = ffi::AAudioStream_getFramesWritten(self.stream) - ffi::AAudioStream_getFramesRead(self.stream);
+            direct.prepare(player, underruns, ahead);
+            let frames = (direct.pending / CHANNELS) as i32;
+            let written = ffi::AAudioStream_write(self.stream, direct.samples.as_ptr().cast(), frames, 0);
+            check(written)?;
+            direct.consume(written as usize);
+        }
+        Ok(())
     }
 
     pub fn pause(&self) -> Result<(), String> {
@@ -95,7 +220,9 @@ impl Drop for AudioOut {
         unsafe {
             ffi::AAudioStream_requestStop(self.stream);
             ffi::AAudioStream_close(self.stream);
-            drop(Box::from_raw(self.callbacks));
+            if !self.callbacks.is_null() {
+                drop(Box::from_raw(self.callbacks));
+            }
         }
     }
 }
@@ -139,13 +266,21 @@ fn set_channel_mask() -> Option<SetChannelMask> {
 }
 
 fn check(result: ffi::aaudio_result_t) -> Result<(), String> {
-    if result >= 0 { Ok(()) } else { Err(describe(result)) }
+    if result >= 0 {
+        Ok(())
+    } else {
+        Err(describe(result))
+    }
 }
 
 fn describe(result: ffi::aaudio_result_t) -> String {
     // SAFETY: AAudio returns a constant text for any number.
     let text = unsafe { ffi::AAudio_convertResultToText(result) };
-    if text.is_null() { result.to_string() } else { unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned() }
+    if text.is_null() {
+        result.to_string()
+    } else {
+        unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
+    }
 }
 
 unsafe extern "C" fn fill_buffer(_: *mut ffi::AAudioStream, user: *mut c_void, data: *mut c_void, frames: i32) -> i32 {
@@ -160,4 +295,37 @@ unsafe extern "C" fn fill_buffer(_: *mut ffi::AAudioStream, user: *mut c_void, d
 unsafe extern "C" fn stream_failed(_: *mut ffi::AAudioStream, user: *mut c_void, error: ffi::aaudio_result_t) {
     let failed = &(*user.cast::<Callbacks>()).failed;
     failed(&describe(error));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_writes_keep_complete_stereo_frames_in_order() {
+        let mut direct = Direct::new();
+        direct.samples[..6].copy_from_slice(&[1., 2., 3., 4., 5., 6.]);
+        direct.pending = 6;
+        direct.consume(0);
+        assert_eq!(direct.pending, 6);
+        direct.consume(1);
+        assert_eq!(&direct.samples[..direct.pending], &[3., 4., 5., 6.]);
+        direct.consume(2);
+        assert_eq!(direct.pending, 0);
+    }
+
+    #[test]
+    fn underruns_count_once_per_gap_and_headroom_recovers() {
+        let player = Player::patient();
+        let mut direct = Direct::new();
+        direct.prepare(&player, 0, 0);
+        direct.prepare(&player, 12, 0);
+        assert_eq!(direct.extra_ms, 8);
+        direct.prepare(&player, 16, 0);
+        assert_eq!(direct.extra_ms, 8);
+        for _ in 0..30 * RATE as usize / BLOCK_FRAMES {
+            direct.prepare(&player, 16, 480);
+        }
+        assert_eq!(direct.extra_ms, 4);
+    }
 }

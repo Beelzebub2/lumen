@@ -20,6 +20,8 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 pub enum Copied {
     /// A PNG file.
     Png(Vec<u8>),
+    /// A JPEG file (`JFIF` or `image/jpeg`).
+    Jpeg(Vec<u8>),
     /// A device-independent bitmap: its header, its colours, its pixels.
     Dib(Vec<u8>),
 }
@@ -34,22 +36,77 @@ const JPEG_QUALITY: f32 = 0.9;
 const LONGEST_SIDE: u32 = 16_384;
 const MOST_PIXELS: u64 = 100_000_000;
 
+const JPEG: &[u8] = b"\xff\xd8\xff";
+/// Pixel count above which opaque bitmaps skip lossless PNG encoding and go straight to JPEG.
+const DIRECT_JPEG_PIXELS: u64 = 500_000;
+
+/// Reads `(width, height, bits_per_pixel)` from a clipboard DIB header.
+fn dib_info(dib: &[u8]) -> Option<(u32, u32, u16)> {
+    let long = |at: usize| Some(u32::from_le_bytes(dib.get(at..at + 4)?.try_into().ok()?));
+    let header = long(0)? as usize;
+    if header < INFO_HEADER {
+        return None;
+    }
+    let width = long(4)?;
+    let height = (long(8)? as i32).unsigned_abs();
+    let bpp = (long(12)? >> 16) as u16;
+    Some((width, height, bpp))
+}
+
+fn dib_has_transparency(dib: &[u8]) -> bool {
+    let Some((width, height, bpp)) = dib_info(dib) else { return false };
+    if bpp != 32 {
+        return false;
+    }
+    let Some(header) = dib.get(0..4).and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?) as usize)) else { return false };
+    let compression = dib.get(16..20).and_then(|b| Some(u32::from_le_bytes(b.try_into().ok()?))).unwrap_or(0);
+    let masks = if header == INFO_HEADER && compression == BI_BITFIELDS { 12 } else { 0 };
+    let start = header + masks;
+    let total = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let Some(pixels) = dib.get(start..start.saturating_add(total)) else { return false };
+    let (mut any_nonzero, mut any_below_255) = (false, false);
+    for px in pixels.chunks_exact(4) {
+        let a = px[3];
+        if a > 0 {
+            any_nonzero = true;
+        }
+        if a < 255 {
+            any_below_255 = true;
+        }
+        if any_nonzero && any_below_255 {
+            return true;
+        }
+    }
+    // Classic 32-bit BGRX screenshots leave every alpha byte 0: treat them as opaque.
+    false
+}
+
 /// The picture as a PNG, or a JPEG when that would be too large to send, shrunk if even that is.
-pub fn to_send(copied: &Copied) -> Option<Vec<u8>> {
-    let file = match copied {
+pub fn to_send(copied: Copied) -> Option<Vec<u8>> {
+    let (file, skip_png) = match copied {
         Copied::Png(file) if !file.starts_with(PNG) => return None,
-        Copied::Png(file) if file.len() <= MAX_PICTURE => return Some(file.clone()),
-        Copied::Png(file) => file.clone(),
-        Copied::Dib(dib) => bitmap_file(dib)?,
+        Copied::Png(file) if file.len() <= MAX_PICTURE => return Some(file),
+        Copied::Png(file) => (file, false),
+        Copied::Jpeg(file) if !file.starts_with(JPEG) => return None,
+        Copied::Jpeg(file) if file.len() <= MAX_PICTURE => return Some(file),
+        Copied::Jpeg(file) => (file, true),
+        Copied::Dib(dib) => {
+            let (width, height, bpp) = dib_info(&dib)?;
+            let skip_png = (width as u64).saturating_mul(height as u64) > DIRECT_JPEG_PIXELS
+                && (bpp <= 24 || !dib_has_transparency(&dib));
+            (bitmap_file(&dib)?, skip_png)
+        }
     };
     let sent = (|| {
         let codecs = Codecs::new()?;
         let picture = codecs.decode(&file)?;
-        let png = codecs.encode(&picture, &GUID_ContainerFormatPng, &GUID_WICPixelFormat32bppBGRA)?;
-        if png.len() <= MAX_PICTURE {
-            return Ok(Some(png));
+        if !skip_png {
+            let png = codecs.encode(&picture, &GUID_ContainerFormatPng, &GUID_WICPixelFormat32bppBGRA)?;
+            if png.len() <= MAX_PICTURE {
+                return Ok(Some(png));
+            }
         }
-        let mut picture = codecs.on_white(&picture)?;
+        let mut picture = if skip_png { picture } else { codecs.on_white(&picture)? };
         for _ in 0..8 {
             let jpeg = codecs.encode(&picture, &GUID_ContainerFormatJpeg, &GUID_WICPixelFormat24bppBGR)?;
             if jpeg.len() <= MAX_PICTURE {
@@ -67,26 +124,54 @@ pub fn to_send(copied: &Copied) -> Option<Vec<u8>> {
     })
 }
 
-/// A phone's picture as a device-independent bitmap, see-through parts on white.
+/// A phone's picture as a device-independent bitmap, see-through parts on white, using a single output buffer.
 pub fn to_paste(file: &[u8]) -> Option<Vec<u8>> {
     let dib = (|| {
         let codecs = Codecs::new()?;
-        let picture = codecs.on_white(&codecs.decode(file)?)?;
+        let picture = codecs.convert(&codecs.decode(file)?, &GUID_WICPixelFormat32bppBGRA)?;
         let (width, height) = size(&picture)?;
         let stride = width as usize * 4;
-        let mut pixels = vec![0u8; stride * height as usize];
-        unsafe { picture.CopyPixels(std::ptr::null(), stride as u32, &mut pixels)? };
-        let mut dib = Vec::with_capacity(INFO_HEADER + pixels.len());
-        for value in [INFO_HEADER as u32, width, height, 1 | 32 << 16, 0, pixels.len() as u32, 0, 0, 0, 0] {
-            dib.extend_from_slice(&value.to_le_bytes());
+        let pixel_bytes = stride * height as usize;
+        let mut dib = vec![0u8; INFO_HEADER + pixel_bytes];
+        for (slot, value) in dib[..INFO_HEADER]
+            .chunks_exact_mut(4)
+            .zip([INFO_HEADER as u32, width, height, 1 | 32 << 16, 0, pixel_bytes as u32, 0, 0, 0, 0])
+        {
+            slot.copy_from_slice(&value.to_le_bytes());
         }
-        // Bitmaps start with their bottom row.
-        for row in pixels.chunks_exact(stride).rev() {
-            dib.extend_from_slice(row);
+        let pixels = &mut dib[INFO_HEADER..];
+        unsafe { picture.CopyPixels(std::ptr::null(), stride as u32, pixels)? };
+        if !file.starts_with(JPEG) {
+            blend_on_white(pixels);
         }
+        flip_rows(pixels, stride, height as usize);
         Ok(dib)
     })();
     dib.map_err(|error: windows::core::Error| log::warn!("Could not read a phone's picture: {error}")).ok()
+}
+
+fn blend_on_white(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        if alpha < 255 {
+            for value in &mut pixel[..3] {
+                *value = ((*value as u32 * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+    }
+}
+
+fn flip_rows(pixels: &mut [u8], stride: usize, height: usize) {
+    if stride == 0 || height <= 1 {
+        return;
+    }
+    for row in 0..height / 2 {
+        let top = row * stride;
+        let bottom = (height - 1 - row) * stride;
+        let (head, tail) = pixels.split_at_mut(bottom);
+        head[top..top + stride].swap_with_slice(&mut tail[..stride]);
+    }
 }
 
 /// A clipboard bitmap as a .bmp file.
@@ -248,7 +333,7 @@ mod tests {
     #[test]
     fn a_copied_bitmap_goes_out_as_png_and_comes_back_the_same() {
         let colour = |x: u32, y: u32| [x as u8 * 9, y as u8 * 20, 200, 255];
-        let sent = to_send(&Copied::Dib(dib(21, 9, colour))).unwrap();
+        let sent = to_send(Copied::Dib(dib(21, 9, colour))).unwrap();
         assert!(sent.starts_with(PNG));
         let back = to_paste(&sent).unwrap();
         assert_eq!(back[..16], dib(21, 9, colour)[..16], "the size and depth");
@@ -257,9 +342,9 @@ mod tests {
 
     #[test]
     fn a_small_png_goes_out_as_it_is() {
-        let png = to_send(&Copied::Dib(dib(4, 4, |_, _| [1, 2, 3, 255]))).unwrap();
-        assert_eq!(to_send(&Copied::Png(png.clone())), Some(png));
-        assert_eq!(to_send(&Copied::Png(b"not a picture".to_vec())), None);
+        let png = to_send(Copied::Dib(dib(4, 4, |_, _| [1, 2, 3, 255]))).unwrap();
+        assert_eq!(to_send(Copied::Png(png.clone())), Some(png));
+        assert_eq!(to_send(Copied::Png(b"not a picture".to_vec())), None);
     }
 
     #[test]
@@ -270,12 +355,44 @@ mod tests {
             let [a, b, c, _] = (value ^ value >> 15).to_le_bytes();
             [a, b, c, 255]
         };
-        let sent = to_send(&Copied::Dib(dib(2000, 2000, noise))).unwrap();
+        let sent = to_send(Copied::Dib(dib(2000, 2000, noise))).unwrap();
         assert!(sent.starts_with(b"\xff\xd8\xff"));
         assert!(sent.len() <= MAX_PICTURE && sent.len() > MAX_PICTURE / 3, "{} bytes", sent.len());
         let back = to_paste(&sent).unwrap();
         let side = |at: usize| u32::from_le_bytes(back[at..at + 4].try_into().unwrap());
         assert_eq!(side(4), side(8), "it keeps its shape");
+    }
+
+    #[test]
+    fn a_large_opaque_dib_skips_png_and_decodes_via_single_buffer() {
+        let solid = |x: u32, y: u32| [(x / 4) as u8, (y / 4) as u8, 128, 255];
+        let large = dib(800, 700, solid);
+        assert!(!dib_has_transparency(&large));
+        let sent = to_send(Copied::Dib(large)).unwrap();
+        assert!(sent.starts_with(JPEG));
+        let back = to_paste(&sent).unwrap();
+        let side = |at: usize| u32::from_le_bytes(back[at..at + 4].try_into().unwrap());
+        assert_eq!((side(4), side(8)), (800, 700));
+    }
+
+    #[test]
+    fn bgrx_all_zero_alpha_dib_is_treated_as_opaque() {
+        let bgrx = dib(800, 700, |x, y| [(x / 4) as u8, (y / 4) as u8, 128, 0]);
+        assert!(!dib_has_transparency(&bgrx));
+        let sent = to_send(Copied::Dib(bgrx)).unwrap();
+        assert!(sent.starts_with(JPEG));
+        // A mix of 0 and 255 alpha is genuine transparency.
+        let mixed = dib(2, 1, |x, _| [10, 20, 30, if x == 0 { 0 } else { 255 }]);
+        assert!(dib_has_transparency(&mixed));
+    }
+
+    #[test]
+    fn jpeg_copied_fits_without_reencoding_and_rejects_bad_magic() {
+        let solid = |x: u32, y: u32| [(x / 4) as u8, (y / 4) as u8, 128, 255];
+        let jpeg = to_send(Copied::Dib(dib(800, 700, solid))).unwrap();
+        assert!(jpeg.starts_with(JPEG));
+        assert_eq!(to_send(Copied::Jpeg(jpeg.clone())), Some(jpeg));
+        assert_eq!(to_send(Copied::Jpeg(b"not a jpeg".to_vec())), None);
     }
 
     #[test]
@@ -291,8 +408,8 @@ mod tests {
     #[test]
     fn broken_pictures_are_refused() {
         assert_eq!(to_paste(b"\x89PNG\r\n\x1a\nbroken"), None);
-        assert_eq!(to_send(&Copied::Dib(vec![40, 0, 0, 0])), None);
-        assert_eq!(to_send(&Copied::Dib(dib(4, 4, |_, _| [0; 4])[..40].to_vec())), None, "a header alone");
+        assert_eq!(to_send(Copied::Dib(vec![40, 0, 0, 0])), None);
+        assert_eq!(to_send(Copied::Dib(dib(4, 4, |_, _| [0; 4])[..40].to_vec())), None, "a header alone");
     }
 
     #[test]

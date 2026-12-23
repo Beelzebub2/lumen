@@ -72,45 +72,57 @@ pub enum Content {
     Picture(Copied),
 }
 
+/// Linux has no clipboard sequence counter usable without querying the selection owner.
+pub fn sequence_number() -> u32 {
+    0
+}
+
+/// Result of reading the clipboard, distinguishing secret entries from empty ones.
+pub enum ReadResult {
+    Content(Content),
+    Secret,
+    Empty,
+}
+
 /// What the clipboard holds, unless it is nothing Lumen shares, it is too large, or `skip_secret` is set and it is
 /// marked secret. What a program offers as text and as a picture, such as cells of a table, counts as text.
 ///
 /// The program that copied hands it over in its own time. If something else is copied by then, this gives nothing: that
 /// is for the read that follows the newer copy.
-pub fn read(skip_secret: bool, pictures: bool) -> Option<Content> {
+pub fn read_checked(skip_secret: bool, pictures: bool) -> ReadResult {
     static READS: AtomicU64 = AtomicU64::new(0);
     let read = READS.fetch_add(1, Ordering::Relaxed) + 1;
     let (text, picture) = match control() {
         Some(control) => {
-            let offered = control.offered()?;
+            let Some(offered) = control.offered() else { return ReadResult::Empty };
             if skip_secret && offered.is_secret() {
-                return None;
+                return ReadResult::Secret;
             }
             (offered.text(), offered.kinds.contains(PICTURE_TYPE))
         }
         None => {
             if skip_secret && x11_secret().unwrap_or(false) {
-                return None;
+                return ReadResult::Secret;
             }
             let text = with_clipboard(arboard::Clipboard::get_text).ok();
             // A secret may have been copied in between.
             if skip_secret && x11_secret().unwrap_or(false) {
-                return None;
+                return ReadResult::Secret;
             }
             // Whether there is a picture shows when it is fetched.
             (text, true)
         }
     };
     if READS.load(Ordering::Relaxed) != read {
-        return None;
+        return ReadResult::Empty;
     }
     match text {
         Some(text) if !text.is_empty() && text.len() <= MAX_TEXT => {
             picture::forget();
-            Some(Content::Text(text))
+            ReadResult::Content(Content::Text(text))
         }
-        None if pictures && picture => Some(Content::Picture(Copied::now())),
-        _ => None,
+        None if pictures && picture => ReadResult::Content(Content::Picture(Copied::now())),
+        _ => ReadResult::Empty,
     }
 }
 
@@ -125,31 +137,31 @@ pub fn picture() -> Option<RgbaImage> {
 }
 
 /// Puts `text` on the clipboard. Sensitive text is marked, so clipboard histories leave it out.
-pub fn write_text(_owner: Owner, text: &str, sensitive: bool) -> bool {
+pub fn write_text(_owner: Owner, text: &str, sensitive: bool) -> Option<u32> {
     if let Some(control) = control() {
-        return control.put(&PLAIN_TEXT, text.as_bytes(), sensitive);
+        return control.put(&PLAIN_TEXT, text.as_bytes(), sensitive).then_some(0);
     }
     let written = with_clipboard(|clipboard| {
         let set = clipboard.set();
         if sensitive { set.exclude_from_history().text(text) } else { set.text(text) }
     });
-    written.inspect_err(|error| log::warn!("Could not copy what the phone sent: {error}")).is_ok()
+    written.inspect_err(|error| log::warn!("Could not copy what the phone sent: {error}")).is_ok().then_some(0)
 }
 
 /// Puts a phone's picture on the clipboard, marked in the same way when it is sensitive.
-pub fn write_picture(_owner: Owner, _file: &[u8], picture: &RgbaImage, sensitive: bool) -> bool {
+pub fn write_picture(_owner: Owner, _file: &[u8], picture: &RgbaImage, sensitive: bool) -> Option<u32> {
     picture::remember(picture);
     if let Some(control) = control() {
         let mut file = Vec::new();
         let written = picture.write_to(&mut Cursor::new(&mut file), ImageFormat::Png);
-        return written.is_ok() && control.put(&[PICTURE_TYPE], &file, sensitive);
+        return (written.is_ok() && control.put(&[PICTURE_TYPE], &file, sensitive)).then_some(0);
     }
     let data = ImageData { width: picture.width() as usize, height: picture.height() as usize, bytes: picture.as_raw().into() };
     let written = with_clipboard(|clipboard| {
         let set = clipboard.set();
         if sensitive { set.exclude_from_history().image(data) } else { set.image(data) }
     });
-    written.inspect_err(|error| log::warn!("Could not copy the phone's picture: {error}")).is_ok()
+    written.inspect_err(|error| log::warn!("Could not copy the phone's picture: {error}")).is_ok().then_some(0)
 }
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;

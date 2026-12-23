@@ -11,7 +11,7 @@ use super::layout::{place, Frame, Layout, Limiter};
 use super::{BLOCK_FRAMES, CHANNELS, PER_MS, RATE};
 
 /// The longest Opus packet is 120 ms.
-const LONGEST_PACKET: usize = 120 * PER_MS;
+pub(super) const LONGEST_PACKET: usize = 120 * PER_MS;
 /// The most one stream takes for 20 ms, with its length in front.
 const MOST_BYTES: usize = 1277;
 

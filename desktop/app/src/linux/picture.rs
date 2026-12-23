@@ -51,7 +51,7 @@ pub fn forget() {
 }
 
 /// The picture on the clipboard as a file, unless a phone has it already.
-pub fn to_send(_copied: &Copied) -> Option<Vec<u8>> {
+pub fn to_send(_copied: Copied) -> Option<Vec<u8>> {
     let picture = clipboard::picture()?;
     if !remember(&picture) {
         return None;

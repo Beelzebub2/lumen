@@ -13,6 +13,8 @@ pub enum TrayEvent {
     Clipboard,
     /// The PC was locked (true) or unlocked (false).
     Locked(bool),
+    /// The PC resumed from sleep or hibernation.
+    Resumed,
 }
 
 /// A linked phone, and what the menu offers for it.

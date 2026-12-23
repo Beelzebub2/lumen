@@ -22,7 +22,7 @@ const REST_AFTER: Duration = Duration::from_secs(10);
 const WAIT_FOR_PC: Duration = Duration::from_secs(90);
 /// How long the question whether to play stays open before the PC stops sending.
 const WAIT_FOR_TAP: Duration = Duration::from_secs(120);
-/// Sound that waits in Android's own buffer: four packets, 80 ms. Android would take twice that.
+/// Four packets for surround or when a poor link needs the larger buffer.
 const OUTPUT_FRAMES: usize = BLOCK_FRAMES * 4;
 
 struct Playing {
@@ -60,6 +60,9 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
             playing.lost = None;
             playing.last_packet = Instant::now();
             playing.player.clear();
+            if let Some(output) = &mut playing.output {
+                output.stream.reset();
+            }
             show(core, playing);
             return true;
         }
@@ -121,13 +124,21 @@ pub fn push(link: u64, channels: u8, packet: &[u8]) {
     let Some(layout) = Layout::from_channels(channels.into()) else { return };
     let mut playing = PLAYING.lock().unwrap();
     let Some(playing) = playing.as_mut().filter(|playing| playing.link == link) else { return };
+    let gap = playing.last_packet.elapsed();
     playing.last_packet = Instant::now();
-    if playing.output.is_none() {
-        return;
+    let Some(output) = &mut playing.output else { return };
+    if gap > Duration::from_millis(600) {
+        output.stream.reset();
     }
     playing.player.push(layout, packet);
     if playing.resting {
         playing.rest(false);
+    }
+    if let Some(output) = &mut playing.output {
+        if let Err(error) = output.stream.write_ready(&playing.player) {
+            log::info!("Audio output ended: {error}");
+            playing.player.set_broken(true);
+        }
     }
 }
 
@@ -198,9 +209,15 @@ async fn watch(core: &'static Core) {
             let mut playing = PLAYING.lock().unwrap();
             let Some(playing) = playing.as_mut() else { return };
             let open_with = playing.output.as_ref().filter(|_| !playing.resting).map(|output| output.asked);
-            if playing.player.is_broken() || open_with.is_some_and(|channels| channels != output_channels(&playing.player)) {
+            let reserve = playing.output.as_ref().is_some_and(|out| out.stream.needs_reserve());
+            let disconnected = playing.output.as_ref().is_some_and(|out| out.stream.disconnected());
+            if reserve
+                || disconnected
+                || playing.player.is_broken()
+                || open_with.is_some_and(|channels| channels != output_channels(&playing.player))
+            {
                 playing.output = None;
-                playing.open();
+                playing.open(!reserve);
             }
             if !playing.resting && playing.output.is_some() && playing.last_packet.elapsed() > REST_AFTER {
                 playing.rest(true);
@@ -216,8 +233,8 @@ async fn watch(core: &'static Core) {
 }
 
 impl Playing {
-    fn open(&mut self) {
-        match Output::open(&self.player) {
+    fn open(&mut self, direct: bool) {
+        match Output::open(&self.player, direct) {
             Ok(output) => {
                 self.output = Some(output);
                 self.resting = false;
@@ -264,24 +281,25 @@ struct Output {
 }
 
 impl Output {
-    fn open(player: &Arc<Player>) -> Result<Output, String> {
+    fn open(player: &Arc<Player>, direct: bool) -> Result<Output, String> {
         player.set_broken(false);
         let asked = output_channels(player);
-        let stream = match Output::stream(player, asked) {
+        let stream = match Output::stream(player, asked, direct) {
             Err(error) if asked > CHANNELS => {
                 log::warn!("No output with {asked} channels: {error}");
-                Output::stream(player, CHANNELS)?
+                Output::stream(player, CHANNELS, direct)?
             }
             stream => stream?,
         };
         Ok(Output { stream, asked })
     }
 
-    fn stream(player: &Arc<Player>, channels: usize) -> Result<AudioOut, String> {
+    fn stream(player: &Arc<Player>, channels: usize, direct: bool) -> Result<AudioOut, String> {
         let (playing, failed) = (Arc::clone(player), Arc::clone(player));
         let mut ramp = 0f32;
         // One packet at a time, so the Player's reserve lasts.
-        let wanted = Wanted { channels, rate: RATE, block: BLOCK_FRAMES, buffer: OUTPUT_FRAMES };
+        let buffer = if channels == CHANNELS && direct { BLOCK_FRAMES * 2 } else { OUTPUT_FRAMES };
+        let wanted = Wanted { channels, rate: RATE, block: BLOCK_FRAMES, buffer, direct };
         AudioOut::open(
             &wanted,
             Box::new(move |out| playing.fill(out, channels, &mut ramp)),
@@ -301,7 +319,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_speakerReady(_env: JNIEnv, _
         let mut playing = PLAYING.lock().unwrap();
         if let Some(playing) = playing.as_mut() {
             if playing.output.is_none() {
-                playing.open();
+                playing.open(true);
             }
             show(core, playing);
         }

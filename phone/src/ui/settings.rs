@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, ROUND};
+use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -248,6 +248,18 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
             format!("Linked now: {}.", view.linked.iter().map(|linked| linked.name.as_str()).collect::<Vec<_>>().join(", "))
         };
         page.note(ui, &linked, theme::MUTED);
+        if view.battery_restricted {
+            page.space(ui, GAP);
+            let mut card = Card::begin(ui, page);
+            let detail = "Android may pause Lumen while the screen is off. Unrestricted battery keeps your PC linked at all times.";
+            if entry(ui, &mut card, "battery-bg", (&icons::BATTERY, true), "Keep running in the background", detail, &[(None, "Allow", Kind::Primary)])
+                .1
+                .is_some()
+            {
+                *action = Some(Action::BatteryOptimization);
+            }
+            card.end(ui);
+        }
     }
     page.space(ui, APART);
     page.subheading(ui, "What linked PCs get");
@@ -408,6 +420,23 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     let detail = "Passwords and codes that apps mark sensitive stay on this phone.";
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Keep sensitive copies here", detail, settings.clipboard_skip_sensitive, enabled) {
         change(action, move |settings| settings.clipboard_skip_sensitive = on);
+    }
+    if view.screenshot_access {
+        let detail = "New screenshots go to your linked PCs while clipboard sync and notification access are on.";
+        if card.icon(&icons::CHECK, true).button(ui, "screenshots", "Screenshots folder", detail, "Forget", true) {
+            *action = Some(Action::ForgetScreenshots);
+        }
+    } else {
+        let detail = "To copy new screenshots to your PCs, choose the Screenshots folder inside DCIM or Pictures.";
+        if card.icon(&icons::PRESENT, false).button(ui, "screenshots", "Copy screenshots", detail, "Choose", enabled) {
+            *action = Some(Action::ChooseScreenshots);
+        }
+    }
+    if enabled && view.screenshot_access && !view.notification_access {
+        let detail = "Lumen uses the screenshot notification to tell when a new file is saved.";
+        if card.icon(&icons::BELL, false).button(ui, "capture-access", "Notification access", detail, "Allow", true) {
+            *action = Some(Action::NotificationAccess);
+        }
     }
     card.end(ui);
     if !settings.link {
