@@ -6,6 +6,15 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- A Lumen button in the phone's Quick Settings: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching, and holding it opens Lumen.
+- Widgets for the phone's home screen. **Your PC** shows whether your PC is linked or watching, with buttons to go live, play the PC's sound and copy to the PC. **Go live** and **PC sound** are one button each. They change shape with their size.
+- **Copy to PC** in the **Your PC** widget sends what you copied last, text or a picture, to your linked PCs. It works with clipboard sync off too.
+- **Settings > Shortcuts** in the phone app adds the button and the widgets for you.
+
+## [1.10.0] - 2026-12-24
+
+### Added
+
 - Send files both ways. On the PC, choose them on the new **Files** page or drop them on Lumen's window or the phone's screen; folders go too. On the phone, share them from any app with **Send to PC**.
 - Open a web page on the other device: share it with **Send to PC** on the phone, or type its address on the PC's **Files** page.
 - A **Photos** page shows the phone's photos and videos on the PC. Copy a photo, or save as many as you like.
@@ -17,10 +26,6 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
 - Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
 - The **Notifications** page of the desktop app lists your phones' notifications, and each phone's page its latest ones. Dismiss one there, or clear them all. They follow the same privacy settings as the ones that pop up, and are still kept in memory only.
-- A Lumen button in the phone's Quick Settings: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching, and holding it opens Lumen.
-- Widgets for the phone's home screen. **Your PC** shows whether your PC is linked or watching, with buttons to go live, play the PC's sound and copy to the PC. **Go live** and **PC sound** are one button each. They change shape with their size.
-- **Copy to PC** in the **Your PC** widget sends what you copied last, text or a picture, to your linked PCs. It works with clipboard sync off too.
-- **Settings > Shortcuts** in the phone app adds the button and the widgets for you.
 
 Photos, folders, text messages and calls stay off until you turn each on under **Files and photos** and **Texts and calls** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
 
@@ -180,7 +185,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
