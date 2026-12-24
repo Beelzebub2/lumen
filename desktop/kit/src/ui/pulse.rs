@@ -130,7 +130,6 @@ mod tests {
     use egui::{pos2, RawInput};
 
     use super::*;
-    use crate::ui::widgets;
 
     /// What a window shows at `time`, and its animations.
     fn run(ctx: &Context, time: f64, ui: impl Fn(&mut Ui)) -> (Vec<ClippedPrimitive>, Vec<Pulse>, Duration) {
@@ -159,15 +158,31 @@ mod tests {
             .collect()
     }
 
+    // Like the live dot and the sweeping light, which stand still where the system's animations are off, as on the
+    // computers that run these tests for GitHub.
+    fn dot(ui: &Ui, center: Pos2, radius: f32) {
+        circle(ui, center, radius, Color32::RED, |time| 1.0 - 0.65 * wave(time, 1.6));
+    }
+
+    /// Out of sight for part of its way.
+    fn light(ui: &Ui, line: Rect) {
+        mesh(ui, line, SMOOTH, move |time| {
+            let left = line.min.x - 120.0 + ((time % 1.2) / 1.2) as f32 * (line.width() + 240.0);
+            let mut light = Mesh::default();
+            light.add_colored_rect(Rect::from_min_size(pos2(left, line.min.y), vec2(120.0, line.height())), Color32::GOLD);
+            light
+        });
+    }
+
     fn page(ui: &mut Ui) {
         ui.painter().rect_filled(ui.max_rect(), 0, Color32::from_gray(20));
         ui.label("Before");
-        widgets::live_dot(ui, pos2(30.0, 40.0), 3.5);
+        dot(ui, pos2(30.0, 40.0), 3.5);
         ui.label("Between");
         ui.scope(|ui| {
             ui.set_opacity(0.6);
-            widgets::live_dot(ui, pos2(60.0, 40.0), 14.0);
-            widgets::scan(ui, Rect::from_min_size(pos2(20.0, 90.0), vec2(300.0, 2.0)), 1.2, 0.4);
+            dot(ui, pos2(60.0, 40.0), 14.0);
+            light(ui, Rect::from_min_size(pos2(20.0, 90.0), vec2(300.0, 2.0)));
         });
         ui.label("After");
     }
@@ -179,7 +194,7 @@ mod tests {
         let (mut drawn, pulses, wait) = run(&ctx, 10.3, page);
         assert_eq!(pulses.len(), 3);
         assert!(wait > Duration::from_secs(3600), "nothing asks for the interface itself: {wait:?}");
-        for time in [10.31, 10.5, 10.9, 11.2] {
+        for time in [10.31, 10.5, 10.79, 10.81, 10.9, 11.2] {
             assert!(step(&pulses, &mut drawn, time));
             let (again, _, _) = run(&ctx, time, page);
             assert_eq!(meshes(&drawn), meshes(&again), "at {time}");
@@ -199,7 +214,7 @@ mod tests {
     fn what_is_out_of_sight_does_not_keep_the_window_busy() {
         let ctx = Context::default();
         accept(&ctx);
-        let (drawn, pulses, wait) = run(&ctx, 10.3, |ui| widgets::live_dot(ui, pos2(900.0, 40.0), 3.5));
+        let (drawn, pulses, wait) = run(&ctx, 10.3, |ui| dot(ui, pos2(900.0, 40.0), 3.5));
         assert!(meshes(&drawn).is_empty() && pulses.is_empty());
         assert!(wait > Duration::from_secs(3600), "{wait:?}");
     }
