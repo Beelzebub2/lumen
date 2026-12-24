@@ -7,7 +7,7 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Key, Pos2, Rect, Role as Part, Sense, Stroke, Ui, WidgetInfo};
 use lumen_link::message::{Kind as Sort, Progress, Role};
 
-use super::{short_ago, Button, Deed, Note};
+use super::{short_ago, Button, Deed, Note, Sign};
 use crate::ui::icons;
 use crate::ui::pulse;
 use crate::ui::theme::{self, *};
@@ -16,7 +16,7 @@ use crate::update::now_ms;
 
 /// The gap between two buttons.
 const GAP: f32 = 8.0;
-/// A player's round buttons.
+/// A round button with a sign on it.
 const ROUND: f32 = 34.0;
 
 /// How large everything is.
@@ -95,7 +95,7 @@ impl<'a> Face<'a> {
         let lasts = note.kind != Sort::Plain;
         let folds = sizes.row && !lasts && (!note.buttons.is_empty() || body.as_ref().is_some_and(|body| body.elided) || open);
         let shown: Vec<&Button> = if sizes.row && !lasts && !open { Vec::new() } else { note.buttons.iter().take(5).collect() };
-        let wanted: Vec<f32> = shown.iter().map(|button| if round(note, button) { ROUND } else { widgets::button_width(ui, &button.title, &look(sizes, Kind::Ghost)) }).collect();
+        let wanted: Vec<f32> = shown.iter().map(|button| if button.sign.is_some() { ROUND } else { widgets::button_width(ui, &button.title, &look(sizes, Kind::Ghost)) }).collect();
         let (across, wanted) = match note.kind {
             Sort::Ringing => (width - 2.0 * sizes.side, vec![width; shown.len()]),
             _ => (room, wanted),
@@ -190,7 +190,7 @@ impl<'a> Face<'a> {
             if closes && widgets::icon_button(ui, id.with("close"), place(0.0), &icons::CLOSE, look, "Dismiss").clicked() {
                 touch = Some(Touch::Did(Deed::Dismiss));
             }
-            if self.folds && widgets::disclosure(ui, id.with("unfold"), place(1.0), self.open, if self.open { "Show less" } else { "Show more" }).clicked() {
+            if self.folds && widgets::disclosure(ui, id.with("unfold"), place(1.0), self.open, Kind::Ghost, if self.open { "Show less" } else { "Show more" }).clicked() {
                 touch = Some(Touch::Unfold);
             }
         }
@@ -215,6 +215,14 @@ impl<'a> Face<'a> {
                 }
             }
             (None, Some(icon)) => icon.paint(painter, place.shrink(1.0), 0.0, Color32::WHITE),
+            (None, None) if note.sign.is_some() => {
+                painter.rect_filled(place, CornerRadius::same(12), RAISED);
+                if let Some(sign) = note.sign {
+                    let sign = sign.icon();
+                    let side = (place.width() * 0.5).round();
+                    icons::paint(painter, Rect::from_center_size(place.center(), vec2(side, side)), sign, AMBER, 1.7 * side / sign.view());
+                }
+            }
             (None, None) => {
                 painter.rect_filled(place, CornerRadius::same(12), RAISED);
                 let letter = note.app_name.chars().next().unwrap_or('•').to_uppercase().to_string();
@@ -229,7 +237,10 @@ impl<'a> Face<'a> {
         for (button, width) in &self.buttons {
             let place = Rect::from_min_size(pos2(x, row.min.y), vec2(*width, row.height()));
             x += width + GAP;
-            let pressed = if round(self.note, button) { player_button(ui, place, button) } else { self.text_button(ui, place, button) };
+            let pressed = match button.sign {
+                Some(sign) => sign_button(ui, place, button, sign),
+                None => self.text_button(ui, place, button),
+            };
             if !pressed {
                 continue;
             }
@@ -297,26 +308,20 @@ impl<'a> Face<'a> {
     }
 }
 
-/// A player's buttons are round, with the app's own signs on them.
-fn round(note: &Note, button: &Button) -> bool {
-    note.kind == Sort::Player && button.icon.is_some()
-}
-
-fn player_button(ui: &mut Ui, place: Rect, button: &Button) -> bool {
-    let id = ui.next_auto_id().with(("player", button.index));
+/// A round button with a sign on it, such as a player's.
+fn sign_button(ui: &mut Ui, place: Rect, button: &Button, sign: Sign) -> bool {
+    let id = ui.next_auto_id().with(("sign", button.index));
     let place = Rect::from_center_size(place.center(), vec2(ROUND, ROUND));
     let response = ui.interact(place, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Part::Button, true, &button.title));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
     let shape = if response.is_pointer_button_down_on() { place.shrink(1.5) } else { place };
     ui.painter().rect_filled(shape, CornerRadius::same(17), HIGH.gamma_multiply(0.55 + 0.45 * hover));
-    if let Some(icon) = &button.icon {
-        let sign = Rect::from_center_size(shape.center(), vec2(19.0, 19.0));
-        icon.paint(ui.painter(), sign, 0.0, widgets::mix(MUTED, TEXT, hover));
-    }
+    let icon = sign.icon();
+    icons::paint(ui.painter(), Rect::from_center_size(shape.center(), vec2(19.0, 19.0)), icon, widgets::mix(MUTED, TEXT, hover), 1.7 * 19.0 / icon.view());
     widgets::focus_ring(ui, &response, place, 17);
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    if button.title.is_empty() { response } else { response.on_hover_text(&button.title) }.clicked()
+    response.on_hover_text(&button.title).clicked()
 }
 
 fn look(sizes: &Sizes, kind: Kind) -> Look {

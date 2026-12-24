@@ -41,7 +41,9 @@ pub struct Shown<'a> {
     pub body: &'a str,
     /// A PNG of the app's icon on disk.
     pub icon: Option<&'a std::path::Path>,
-    /// The phone's buttons: (title, takes typed text).
-    pub actions: Vec<(&'a str, bool)>,
+    /// Buttons: (which of the phone's it is, title, takes typed text). Some of the phone's may be left out.
+    pub actions: Vec<(usize, &'a str, bool)>,
     pub sound: bool,
+    /// It stays until the person does something with it, or Lumen takes it away.
+    pub stays: bool,
 }

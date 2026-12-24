@@ -7,7 +7,7 @@ import org.junit.Test;
 public class NotificationKindTest {
 
     private static String kind(String category, int call, boolean ongoing, boolean fullScreen, boolean progress, boolean clock) {
-        return NotificationKind.of(category, null, call, ongoing, fullScreen, false, progress, clock);
+        return NotificationKind.of(category, null, call, ongoing, fullScreen, false, false, progress, clock);
     }
 
     @Test
@@ -29,10 +29,18 @@ public class NotificationKindTest {
     }
 
     @Test
-    public void aPlayerIsOneWhetherOrNotItPlays() {
-        assertEquals(NotificationKind.PLAYER, NotificationKind.of("transport", null, 0, false, false, true, false, false));
-        assertEquals(NotificationKind.PLAYER, NotificationKind.of(null, "android.app.Notification$MediaStyle", 0, true, false, false, false, false));
-        assertEquals(NotificationKind.PLAIN, NotificationKind.of(null, "android.app.Notification$BigTextStyle", 0, false, false, false, false, false));
+    public void playersAreToldOfElsewhere() {
+        assertEquals(NotificationKind.ELSEWHERE, NotificationKind.of("transport", null, 0, false, false, true, false, false, false));
+        assertEquals(NotificationKind.ELSEWHERE, NotificationKind.of(null, "android.app.Notification$MediaStyle", 0, true, false, false, false, false, false));
+        assertEquals(NotificationKind.PLAIN, NotificationKind.of(null, "android.app.Notification$BigTextStyle", 0, false, false, false, false, false, false));
+    }
+
+    @Test
+    public void thePhonesOwnCallsComeOnce() {
+        assertEquals(NotificationKind.ELSEWHERE, NotificationKind.of("call", null, NotificationKind.CALL_INCOMING, true, true, false, true, false, true));
+        assertEquals(NotificationKind.ELSEWHERE, NotificationKind.of("call", null, 0, true, false, false, true, false, false));
+        // A call that was missed is news.
+        assertEquals(NotificationKind.PLAIN, NotificationKind.of("missed_call", null, 0, false, false, false, true, false, false));
     }
 
     @Test

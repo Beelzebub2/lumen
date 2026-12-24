@@ -43,11 +43,67 @@
     <string name="clip_to_pc">Copied to %1$s</string>
 
     <string name="share_label">Send to PC</string>
-    <string name="share_nothing">There is no text to send.</string>
-    <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send text to your PCs.</string>
+    <string name="share_nothing">There is nothing to send.</string>
+    <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send to your PCs.</string>
+    <string name="share_which">Send to</string>
+    <string name="share_opened">Opened on %1$s</string>
+    <string name="share_old_pc">That PC doesn\'t take files. Turn on Take files in Lumen there, under Files, or update it.</string>
+    <string name="share_unreadable">That could not be opened.</string>
+    <string name="share_files_waiting">No PC is linked right now. The first one to link in the next 30 seconds gets it.</string>
+    <plurals name="share_files_sent">
+        <item quantity="one">Sending to %2$s</item>
+        <item quantity="other">Sending %1$d files to %2$s</item>
+    </plurals>
     <string name="share_waiting">No PC is linked right now. The first one to link in the next 30 seconds gets it.</string>
     <plurals name="share_sent">
         <item quantity="one">Sent to your PC\'s clipboard</item>
         <item quantity="other">Sent to %d PCs\' clipboards</item>
     </plurals>
+
+    <string name="files_channel_name">Files on their way</string>
+    <string name="files_channel_description">Shown while files go to or come from your PCs</string>
+    <string name="files_done_channel_name">Files from your PCs</string>
+    <string name="files_done_channel_description">Shown when files from a PC have arrived</string>
+    <string name="files_from">From %1$s</string>
+    <string name="files_to">To %1$s</string>
+    <string name="files_saved">From %1$s, saved in Download/Lumen</string>
+    <plurals name="files_moving">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <plurals name="files_arrived">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+
+    <string name="page_channel_name">Links from your PCs</string>
+    <string name="page_channel_description">Shown when a PC sends a link and Android doesn\'t let Lumen open it by itself</string>
+    <string name="page_title">Open link from %1$s</string>
+
+    <string name="remote_label">PC remote</string>
+    <string name="remote_back">Back</string>
+    <string name="remote_keyboard">Keyboard</string>
+    <string name="remote_ready">This phone is its mouse and keyboard</string>
+    <string name="remote_away">Not connected</string>
+    <string name="remote_pad">Touchpad</string>
+    <string name="remote_slides">Slides</string>
+    <string name="remote_media">Media</string>
+    <string name="remote_commands">Commands</string>
+    <string name="remote_hint">Tap to click, two fingers to scroll\nTwo-finger tap for a right click\nRest a finger, then move it to drag</string>
+    <string name="remote_left">Left</string>
+    <string name="remote_right">Right</string>
+    <string name="remote_previous_slide">Back</string>
+    <string name="remote_next_slide">Next slide</string>
+    <string name="remote_start_slides">Start</string>
+    <string name="remote_end_slides">End</string>
+    <string name="remote_slides_note">The volume buttons turn slides too: down for the next one, up to go back.</string>
+    <string name="remote_nothing_plays">Nothing plays on the PC</string>
+    <string name="remote_previous">Previous</string>
+    <string name="remote_play">Play</string>
+    <string name="remote_pause">Pause</string>
+    <string name="remote_next">Next</string>
+    <string name="remote_quieter">Quieter</string>
+    <string name="remote_mute">Mute</string>
+    <string name="remote_louder">Louder</string>
+    <string name="remote_no_commands">Commands you add in Lumen on the PC, under Settings, Phone remote, show here.</string>
 </resources>

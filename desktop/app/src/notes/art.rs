@@ -1,4 +1,4 @@
-//! Pictures that come with notifications: who one is from, what it shows, the app's icon, a player's buttons. They come
+//! Pictures that come with notifications: who one is from, what it shows, the app's icon, a record's cover. They come
 //! from a phone, so their size is checked before anything is made of them, and they are only ever kept in memory. Each is
 //! read once, away from the window thread, and every window that shows it makes its own texture of it.
 
@@ -126,8 +126,6 @@ struct Textures(Arc<Mutex<HashMap<(u64, u32), (TextureHandle, u64)>>>);
 pub struct Arts {
     pub avatar: Option<Art>,
     pub picture: Option<Art>,
-    /// One for each of its buttons.
-    pub actions: Vec<Option<Art>>,
 }
 
 impl Arts {
@@ -137,7 +135,6 @@ impl Arts {
         Arts {
             avatar: read(notification.avatar.take()),
             picture: read(notification.picture.take()),
-            actions: notification.actions.iter_mut().map(|action| read(action.icon.take())).collect(),
         }
     }
 }
@@ -145,7 +142,7 @@ impl Arts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen_link::message::{base64, Action};
+    use lumen_link::message::base64;
 
     fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
         let mut file = Cursor::new(Vec::new());
@@ -172,10 +169,9 @@ mod tests {
     #[test]
     fn pictures_leave_the_notification_they_came_with() {
         let text = base64::encode(&png(2, 2, [1, 2, 3, 255]));
-        let action = |icon| Action { icon, ..Default::default() };
-        let mut notification = Notification { avatar: Some(text.clone()), picture: Some("%%".into()), actions: vec![action(None), action(Some(text))], ..Default::default() };
+        let mut notification = Notification { avatar: Some(text), picture: Some("%%".into()), ..Default::default() };
         let arts = Arts::take(&mut notification);
-        assert!(arts.avatar.is_some() && arts.picture.is_none() && arts.actions[0].is_none() && arts.actions[1].is_some());
-        assert!(notification.avatar.is_none() && notification.picture.is_none() && notification.actions[1].icon.is_none());
+        assert!(arts.avatar.is_some() && arts.picture.is_none());
+        assert!(notification.avatar.is_none() && notification.picture.is_none());
     }
 }

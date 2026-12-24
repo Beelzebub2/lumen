@@ -96,9 +96,7 @@ pub fn shape(posted: Posted, settings: &Settings) -> Option<Notification> {
     if posted.title.trim().is_empty() && posted.text.trim().is_empty() && posted.kind != Kind::Ringing {
         return None;
     }
-    // Songs may be called anything.
-    let code = posted.kind != Kind::Player && (holds_code(&posted.title) || holds_code(&posted.text));
-    let sensitive = posted.private || code;
+    let sensitive = posted.private || holds_code(&posted.title) || holds_code(&posted.text);
     let hide = sensitive && !settings.notification_sensitive;
     Some(Notification {
         key: posted.key,
@@ -125,16 +123,13 @@ pub fn fit(mut notification: Notification, wants: &Wants) -> Option<Notification
     let wanted = match notification.kind {
         Kind::Plain => wants.notifications,
         Kind::Ringing => wants.notifications && wants.calls,
-        Kind::Live | Kind::Player => wants.notifications && wants.live,
+        Kind::Live => wants.notifications && wants.live,
     };
     if !wanted {
         return None;
     }
     if !wants.pictures {
         (notification.avatar, notification.picture) = (None, None);
-        for action in &mut notification.actions {
-            action.icon = None;
-        }
     }
     Some(notification)
 }
@@ -243,10 +238,8 @@ mod tests {
     fn what_goes_on_is_sent_while_the_person_lets_it() {
         let settings = Settings::default();
         assert_eq!(shape(call(), &settings).unwrap().kind, Kind::Ringing);
-        let player = Posted { kind: Kind::Player, title: "Pin code 1234".into(), ..call() };
-        assert_eq!(shape(player.clone(), &settings).unwrap().title, "Pin code 1234", "a song may be called that");
         let off = Settings { notification_live: false, ..Settings::default() };
-        assert!(shape(call(), &off).is_none() && shape(player, &off).is_none());
+        assert!(shape(call(), &off).is_none() && shape(Posted { kind: Kind::Live, ..call() }, &off).is_none());
         assert!(shape(chat(), &off).is_some());
         // An alarm without a name still rings.
         let alarm = Posted { title: String::new(), text: String::new(), ..call() };
@@ -274,7 +267,7 @@ mod tests {
         let new = Wants { pictures: true, calls: true, ..old };
         assert_eq!(fit(photo.clone(), &new), Some(photo));
         assert_eq!(fit(ringing.clone(), &new), Some(ringing.clone()));
-        assert!(fit(Notification { kind: Kind::Player, ..ringing.clone() }, &new).is_none());
+        assert!(fit(Notification { kind: Kind::Live, ..ringing.clone() }, &new).is_none());
         assert!(fit(ringing, &Wants { notifications: false, ..new }).is_none());
     }
 

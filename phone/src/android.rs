@@ -23,7 +23,7 @@ use lumen_link::message::Look;
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
-use crate::ui::{self, Action, Insets, Linked, Nav, Screen, Speaker, View};
+use crate::ui::{self, Action, Insets, Linked, Nav, Need, Screen, Speaker, View};
 use crate::{apps, jvm};
 
 /// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
@@ -41,6 +41,7 @@ struct Said {
     max_fps: u32,
     restricted_settings: bool,
     battery_restricted: bool,
+    allowed: [bool; Need::ALL.len()],
 }
 
 impl Said {
@@ -52,8 +53,18 @@ impl Said {
             max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
             restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
             battery_restricted: !jvm::call_bool("batteryUnrestricted", "()Z", &[]).unwrap_or(true),
+            allowed: Need::ALL.map(allowed),
         }
     }
+}
+
+fn allowed(need: Need) -> bool {
+    jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let need = env.new_string(need.id())?;
+        env.call_static_method(class, "allowed", "(Ljava/lang/String;)Z", &[jni::objects::JValue::Object(&need)])?.z()
+    })
+    .unwrap_or(false)
 }
 
 /// Wakes the loop of the activity that started last.
@@ -332,7 +343,7 @@ impl Phone {
         let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
         if gl.painter.is_none() {
             let glow = unsafe { egui_glow::glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) };
-            gl.painter = Some(egui_glow::Painter::new(Arc::new(glow), "", None, false).map_err(|error| error.to_string())?);
+            gl.painter = Some(egui_glow::Painter::new(Arc::new(glow), "", None, true).map_err(|error| error.to_string())?);
         }
         gl.context = Some(context);
         self.view = Some(Front { window, surface });
@@ -401,7 +412,26 @@ impl Phone {
                 }
             }
             (Some(Action::Stop), Some(_)) => crate::share::stop(),
-            (Some(Action::Change(change)), Some(core)) => core.change_settings(change),
+            (Some(Action::Change(change)), Some(core)) => {
+                let before = core.store.get();
+                core.change_settings(change);
+                let now = core.store.get();
+                // Turning one on asks Android right away.
+                let on = |settings: &crate::store::Settings| [settings.photos, settings.storage, settings.texts, settings.calls];
+                let turned_on = Need::ALL.into_iter().find(|need| on(&now)[*need as usize] && !on(&before)[*need as usize]);
+                if let Some(need) = turned_on.filter(|need| !said.allowed[*need as usize]) {
+                    self.said = None;
+                    jvm::tell("allow", &[need.id()]);
+                }
+            }
+            (Some(Action::Allow(need)), _) => {
+                self.said = None;
+                jvm::tell("allow", &[need.id()]);
+            }
+            (Some(Action::Remote(pc)), _) => {
+                jvm::tell("openRemote", &[&pc]);
+            }
+            (Some(Action::Media { pc, player, action }), _) => crate::shelf::remote(&pc, lumen_link::Message::MediaDo { player, action, at: None }),
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
                 self.said = None;
@@ -417,12 +447,12 @@ impl Phone {
             }
             (Some(Action::CopyLink), Some(core)) => {
                 if let Some(url) = core.url() {
-                    call_with_texts("copyLink", &[&url]);
+                    jvm::tell("copyLink", &[&url]);
                 }
             }
             (Some(Action::SendLink), Some(core)) => {
                 if let Some(url) = core.url() {
-                    call_with_texts("sendLink", &[&url, &core.store.get().pin]);
+                    jvm::tell("sendLink", &[&url, &core.store.get().pin]);
                 }
             }
             (Some(Action::Play(pc)), Some(core)) => crate::speaker::tell(core, &pc, true),
@@ -472,17 +502,6 @@ fn size(window: &NativeWindow) -> Option<[NonZeroU32; 2]> {
     Some([side(window.width())?, side(window.height())?])
 }
 
-/// Calls a method of Bridge that takes only texts.
-fn call_with_texts(method: &str, texts: &[&str]) {
-    jvm::with_env(|env| {
-        let class = jvm::bridge(env)?;
-        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
-        let args: Vec<_> = texts.iter().map(|text| jni::objects::JValue::Object(text)).collect();
-        env.call_static_method(class, method, format!("({})V", "Ljava/lang/String;".repeat(args.len())), &args)?;
-        Ok(())
-    });
-}
-
 /// What the screens show, read from the core.
 fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
@@ -495,7 +514,7 @@ fn screen_view(said: Said) -> View {
         viewers: state.viewers.iter().map(|viewer| viewer.pc.clone().unwrap_or_else(|| viewer.address.to_string())).collect(),
         problem: state.problem,
         settings: core.store.get(),
-        linked: state.linked.iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays }).collect(),
+        linked: state.linked.into_iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays, remote: linked.remote, player: linked.media.players.into_iter().next() }).collect(),
         speaker: state.speaker.map(|speaker| Speaker { id: speaker.pc, name: speaker.name, speaking: speaker.speaking }),
         presenting: state.presenting,
         update: state.update,
@@ -507,6 +526,7 @@ fn screen_view(said: Said) -> View {
         notification_access: said.notification_access,
         screenshot_access: said.screenshot_access,
         battery_restricted: said.battery_restricted,
+        allowed: said.allowed,
         apps: apps::read(),
         max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),

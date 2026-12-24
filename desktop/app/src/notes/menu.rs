@@ -327,8 +327,8 @@ impl Drawing<'_> {
     fn phone(&mut self, ui: &mut Ui, phone: &Phone, device: &Device) {
         let row = room(ui, if phone.here { 72.0 } else { 54.0 });
         let slot = Rect::from_min_size(row.min + vec2(16.0, 9.0), vec2(28.0, row.height() - 18.0));
-        // Lit while its screen can be seen, as in Lumen's window.
-        device.draw(ui.painter(), slot, if phone.screen == Screen::Off { 0.0 } else { 1.0 });
+        // Lit while it is there, as in Lumen's window.
+        device.draw(ui.painter(), slot, if phone.here || phone.screen != Screen::Off { 1.0 } else { 0.0 });
         let left = slot.max.x + 14.0;
         let mut right = row.max.x - 16.0;
         if let Some(percent) = phone.battery {

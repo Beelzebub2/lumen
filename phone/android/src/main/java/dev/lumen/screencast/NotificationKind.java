@@ -12,8 +12,8 @@ final class NotificationKind {
     static final String RINGING = "ringing";
     /** It goes on for a while: a call, a download, a timer, directions. */
     static final String LIVE = "live";
-    /** Music or a video that plays, or is paused. */
-    static final String PLAYER = "player";
+    /** PCs hear of it another way: a player from PhoneMedia, and the phone's own calls from PhoneCalls. No PC gets it. */
+    static final String ELSEWHERE = "elsewhere";
 
     /** Notification.CallStyle's kinds of call; 0 for a notification without that style. */
     static final int CALL_INCOMING = 1;
@@ -26,13 +26,16 @@ final class NotificationKind {
     /**
      * @param fullScreen it wants to cover the screen, as calls and alarms do while they ring
      * @param media it controls something that plays
+     * @param told PhoneCalls tells of this app's calls
      * @param progress it has a bar that is not full yet
      * @param clock it counts the time
      */
-    static String of(String category, String template, int call, boolean ongoing, boolean fullScreen, boolean media, boolean progress, boolean clock) {
+    static String of(String category, String template, int call, boolean ongoing, boolean fullScreen, boolean media, boolean told, boolean progress,
+        boolean clock) {
         String kind = category == null ? "" : category;
-        if (media || (template != null && (template.endsWith("MediaStyle") || template.endsWith("MediaCustomViewStyle")))) return PLAYER;
+        if (media || (template != null && (template.endsWith("MediaStyle") || template.endsWith("MediaCustomViewStyle")))) return ELSEWHERE;
         boolean calls = call != 0 || kind.equals("call");
+        if (calls && told) return ELSEWHERE;
         // Before CallStyle, only a call that rings asked for the screen.
         if (call == CALL_INCOMING || call == CALL_SCREENING || (calls && call == 0 && fullScreen)) return RINGING;
         if (kind.equals("alarm") && fullScreen) return RINGING;

@@ -11,7 +11,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
-import android.media.MediaMetadata;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -42,8 +41,7 @@ public class LumenNotifications extends NotificationListenerService {
     private static final int ICON_SIZE = 96;
     /** The most chat messages or inbox lines one notification carries to the PC. */
     private static final int MAX_LINES = 5;
-    /** How often a player and anything else that goes on, such as a download, tells of itself at most, in milliseconds. */
-    private static final int PLAYER_PACE = 250;
+    /** How often something that goes on, such as a download, tells of itself at most, in milliseconds. */
     private static final int LIVE_PACE = 1000;
 
     private static volatile LumenNotifications connected;
@@ -60,7 +58,7 @@ public class LumenNotifications extends NotificationListenerService {
     /** Reads the pictures and hands notifications to Rust, one after the other and in order. */
     private final ExecutorService worker = Executors.newSingleThreadExecutor(work -> new Thread(work, "notifications"));
 
-    /** Something that goes on: a call, a player, a download. */
+    /** Something that goes on: a call, a timer, a download. */
     private static final class Going {
         /** What Rust last heard of it, and when. */
         String kind;
@@ -77,6 +75,7 @@ public class LumenNotifications extends NotificationListenerService {
     public void onListenerConnected() {
         connected = this;
         LinkService.syncIfNeeded(this);
+        PhoneMedia.refresh();
         Log.i(TAG, "Reading notifications");
     }
 
@@ -98,10 +97,9 @@ public class LumenNotifications extends NotificationListenerService {
         String kind = kindOf(posted);
         String key = posted.getKey();
         Going known = going.get(key);
-        if (kind.equals(NotificationKind.LIVE) || kind.equals(NotificationKind.PLAYER)) {
+        if (kind.equals(NotificationKind.LIVE)) {
             // Some change many times a second. The last change always goes out.
-            int pace = kind.equals(NotificationKind.PLAYER) ? PLAYER_PACE : LIVE_PACE;
-            long early = known == null || !kind.equals(known.kind) ? 0 : known.toldAt + pace - SystemClock.uptimeMillis();
+            long early = known == null || !kind.equals(known.kind) ? 0 : known.toldAt + LIVE_PACE - SystemClock.uptimeMillis();
             if (early > 0) {
                 if (known.waiting == null) main.postDelayed(() -> tellLast(key), early);
                 known.waiting = posted;
@@ -139,7 +137,7 @@ public class LumenNotifications extends NotificationListenerService {
         boolean ongoing = posted.isOngoing() || !posted.isClearable();
         int percent = percentOf(extras);
         return NotificationKind.of(notification.category, extras.getString(Notification.EXTRA_TEMPLATE), extras.getInt("android.callType"), ongoing,
-            notification.fullScreenIntent != null, extras.containsKey(Notification.EXTRA_MEDIA_SESSION), percent >= -1 && (ongoing || percent < 100),
+            notification.fullScreenIntent != null, extras.containsKey(Notification.EXTRA_MEDIA_SESSION), PhoneCalls.tells(posted.getPackageName()), percent >= -1 && (ongoing || percent < 100),
             extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER));
     }
 
@@ -156,15 +154,16 @@ public class LumenNotifications extends NotificationListenerService {
         int wanted = Bridge.notificationWanted(app, appName);
         String key = posted.getKey();
         boolean plain = kind.equals(NotificationKind.PLAIN);
+        boolean elsewhere = kind.equals(NotificationKind.ELSEWHERE);
         boolean ongoing = posted.isOngoing() || !posted.isClearable();
         Going known = going.get(key);
         // Nobody gets this kind. One that was of another kind before has to end there, so Rust hears of it.
-        int bit = kind.equals(NotificationKind.RINGING) ? Bridge.WANTS_CALLS : Bridge.WANTS_LIVE;
+        int bit = elsewhere ? 0 : kind.equals(NotificationKind.RINGING) ? Bridge.WANTS_CALLS : Bridge.WANTS_LIVE;
         if (!plain && (wanted & bit) == 0 && (known == null || kind.equals(known.kind))) {
             shown.putIfAbsent(key, 0L);
             return;
         }
-        if (plain) {
+        if (plain || elsewhere) {
             going.remove(key);
         } else {
             Going now = new Going();
@@ -172,8 +171,8 @@ public class LumenNotifications extends NotificationListenerService {
             now.toldAt = SystemClock.uptimeMillis();
             going.put(key, now);
         }
-        // It only says that something runs, which goes to no PC. What went on before is over.
-        if (plain && ongoing) {
+        // It only says that something runs, or is told of elsewhere. What went on before is over.
+        if (elsewhere || (plain && ongoing)) {
             shown.putIfAbsent(key, 0L);
             if (known != null) worker.execute(() -> Bridge.notificationRemoved(key));
             return;
@@ -194,13 +193,6 @@ public class LumenNotifications extends NotificationListenerService {
             shown.put(key, Math.max(chat.newest, update ? passedOn : 0));
         } else {
             shown.put(key, 0L);
-        }
-        if (kind.equals(NotificationKind.PLAYER) && title == null) {
-            MediaMetadata playing = NotificationPictures.playing(this, extras);
-            if (playing != null) {
-                title = playing.getText(MediaMetadata.METADATA_KEY_TITLE);
-                if (text == null) text = playing.getText(MediaMetadata.METADATA_KEY_ARTIST);
-            }
         }
         Ranking ranking = rankingOf(key);
         boolean isPrivate = isPrivate(notification, ranking);
@@ -227,14 +219,10 @@ public class LumenNotifications extends NotificationListenerService {
         boolean pictures = (wanted & Bridge.WANTS_PICTURES) != 0;
         worker.execute(() -> {
             byte[] icon = newApp ? iconOf(app) : null;
-            byte[][] signs = new byte[buttons.size()][];
-            if (pictures && kind.equals(NotificationKind.PLAYER)) {
-                for (int i = 0; i < signs.length; i++) signs[i] = NotificationPictures.button(this, buttons.get(i).icon);
-            }
-            byte[] avatar = pictures ? NotificationPictures.avatar(this, notification, kind) : null;
+            byte[] avatar = pictures ? NotificationPictures.avatar(this, notification) : null;
             byte[] picture = pictures && plain ? NotificationPictures.shown(this, notification) : null;
             Bridge.notificationPosted(key, app, appName, named, said, time, isPrivate, silent, ongoing, titles, replies, icon,
-                kind, about, percent, roles, signs, avatar, picture);
+                kind, about, percent, roles, avatar, picture);
         });
     }
 
@@ -252,14 +240,12 @@ public class LumenNotifications extends NotificationListenerService {
         final CharSequence title;
         final PendingIntent intent;
         final String role;
-        final Icon icon;
         final RemoteInput[] inputs;
 
-        Button(CharSequence title, PendingIntent intent, String role, Icon icon, RemoteInput[] inputs) {
+        Button(CharSequence title, PendingIntent intent, String role, RemoteInput[] inputs) {
             this.title = title;
             this.intent = intent;
             this.role = role;
-            this.icon = icon;
             this.inputs = inputs;
         }
 
@@ -284,11 +270,11 @@ public class LumenNotifications extends NotificationListenerService {
                 if (intent.equals(answer) || action.getSemanticAction() == Notification.Action.SEMANTIC_ACTION_CALL) role = "answer";
                 if (intent.equals(decline) || intent.equals(hangUp)) role = "end";
             }
-            buttons.add(new Button(action.title, intent, role, action.getIcon(), action.getRemoteInputs()));
+            buttons.add(new Button(action.title, intent, role, action.getRemoteInputs()));
         }
-        if (decline != null && known.add(decline)) buttons.add(new Button("Decline", decline, "end", null, null));
-        if (hangUp != null && known.add(hangUp)) buttons.add(new Button("Hang up", hangUp, "end", null, null));
-        if (answer != null && known.add(answer)) buttons.add(new Button("Answer", answer, "answer", null, null));
+        if (decline != null && known.add(decline)) buttons.add(new Button("Decline", decline, "end", null));
+        if (hangUp != null && known.add(hangUp)) buttons.add(new Button("Hang up", hangUp, "end", null));
+        if (answer != null && known.add(answer)) buttons.add(new Button("Answer", answer, "answer", null));
         return buttons;
     }
 

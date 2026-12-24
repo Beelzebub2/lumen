@@ -1,12 +1,14 @@
 //! How a Lumen phone and a Lumen PC keep in touch once the phone has saved the PC: what they say to each other
-//! (`message`), and how they prove who they are and keep it private (`secure`). Both apps use this crate, so
-//! the two sides cannot drift apart. The design is in `docs/link.md`.
+//! (`message`), what goes over a connection of its own because it is large or asked for (`data`), and how they prove
+//! who they are and keep it private (`secure`). Both apps use this crate, so the two sides cannot drift apart. The
+//! design is in `docs/link.md`.
 
+pub mod data;
 pub mod message;
 pub mod secure;
 
 pub use message::{Action, Hello, Message, Notification, Status};
-pub use secure::{Hand, LinkError, PcHandshake, PhoneHandshake, Session};
+pub use secure::{Channel, Hand, LinkError, PcHandshake, PhoneHandshake, Session};
 
 /// The protocol version both sides send in the handshake.
 pub const VERSION: u32 = 1;

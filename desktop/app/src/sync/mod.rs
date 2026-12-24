@@ -4,9 +4,20 @@
 
 #[cfg_attr(target_os = "linux", path = "../linux/clipboard.rs")]
 pub mod clipboard;
+pub mod data;
+pub mod files;
+#[cfg_attr(target_os = "linux", path = "../linux/hands.rs")]
+mod hands;
 pub mod link;
 #[cfg_attr(target_os = "linux", path = "../linux/picture.rs")]
 mod picture;
+pub mod players;
+#[cfg_attr(target_os = "linux", path = "../linux/playing.rs")]
+pub mod playing;
+#[cfg(test)]
+mod real_phone;
+pub mod remote;
+pub mod shelf;
 #[cfg_attr(target_os = "linux", path = "../linux/toast.rs")]
 pub mod toast;
 
@@ -19,28 +30,40 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lumen_link::message::{base64, features, Clip, Kind, Role};
+use lumen_link::data::What;
+use lumen_link::message::{base64, features, page, shown_file, Call, CallAction, CallState, Clip, Kind, Media, MediaAction, Offered, Player, Role};
 use lumen_link::{Message, Notification};
 
 use crate::notes::art::{Art, Arts};
 use crate::notes::cards::Job;
-use crate::notes::{Button, Note};
+use crate::notes::{Button, Note, Sign};
 use crate::shared::Shared;
 use crate::start::message::{Recent, RECENT};
 use crate::store::{self, Settings};
 use crate::system;
 use clipboard::{Content, ReadResult};
+use files::Arrived;
 use link::{LinkEvent, Links, State as LinkState, Wants};
+use players::Heard;
+use playing::Playing;
 use toast::{ToastEvent, Toaster};
 
 /// How many notifications the list keeps, newest first. In memory only.
 const HISTORY: usize = 100;
 /// How much of a notification goes to the Start menu's panel, which shows two lines of it.
 const RECENT_TEXT: usize = 160;
+/// What Lumen calls its own notifications; a phone's keys never start like this.
+const OWN: &str = "lumen:";
+/// The notification that a phone rings.
+const CALL: &str = "lumen:call";
+/// What a phone plays, as the menu lists it: this and the player's name.
+const PLAYER: &str = "lumen:player:";
+/// How many of Lumen's notifications about files can still be clicked.
+const FILE_TOASTS: usize = 20;
 /// How long a copy waits in memory for phones that reconnect.
 const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
 
-/// A notification as it arrived, for the list in Settings.
+/// A notification as it arrived.
 #[derive(Clone)]
 pub struct Entry {
     pub phone: String,
@@ -52,6 +75,21 @@ impl Entry {
     fn is(&self, phone: &str, key: &str) -> bool {
         self.phone == phone && self.notification.key == key
     }
+}
+
+/// A notification as Lumen's window lists it: only what the privacy settings let it say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub phone: String,
+    pub key: String,
+    /// The app's package name, and its name.
+    pub app: String,
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    /// When it was posted, in milliseconds since 1970.
+    pub time: u64,
+    pub icon: Option<PathBuf>,
 }
 
 /// What a notification shows on this PC, after the privacy settings.
@@ -102,13 +140,13 @@ fn note(entry: &Entry, showing: &Showing, phone_name: String, icon: Option<Art>,
         avatar: entry.arts.avatar.clone(),
         picture: entry.arts.picture.clone(),
         progress: from.progress,
+        sign: None,
         buttons: Vec::new(),
         hidden,
         sound,
     };
-    let icons = entry.arts.actions.iter().cloned().chain(std::iter::repeat(None));
-    let buttons = from.actions.iter().zip(icons).enumerate();
-    note.buttons = buttons.map(|(index, (action, icon))| Button { index, title: action.title.clone(), reply: action.reply, role: action.role, icon }).collect();
+    let buttons = from.actions.iter().enumerate();
+    note.buttons = buttons.map(|(index, action)| Button { index, title: action.title.clone(), reply: action.reply, role: action.role, sign: None }).collect();
     if hidden {
         let title = if from.kind == Kind::Ringing { "Ringing" } else { "New notification" };
         (note.title, note.body, note.about) = (title.into(), String::new(), String::new());
@@ -119,16 +157,46 @@ fn note(entry: &Entry, showing: &Showing, phone_name: String, icon: Option<Art>,
     note
 }
 
+fn app_name(notification: &Notification) -> &str {
+    if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() }
+}
+
+/// What a list says about a notification, its title and text, or `None` for one that must not show now.
+fn listed<'a>(settings: &Settings, notification: &'a Notification, locked: bool, presenting: bool) -> Option<(&'a str, &'a str)> {
+    // The person opened the list to look, so it is no bad moment, whatever is on the screen.
+    match showing(settings, notification, locked, false, presenting) {
+        Showing::Nothing => None,
+        Showing::Hidden => Some((app_name(notification), "New notification")),
+        Showing::Full if notification.title.is_empty() => Some((app_name(notification), notification.text.as_str())),
+        Showing::Full => Some((notification.title.as_str(), notification.text.as_str())),
+    }
+}
+
+/// A notification as Lumen's window lists it, or `None` for one that must not show now.
+fn item(settings: &Settings, entry: &Entry, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Item> {
+    let notification = &entry.notification;
+    let (title, text) = listed(settings, notification, locked, presenting)?;
+    Some(Item {
+        phone: entry.phone.clone(),
+        key: notification.key.clone(),
+        app: notification.app.clone(),
+        app_name: app_name(notification).to_string(),
+        title: title.to_string(),
+        text: text.trim().to_string(),
+        time: notification.time,
+        icon,
+    })
+}
+
+/// By when the phones got them: one that links later brings notifications older than those already here. Those without a
+/// time came just now.
+fn newest_first(items: &mut [Item]) {
+    items.sort_by_key(|item| std::cmp::Reverse(if item.time == 0 { u64::MAX } else { item.time }));
+}
+
 /// A notification as the Start menu's panel lists it, or `None` for one that must not show now.
 fn recent(settings: &Settings, notification: &Notification, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Recent> {
-    let app = if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() };
-    // The person opened Start to look, so it is no bad moment, whatever is on the screen.
-    let (title, text) = match showing(settings, notification, locked, false, presenting) {
-        Showing::Nothing => return None,
-        Showing::Hidden => (app, "New notification"),
-        Showing::Full if notification.title.is_empty() => (app, notification.text.as_str()),
-        Showing::Full => (notification.title.as_str(), notification.text.as_str()),
-    };
+    let (title, text) = listed(settings, notification, locked, presenting)?;
     let short = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(RECENT_TEXT).collect();
     let icon = icon.map(|path| path.display().to_string());
     Some(Recent { key: notification.key.clone(), title: short(title), text: short(text), icon })
@@ -207,10 +275,46 @@ pub fn wants(settings: &Settings) -> Wants {
         status: settings.link,
         // Text that is not shown has no use for its pictures either.
         pictures: settings.link && settings.notifications && settings.notification_text && settings.notification_pictures,
-        calls: settings.link && settings.notifications && settings.notification_calls,
+        calls: settings.link && settings.notifications && settings.calls,
         live: settings.link && settings.notifications && settings.notification_live,
     }
 }
+
+/// What this PC can do for phones besides the usual, from the settings.
+pub fn offers(settings: &Settings) -> Vec<&'static str> {
+    let all = [
+        (settings.files, features::FILES),
+        (settings.open_links, features::LINKS),
+        (settings.media, features::MEDIA),
+        (settings.calls || settings.pause_on_call, features::CALLS),
+        (settings.texts, features::TEXTS),
+        (settings.remote, features::REMOTE),
+    ];
+    all.into_iter().filter(|(on, _)| settings.link && *on).map(|(_, feature)| feature).collect()
+}
+
+/// What a linked phone does right now, besides its battery.
+#[derive(Clone, Debug, Default)]
+pub struct Doing {
+    pub media: Option<Heard>,
+    /// It rings, or someone talks on it.
+    pub call: Option<Call>,
+    /// The person silenced the call or put its notification away, so it does not pop up again.
+    put_away: bool,
+}
+
+/// Something in the rest of the app that wants to be heard on the window thread.
+#[derive(Debug)]
+pub enum HubEvent {
+    /// Files that were asked for together have all come or gone.
+    Files(Arrived),
+    /// What plays on this PC changed.
+    Playing(Media),
+    /// These players were paused because of a call.
+    Paused(Vec<String>),
+}
+
+type Events = Arc<dyn Fn(HubEvent) + Send + Sync>;
 
 pub struct Hub {
     shared: Arc<Shared>,
@@ -220,7 +324,7 @@ pub struct Hub {
     window: clipboard::Owner,
     /// What came once, to be read, newest first.
     pub history: VecDeque<Entry>,
-    /// What goes on on the phones now, oldest first: what rings, plays, or is under way.
+    /// What goes on on the phones now, oldest first: what rings, or is under way.
     live: Vec<Entry>,
     /// What the cards have to do next; the window thread's loop does it.
     jobs: Vec<Job>,
@@ -240,10 +344,29 @@ pub struct Hub {
     icons: Option<PathBuf>,
     /// The apps' icons that were needed so far, by package name.
     app_icons: RefCell<HashMap<String, Option<Art>>>,
+    pub doing: HashMap<String, Doing>,
+    playing: Playing,
+    /// What plays here, as phones were last told.
+    here: Media,
+    /// What each phone was last told plays here.
+    told: HashMap<String, Media>,
+    /// Players that were paused because of a call, to go on after it.
+    paused: Option<Vec<String>>,
+    /// Lumen's notifications about files, and what they are about.
+    file_toasts: VecDeque<(String, Vec<PathBuf>)>,
+    toasts: u64,
+    events: Events,
 }
 
 impl Hub {
-    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: clipboard::Owner, floats: bool, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
+    pub fn new(
+        shared: Arc<Shared>,
+        links: Arc<Links>,
+        window: clipboard::Owner,
+        floats: bool,
+        toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>,
+        events: Events,
+    ) -> Hub {
         let toaster = match Toaster::new(toast_events) {
             Ok(toaster) => Some(toaster),
             Err(error) => {
@@ -265,6 +388,10 @@ impl Hub {
                 clipboard_worker(clip_rx, links, clip_state, last_written_seq, copies, window);
             });
         }
+        let playing = {
+            let events = Arc::clone(&events);
+            Playing::new(shared.runtime.clone(), Arc::new(move |media| events(HubEvent::Playing(media))))
+        };
         let mut hub = Hub {
             shared,
             links,
@@ -283,6 +410,14 @@ impl Hub {
             clip_tx,
             icons,
             app_icons: RefCell::default(),
+            doing: HashMap::new(),
+            playing,
+            here: Media::default(),
+            told: HashMap::new(),
+            paused: None,
+            file_toasts: VecDeque::new(),
+            toasts: 0,
+            events,
         };
         hub.apply_settings();
         hub
@@ -293,8 +428,14 @@ impl Hub {
         let settings = self.shared.store.get();
         let wants = wants(&settings);
         self.links.set_wants(wants);
+        self.links.set_offers(&offers(&settings), remote::names(&settings.commands));
+        self.listen();
         if !wants.notifications {
             self.take_all_off();
+        }
+        if !settings.calls {
+            let phones: Vec<String> = self.doing.keys().cloned().collect();
+            phones.iter().for_each(|phone| self.take_off(phone, CALL));
         }
         self.end_live(|entry| if entry.notification.kind == Kind::Ringing { !wants.calls } else { !wants.live });
         if settings.link && settings.clipboard && settings.clipboard_send {
@@ -307,6 +448,7 @@ impl Hub {
         let (phone, message) = match event {
             LinkEvent::Changed => {
                 self.prune();
+                self.follow_links();
                 self.flush_pending_clips();
                 return true;
             }
@@ -330,9 +472,292 @@ impl Hub {
                 self.take_off(&phone, &key);
                 true
             }
+            Message::Offer { files } if settings.files => {
+                self.take_files(&phone, files);
+                true
+            }
+            Message::OpenLink { url } if settings.open_links => {
+                if let Some(url) = page(&url) {
+                    log::info!("Opening a page from phone {phone}");
+                    if let Err(error) = system::open_page(url) {
+                        log::warn!("Could not open a page from the phone: {error}");
+                    }
+                }
+                false
+            }
+            Message::Media(media) if settings.media => {
+                self.doing.entry(phone).or_default().media = Some(media).filter(|media| !media.players.is_empty()).map(Heard::new);
+                true
+            }
+            Message::MediaDo { player, action, at } if settings.media => {
+                self.playing.act(&player, action, at);
+                false
+            }
+            Message::Call(call) => {
+                self.on_call(&settings, &phone, call);
+                true
+            }
+            Message::TextsChanged => {
+                self.shared.shelf.texts_changed(&phone);
+                false
+            }
+            Message::Run { id } => {
+                self.shared.remote.run(&id);
+                false
+            }
             _ => false,
         }
     }
+
+    /// Hears from the rest of the app. Returns true when the windows should draw again.
+    pub fn on_event(&mut self, event: HubEvent) -> bool {
+        match event {
+            HubEvent::Files(arrived) => {
+                self.say_files(&arrived);
+                true
+            }
+            HubEvent::Playing(media) => {
+                self.here = media;
+                self.tell_playing(None);
+                false
+            }
+            HubEvent::Paused(players) => {
+                match &mut self.paused {
+                    Some(paused) => paused.extend(players),
+                    // The call was over before they were.
+                    None => self.playing.resume(players),
+                }
+                false
+            }
+        }
+    }
+
+    /// Phones linked or unlinked, or said they can do something else.
+    fn follow_links(&mut self) {
+        let linked = self.links.linked();
+        let phones: Vec<String> = linked.iter().map(|(id, _)| id.clone()).collect();
+        self.shared.shelf.linked(&phones);
+        self.told.retain(|phone, _| phones.contains(phone));
+        self.shared.remote.linked(phones);
+        let can = |phone: &str, feature: &str| linked.iter().any(|(id, link)| id == phone && link.can(feature));
+        let mut calls_over = Vec::new();
+        self.doing.retain(|phone, doing| {
+            if !can(phone, features::MEDIA) {
+                doing.media = None;
+            }
+            if doing.call.is_some() && !can(phone, features::CALLS) {
+                doing.call = None;
+                calls_over.push(phone.clone());
+            }
+            doing.media.is_some() || doing.call.is_some()
+        });
+        for phone in calls_over {
+            self.call_over(&phone);
+        }
+        self.listen();
+        // One that can show what plays here only now has not heard it yet.
+        for (phone, _) in linked.iter().filter(|(_, link)| link.can(features::MEDIA)) {
+            self.tell_playing(Some(phone));
+        }
+    }
+
+    /// Looks at what plays here while a phone shows it, and only then.
+    fn listen(&self) {
+        let settings = self.shared.store.get();
+        let wanted = settings.link && settings.media && self.links.linked().iter().any(|(_, link)| link.can(features::MEDIA));
+        self.playing.listen(wanted);
+    }
+
+    /// Tells one phone, or all of them, what plays here.
+    fn tell_playing(&mut self, only: Option<&str>) {
+        if !self.shared.store.get().media {
+            return;
+        }
+        for (phone, link) in self.links.linked() {
+            let told = self.told.get(&phone) == Some(&self.here);
+            let nothing = self.here.players.is_empty() && !self.told.contains_key(&phone);
+            if !link.can(features::MEDIA) || only.is_some_and(|only| only != phone) || told || nothing {
+                continue;
+            }
+            if self.links.send(&phone, Message::Media(self.here.clone())) {
+                self.told.insert(phone, self.here.clone());
+            }
+        }
+    }
+
+    /// Puts a picture from a phone's photos on this PC's clipboard, as if it was copied here.
+    pub fn copy_picture(&mut self, file: &[u8]) {
+        let Some(clip) = Clip::picture(file, false) else { return };
+        let generation = self.next_copy();
+        let _ = self.clip_tx.send(ClipJob::Write { generation, clip });
+    }
+
+    /// Opens a web page on a phone.
+    pub fn open_page(&self, phone: &str, url: &str) {
+        self.links.send(phone, Message::OpenLink { url: url.into() });
+    }
+
+    /// Does something with what plays on a phone.
+    pub fn media(&self, phone: &str, player: &str, action: MediaAction, at: Option<u64>) {
+        self.links.send(phone, Message::MediaDo { player: player.into(), action, at });
+    }
+
+    // ---------------------------------------------------------------------- calls
+
+    fn on_call(&mut self, settings: &Settings, phone: &str, call: Call) {
+        if call.state == CallState::Idle {
+            if let Some(doing) = self.doing.get_mut(phone) {
+                doing.call = None;
+            }
+            self.call_over(phone);
+            return;
+        }
+        let doing = self.doing.entry(phone.to_string()).or_default();
+        let before = doing.call.replace(call.clone());
+        if before.as_ref() == Some(&call) {
+            return;
+        }
+        if before.is_none_or(|before| before.state != call.state) {
+            doing.put_away = false;
+        }
+        if settings.pause_on_call && self.paused.is_none() {
+            self.paused = Some(Vec::new());
+            let events = Arc::clone(&self.events);
+            self.playing.pause_all(move |players| events(HubEvent::Paused(players)));
+        }
+        if call.state == CallState::Active {
+            // Answered: there is nothing more to choose.
+            self.take_off(phone, CALL);
+            return;
+        }
+        self.show_call(settings, phone);
+    }
+
+    /// Has a call pop up that rings, unless now is a bad moment or the person put it away.
+    fn show_call(&mut self, settings: &Settings, phone: &str) {
+        let ringing = self.doing.get(phone).filter(|doing| !doing.put_away).and_then(|doing| doing.call.clone()).filter(|call| call.state == CallState::Ringing);
+        let Some(call) = ringing.filter(|_| settings.calls && !self.bad_moment(settings)) else { return };
+        let note = self.call_note(settings, phone, &call);
+        self.pop_up(settings, note);
+    }
+
+    /// Whether nothing should pop up now.
+    fn bad_moment(&self, settings: &Settings) -> bool {
+        self.quiet || (settings.quiet_when_busy && system::busy()) || (settings.quiet_when_presenting && self.presenting)
+    }
+
+    fn call_note(&self, settings: &Settings, phone: &str, call: &Call) -> Note {
+        let hidden = !settings.notification_text || (self.locked && settings.hide_when_locked);
+        call_note(phone, self.phone_told(settings, phone), call, hidden)
+    }
+
+    /// No more call on this phone.
+    fn call_over(&mut self, phone: &str) {
+        self.take_off(phone, CALL);
+        if !self.doing.values().any(|doing| doing.call.is_some()) {
+            if let Some(players) = self.paused.take().filter(|players| !players.is_empty()) {
+                self.playing.resume(players);
+            }
+        }
+    }
+
+    pub fn call(&mut self, phone: &str, action: CallAction) {
+        self.links.send(phone, Message::CallDo { action });
+        if action == CallAction::Silence {
+            self.put_call_away(phone);
+        }
+    }
+
+    fn put_call_away(&mut self, phone: &str) {
+        if let Some(doing) = self.doing.get_mut(phone) {
+            doing.put_away = true;
+        }
+        self.take_off(phone, CALL);
+    }
+
+    pub fn dial(&self, phone: &str, number: &str) {
+        self.links.send(phone, Message::Dial { number: number.into() });
+    }
+
+    // ---------------------------------------------------------------------- files
+
+    /// The person sent files from the phone: this PC gets them.
+    fn take_files(&self, phone: &str, files: Vec<Offered>) {
+        log::info!("Phone {phone} sends {} files", files.len());
+        let files = files.into_iter().map(|file| (file.name, file.size, What::Offered { id: file.id })).collect();
+        self.shared.files.fetch(phone, files, &system::downloads_dir());
+    }
+
+    /// Says that files came, or that some did not get through. Files that went well say so on the phone.
+    fn say_files(&mut self, arrived: &Arrived) {
+        if arrived.files.is_empty() && arrived.failed == 0 || !arrived.incoming && arrived.failed == 0 {
+            return;
+        }
+        if let (true, [file]) = (arrived.open, arrived.files.as_slice()) {
+            if let Err(error) = system::open_file(file) {
+                log::warn!("Could not open {}: {error}", file.display());
+            }
+            return;
+        }
+        let settings = self.shared.store.get();
+        if self.bad_moment(&settings) {
+            return;
+        }
+        let phone_name = self.phone_name(&settings, &arrived.phone);
+        let (title, body) = file_words(arrived, &phone_name);
+        self.toasts += 1;
+        let key = format!("{OWN}files:{}", self.toasts);
+        let buttons: &[&str] = match arrived.files.len() {
+            0 => &[],
+            1 => &["Open", "Show in folder"],
+            _ => &["Show in folder"],
+        };
+        let note = Note {
+            phone: arrived.phone.clone(),
+            key: key.clone(),
+            app_name: "Lumen".into(),
+            phone_name: self.phone_told(&settings, &arrived.phone),
+            title,
+            body,
+            sign: Some(Sign::File),
+            buttons: buttons.iter().enumerate().map(|(index, title)| Button { index, title: title.to_string(), ..Button::default() }).collect(),
+            sound: settings.notification_sound,
+            ..Note::default()
+        };
+        self.pop_up(&settings, note);
+        self.file_toasts.push_back((key, if arrived.incoming { arrived.files.clone() } else { Vec::new() }));
+        while self.file_toasts.len() > FILE_TOASTS {
+            self.file_toasts.pop_front();
+        }
+    }
+
+    /// The person clicked one of Lumen's own notifications. `button` is the one they pressed, if it was one.
+    fn on_own_toast(&mut self, phone: &str, key: &str, button: Option<usize>) {
+        if key == CALL {
+            self.put_call_away(phone);
+            if let Some((_, action)) = button.and_then(|button| CALL_ACTS.get(button)) {
+                self.call(phone, *action);
+            }
+            return;
+        }
+        if let Some(player) = key.strip_prefix(PLAYER) {
+            if let Some((_, _, action)) = button.and_then(|button| PLAYER_ACTS.get(button)) {
+                self.media(phone, player, *action, None);
+            }
+            return;
+        }
+        let Some((_, files)) = self.file_toasts.iter().find(|(known, _)| known == key) else { return };
+        let Some(first) = files.first() else { return };
+        let opened = match (files.len(), button) {
+            (1, None | Some(0)) => system::open_file(first),
+            _ => system::show_file(first),
+        };
+        if let Err(error) = opened {
+            log::warn!("Could not open {}: {error}", first.display());
+        }
+    }
+
+    // ---------------------------------------------------------------------- notifications
 
     fn on_notification(&mut self, mut entry: Entry) {
         let settings = self.shared.store.get();
@@ -340,7 +765,7 @@ impl Hub {
             self.save_icon(&entry.notification.app, &icon);
         }
         let (kind, wants) = (entry.notification.kind, wants(&settings));
-        if (kind == Kind::Ringing && !wants.calls) || (matches!(kind, Kind::Live | Kind::Player) && !wants.live) {
+        if (kind == Kind::Ringing && !wants.calls) || (kind == Kind::Live && !wants.live) {
             // It was on its way when the person turned it off.
             return;
         }
@@ -377,6 +802,8 @@ impl Hub {
             entry.notification.silent = true;
             self.show(&settings, &entry);
         }
+        let phones: Vec<String> = self.doing.keys().cloned().collect();
+        phones.iter().for_each(|phone| self.show_call(&settings, phone));
     }
 
     /// What the cards have to do since the last time.
@@ -418,6 +845,10 @@ impl Hub {
             return;
         }
         let note = self.note(settings, entry, &showing);
+        self.pop_up(settings, note);
+    }
+
+    fn pop_up(&mut self, settings: &Settings, note: Note) {
         if self.uses_cards(settings) {
             self.jobs.push(Job::Show(Box::new(note)));
         } else {
@@ -442,9 +873,7 @@ impl Hub {
     }
 
     fn note(&self, settings: &Settings, entry: &Entry, showing: &Showing) -> Note {
-        // With one phone there is no need to say which.
-        let phone_name = if settings.phones.len() > 1 { self.phone_name(settings, &entry.phone) } else { String::new() };
-        note(entry, showing, phone_name, self.app_icon(&entry.notification.app), settings.notification_sound && !entry.notification.silent)
+        note(entry, showing, self.phone_told(settings, &entry.phone), self.app_icon(&entry.notification.app), settings.notification_sound && !entry.notification.silent)
     }
 
     /// What the menu lists: what goes on on the phones, and their notifications, with what the settings let them say.
@@ -452,9 +881,13 @@ impl Hub {
         // The person opened it to look, so it is no bad moment, whatever is on the screen.
         let showing = |entry: &Entry| showing(settings, &entry.notification, self.locked, false, self.presenting);
         let note = |entry: &Entry| Some(showing(entry)).filter(|showing| *showing != Showing::Nothing).map(|showing| self.note(settings, entry, &showing));
-        let mut live: Vec<Note> = self.live.iter().filter_map(note).collect();
-        // A call does not wait below the music.
+        let calls = self.doing.iter().filter(|_| settings.calls).filter_map(|(phone, doing)| Some(self.call_note(settings, phone, doing.call.as_ref()?)));
+        let mut live: Vec<Note> = calls.chain(self.live.iter().filter_map(note)).collect();
+        // What rings comes first.
         live.sort_by_key(|note| note.kind != Kind::Ringing);
+        for (phone, heard) in self.doing.iter().filter(|_| settings.media).filter_map(|(phone, doing)| Some((phone, doing.media.as_ref()?))) {
+            live.extend(heard.media.players.iter().map(|player| player_note(phone, self.phone_told(settings, phone), player, self.app_icon(&player.id))));
+        }
         (live, self.history.iter().filter_map(note).collect())
     }
 
@@ -472,6 +905,11 @@ impl Hub {
     fn app_icon(&self, app: &str) -> Option<Art> {
         let read = || Art::read(&std::fs::read(self.icon_path(app)?).ok()?);
         self.app_icons.borrow_mut().entry(app.to_string()).or_insert_with(read).clone()
+    }
+
+    /// A phone's name where notifications say which one they are from. With one phone there is no need to.
+    fn phone_told(&self, settings: &Settings, phone: &str) -> String {
+        if settings.phones.len() > 1 { self.phone_name(settings, phone) } else { String::new() }
     }
 
     fn phone_name(&self, settings: &Settings, phone: &str) -> String {
@@ -583,6 +1021,20 @@ impl Hub {
             }
         }
         match event {
+            ToastEvent::Open { phone, key } if key.starts_with(OWN) => {
+                self.on_own_toast(&phone, &key, None);
+                None
+            }
+            ToastEvent::Act { phone, key, index, .. } if key.starts_with(OWN) => {
+                self.on_own_toast(&phone, &key, Some(index));
+                None
+            }
+            ToastEvent::Dismissed { phone, key } if key.starts_with(OWN) => {
+                if key == CALL {
+                    self.put_call_away(&phone);
+                }
+                None
+            }
             ToastEvent::Open { phone, key } => {
                 self.links.send(&phone, Message::Open { key });
                 Some(phone)
@@ -613,6 +1065,15 @@ impl Hub {
                 None
             }
         }
+    }
+
+    /// The person dismissed a notification in Lumen's window: it goes from the PC's own list too, and from the phone's
+    /// when that is on.
+    pub fn dismiss(&mut self, phone: String, key: String) {
+        if let Some(toaster) = &self.toaster {
+            toaster.remove(&phone, &key);
+        }
+        self.on_toast(ToastEvent::Dismissed { phone, key });
     }
 
     pub fn ring(&self, phone: &str) -> bool {
@@ -651,9 +1112,124 @@ impl Hub {
         entries.filter_map(|notification| recent(settings, notification, self.locked, self.presenting, self.icon_path(&notification.app))).take(RECENT).collect()
     }
 
+    /// The phones' notifications for Lumen's window, newest first, with what the privacy settings let them say.
+    pub fn feed(&self, settings: &Settings) -> Vec<Item> {
+        // Each app's icon is looked for once.
+        let mut icons: HashMap<&str, Option<PathBuf>> = HashMap::new();
+        let entries = self.history.iter().filter_map(|entry| {
+            let icon = icons.entry(&entry.notification.app).or_insert_with(|| self.icon_path(&entry.notification.app)).clone();
+            item(settings, entry, self.locked, self.presenting, icon)
+        });
+        let mut items: Vec<Item> = entries.collect();
+        newest_first(&mut items);
+        items
+    }
+
     /// Apps that posted, newest first, for muting: package name and name.
     pub fn apps(&self) -> BTreeMap<String, String> {
         self.history.iter().chain(&self.live).map(|entry| (entry.notification.app.clone(), entry.notification.app_name.clone())).collect()
+    }
+}
+
+/// The buttons on the notification that a phone rings.
+const CALL_ACTS: [(&str, CallAction); 3] = [("Answer", CallAction::Answer), ("Decline", CallAction::End), ("Silence", CallAction::Silence)];
+
+/// The buttons of what a phone plays, by what they do.
+const PLAYER_ACTS: [(&str, Sign, MediaAction); 4] = [
+    ("Previous", Sign::Previous, MediaAction::Previous),
+    ("Play", Sign::Play, MediaAction::Play),
+    ("Pause", Sign::Pause, MediaAction::Pause),
+    ("Next", Sign::Next, MediaAction::Next),
+];
+
+/// Whether this is about something that a phone's page in Lumen's window shows as well, and the menu too: a call or a
+/// player.
+pub fn on_phones_page(key: &str) -> bool {
+    key == CALL || key.starts_with(PLAYER)
+}
+
+/// Whether the menu lists this too, and not only a card or the system's notification.
+pub fn in_menu(key: &str) -> bool {
+    !key.starts_with(OWN) || on_phones_page(key)
+}
+
+/// A call as Lumen shows it itself.
+fn call_note(phone: &str, phone_name: String, call: &Call, hidden: bool) -> Note {
+    let ringing = call.state == CallState::Ringing;
+    let who = call.name.as_ref().or(call.number.as_ref()).filter(|_| !hidden);
+    let (title, body) = match (ringing, who) {
+        (true, _) => call_words(call, hidden),
+        (false, Some(who)) => (format!("On a call with {who}"), String::new()),
+        (false, None) => ("On a call".into(), String::new()),
+    };
+    // Each by its place in `CALL_ACTS`. Declining is on the left, as on phones.
+    let acts: &[(usize, &str, Role)] =
+        if ringing { &[(1, CALL_ACTS[1].0, Role::End), (2, CALL_ACTS[2].0, Role::Usual), (0, CALL_ACTS[0].0, Role::Answer)] } else { &[(1, "Hang up", Role::End)] };
+    Note {
+        phone: phone.into(),
+        key: CALL.into(),
+        app_name: "Phone".into(),
+        phone_name,
+        title,
+        body,
+        kind: if ringing { Kind::Ringing } else { Kind::Live },
+        sign: Some(Sign::Call),
+        buttons: acts.iter().map(|(index, title, role)| Button { index: *index, title: title.to_string(), role: *role, ..Button::default() }).collect(),
+        // The phone rings already.
+        sound: false,
+        ..Note::default()
+    }
+}
+
+/// Something a phone plays, as the menu lists it.
+fn player_note(phone: &str, phone_name: String, player: &Player, icon: Option<Art>) -> Note {
+    let can = |action: MediaAction| match action {
+        MediaAction::Previous => player.previous,
+        MediaAction::Next => player.next,
+        MediaAction::Play => !player.playing,
+        _ => player.playing,
+    };
+    let acts = PLAYER_ACTS.iter().enumerate().filter(|(_, (_, _, action))| can(*action));
+    Note {
+        phone: phone.into(),
+        key: format!("{PLAYER}{}", player.id),
+        app_name: player.app.clone(),
+        phone_name,
+        title: player.title.clone(),
+        body: player.artist.clone(),
+        kind: Kind::Live,
+        icon,
+        avatar: player.cover.as_deref().and_then(shown_file).and_then(|file| Art::read(&file)),
+        sign: Some(Sign::Music),
+        buttons: acts.map(|(index, (title, sign, _))| Button { index, title: title.to_string(), sign: Some(*sign), ..Button::default() }).collect(),
+        ..Note::default()
+    }
+}
+
+/// Who calls, for the notification: a title and the line below it.
+fn call_words(call: &Call, hidden: bool) -> (String, String) {
+    if hidden {
+        return ("Your phone rings".into(), "Someone calls. You talk on the phone.".into());
+    }
+    match (&call.name, &call.number) {
+        (Some(name), Some(number)) => (format!("{name} calls"), format!("{number}. You talk on the phone.")),
+        (Some(name), None) => (format!("{name} calls"), "You talk on the phone.".into()),
+        (None, Some(number)) => (format!("{number} calls"), "You talk on the phone.".into()),
+        // Hidden, or not told yet: Android tells of the number a moment after the ringing.
+        (None, None) => ("Your phone rings".into(), "You talk on the phone.".into()),
+    }
+}
+
+/// How files that came, or could not go, are told of.
+fn file_words(arrived: &Arrived, phone: &str) -> (String, String) {
+    let files = |count: usize| if count == 1 { "1 file".to_string() } else { format!("{count} files") };
+    let why = arrived.why.clone().unwrap_or_default();
+    match (arrived.incoming, arrived.files.as_slice(), arrived.failed) {
+        (true, [file], 0) => (file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), format!("From {phone}, in your downloads.")),
+        (true, came, 0) => (format!("{} from {phone}", files(came.len())), "They are in your downloads, in the folder Lumen.".into()),
+        (true, [], failed) => (format!("{} did not come from {phone}", files(failed)), why),
+        (true, came, failed) => (format!("{} from {phone}", files(came.len())), format!("{} did not come. {why}", files(failed))),
+        (false, _, failed) => (format!("{} did not get to {phone}", files(failed)), why),
     }
 }
 
@@ -836,6 +1412,7 @@ mod tests {
         // The button that is left is still the phone's second.
         assert_eq!(hidden.buttons.iter().map(|button| button.index).collect::<Vec<_>>(), [1]);
         let shown = hidden.shown(None, "A7");
+        assert_eq!(shown.actions, [(1, "Answer", false)]);
         assert_eq!((shown.title, shown.body, shown.phone_name), ("Chat", "New notification", "A7"));
     }
 
@@ -858,6 +1435,31 @@ mod tests {
     }
 
     #[test]
+    fn the_window_says_no_more_than_the_settings_allow() {
+        let mut settings = Settings::default();
+        let list = |settings: &Settings, notification: Notification, presenting: bool| {
+            item(settings, &Entry { phone: "phone".into(), notification, arts: Arts::default() }, false, presenting, None).map(|item| (item.app_name, item.title, item.text))
+        };
+        let said = |app: &str, title: &str, text: &str| Some((app.to_string(), title.to_string(), text.to_string()));
+        assert_eq!(list(&settings, notification(), false), said("Chat", "Ana", "Lunch?"));
+        assert_eq!(list(&settings, Notification { title: String::new(), ..notification() }, false), said("Chat", "Chat", "Lunch?"));
+        assert_eq!(list(&settings, Notification { sensitive: true, ..notification() }, false), said("Chat", "Chat", "New notification"));
+        assert_eq!(list(&settings, notification(), true), None, "presenting");
+        settings.notification_text = false;
+        assert_eq!(list(&settings, notification(), false), said("Chat", "Chat", "New notification"));
+        settings.notifications = false;
+        assert_eq!(list(&settings, notification(), false), None, "off");
+    }
+
+    #[test]
+    fn the_window_lists_the_newest_first_whichever_phone_came_last() {
+        let at = |phone: &str, time: u64| item(&Settings::default(), &Entry { phone: phone.into(), notification: Notification { time, ..notification() }, arts: Arts::default() }, false, false, None).unwrap();
+        let mut items = vec![at("tablet", 500), at("phone", 900), at("phone", 0), at("phone", 300)];
+        newest_first(&mut items);
+        assert_eq!(items.iter().map(|item| item.time).collect::<Vec<_>>(), [0, 900, 500, 300]);
+    }
+
+    #[test]
     fn the_person_can_choose_to_see_more() {
         let mut settings = Settings::default();
         settings.quiet_when_busy = false;
@@ -866,6 +1468,63 @@ mod tests {
         settings.notification_sensitive = true;
         let sensitive = Notification { sensitive: true, ..notification() };
         assert_eq!(showing(&settings, &sensitive, true, true, true), Showing::Full);
+    }
+
+    #[test]
+    fn what_this_pc_offers_follows_the_settings() {
+        let mut settings = Settings::default();
+        let usual = [features::FILES, features::LINKS, features::MEDIA, features::CALLS, features::TEXTS];
+        assert_eq!(offers(&settings), usual, "a phone is no mouse until the person says so");
+        settings.remote = true;
+        assert!(offers(&settings).contains(&features::REMOTE));
+        (settings.calls, settings.pause_on_call) = (false, true);
+        assert!(offers(&settings).contains(&features::CALLS), "needed to pause");
+        settings.link = false;
+        assert!(offers(&settings).is_empty());
+    }
+
+    #[test]
+    fn calls_and_files_are_told_in_words() {
+        let call = Call { state: CallState::Ringing, number: Some("+351 912".into()), name: Some("Ana".into()) };
+        assert_eq!(call_words(&call, false).0, "Ana calls");
+        assert!(!format!("{:?}", call_words(&call, true)).contains("Ana"));
+        let arrived = |incoming, files: &[&str], failed| Arrived {
+            phone: "a".into(),
+            incoming,
+            files: files.iter().map(PathBuf::from).collect(),
+            failed,
+            why: (failed > 0).then(|| "The phone has no room for it.".into()),
+            open: false,
+        };
+        assert_eq!(file_words(&arrived(true, &["/d/a.pdf"], 0), "A7").0, "a.pdf");
+        assert_eq!(file_words(&arrived(true, &["/d/a.pdf", "/d/b.pdf"], 0), "A7").0, "2 files from A7");
+        assert_eq!(file_words(&arrived(false, &[], 3), "A7"), ("3 files did not get to A7".into(), "The phone has no room for it.".into()));
+        assert_eq!(file_words(&arrived(true, &["/d/a"], 1), "A7").1, "1 file did not come. The phone has no room for it.");
+    }
+
+    #[test]
+    fn a_call_can_be_taken_from_its_card() {
+        let call = Call { state: CallState::Ringing, number: Some("+351 912".into()), name: Some("Ana".into()) };
+        let does = |note: &Note| note.buttons.iter().map(|button| (button.role, CALL_ACTS[button.index].1)).collect::<Vec<_>>();
+        let ringing = call_note("p", String::new(), &call, false);
+        assert_eq!((ringing.kind, ringing.title.as_str()), (Kind::Ringing, "Ana calls"));
+        assert_eq!(does(&ringing), [(Role::End, CallAction::End), (Role::Usual, CallAction::Silence), (Role::Answer, CallAction::Answer)]);
+        assert!(ringing.shown(None, "A7").stays);
+        let talking = Call { state: CallState::Active, ..call };
+        let under_way = call_note("p", String::new(), &talking, false);
+        assert_eq!((under_way.kind, under_way.title.as_str(), does(&under_way)), (Kind::Live, "On a call with Ana", vec![(Role::End, CallAction::End)]));
+        assert!(!format!("{:?}", call_note("p", String::new(), &talking, true)).contains("Ana"));
+    }
+
+    #[test]
+    fn a_player_has_the_buttons_it_can_take() {
+        let player = Player { id: "com.music".into(), app: "Music".into(), title: "Bright Morning".into(), playing: true, next: true, ..Player::default() };
+        let does = |player: &Player| player_note("p", String::new(), player, None).buttons.iter().map(|button| PLAYER_ACTS[button.index].2).collect::<Vec<_>>();
+        assert_eq!(does(&player), [MediaAction::Pause, MediaAction::Next]);
+        assert_eq!(does(&Player { playing: false, previous: true, ..player.clone() }), [MediaAction::Previous, MediaAction::Play, MediaAction::Next]);
+        let note = player_note("p", String::new(), &player, None);
+        assert_eq!(note.key.strip_prefix(PLAYER), Some("com.music"));
+        assert!(in_menu(&note.key) && in_menu(CALL) && in_menu("0|com.chat|1") && !in_menu("lumen:files:3"));
     }
 
     #[test]

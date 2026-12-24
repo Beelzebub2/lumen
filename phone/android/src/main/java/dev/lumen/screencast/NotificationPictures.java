@@ -10,9 +10,6 @@ import android.graphics.ImageDecoder;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
-import android.media.MediaMetadata;
-import android.media.session.MediaController;
-import android.media.session.MediaSession;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,14 +19,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
 /**
- * The pictures in notifications, as small files for linked PCs: who one is from, what it shows, and a player's buttons.
+ * The pictures in notifications, as small files for linked PCs: who one is from, and what it shows.
  * Reading them takes a while, so never on Android's own thread. A picture that can't be read is left out.
  */
 final class NotificationPictures {
 
     private static final String TAG = "NotificationPictures";
     private static final int AVATAR = 96;
-    private static final int BUTTON = 48;
     /** The longest side of what a notification shows, and its largest file, as lumen-link has it (MAX_SHOWN). */
     private static final int SHOWN = 640;
     private static final int SHOWN_BYTES = 300 * 1024;
@@ -37,8 +33,8 @@ final class NotificationPictures {
     private NotificationPictures() {
     }
 
-    /** Who it is from: the caller, the chat or the person who wrote last, or a record's cover. */
-    static byte[] avatar(Context context, Notification notification, String kind) {
+    /** Who it is from: the caller, the chat or the person who wrote last. */
+    static byte[] avatar(Context context, Notification notification) {
         try {
             Bundle extras = notification.extras;
             Icon icon = iconOf(parcelable(extras, "android.callPerson", Person.class));
@@ -49,7 +45,6 @@ final class NotificationPictures {
             if (icon == null) icon = notification.getLargeIcon();
             if (icon == null) icon = writer;
             Drawable drawable = icon == null ? null : icon.loadDrawable(context);
-            if (drawable == null && kind.equals(NotificationKind.PLAYER)) drawable = cover(context, extras);
             return drawable == null ? null : png(square(context, drawable, AVATAR));
         } catch (RuntimeException | OutOfMemoryError e) {
             Log.i(TAG, "No picture of who a notification is from: " + e.getClass().getSimpleName());
@@ -73,40 +68,6 @@ final class NotificationPictures {
             Log.i(TAG, "No picture in a notification: " + e.getClass().getSimpleName());
             return null;
         }
-    }
-
-    /** A player's button, white on nothing. */
-    static byte[] button(Context context, Icon icon) {
-        try {
-            Drawable drawable = icon == null ? null : icon.loadDrawable(context);
-            if (drawable == null) return null;
-            drawable = drawable.mutate();
-            drawable.setTint(Color.WHITE);
-            return png(square(context, drawable, BUTTON));
-        } catch (RuntimeException | OutOfMemoryError e) {
-            return null;
-        }
-    }
-
-    /** What a player says it plays. Some leave it to that, and keep it out of their notification. */
-    static MediaMetadata playing(Context context, Bundle extras) {
-        MediaSession.Token session = parcelable(extras, Notification.EXTRA_MEDIA_SESSION, MediaSession.Token.class);
-        if (session == null) return null;
-        try {
-            return new MediaController(context, session).getMetadata();
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static Drawable cover(Context context, Bundle extras) {
-        MediaMetadata playing = playing(context, extras);
-        if (playing == null) return null;
-        for (String key : new String[] { MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON }) {
-            Bitmap bitmap = playing.getBitmap(key);
-            if (bitmap != null) return new BitmapDrawable(context.getResources(), bitmap);
-        }
-        return null;
     }
 
     private static Icon iconOf(Person person) {

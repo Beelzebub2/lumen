@@ -11,6 +11,7 @@ pub mod place;
 use lumen_link::message::{Kind, Progress, Role};
 
 use crate::events::{Shown, ToastEvent};
+use crate::ui::icons::{self, Icon};
 use art::Art;
 
 /// A notification, ready to be shown.
@@ -35,6 +36,8 @@ pub struct Note {
     pub avatar: Option<Art>,
     pub picture: Option<Art>,
     pub progress: Option<Progress>,
+    /// Stands for it where there is no picture.
+    pub sign: Option<Sign>,
     pub buttons: Vec<Button>,
     /// The settings keep what it says to themselves.
     pub hidden: bool,
@@ -49,7 +52,34 @@ pub struct Button {
     /// It takes typed text.
     pub reply: bool,
     pub role: Role,
-    pub icon: Option<Art>,
+    /// A round button with this on it, and its title only to be read out.
+    pub sign: Option<Sign>,
+}
+
+/// Signs for what Lumen itself tells of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Call,
+    File,
+    Music,
+    Previous,
+    Play,
+    Pause,
+    Next,
+}
+
+impl Sign {
+    fn icon(self) -> &'static Icon {
+        match self {
+            Sign::Call => &icons::CALL,
+            Sign::File => &icons::FILE,
+            Sign::Music => &icons::MUSIC,
+            Sign::Previous => &icons::PREVIOUS,
+            Sign::Play => &icons::PLAY,
+            Sign::Pause => &icons::PAUSE,
+            Sign::Next => &icons::NEXT,
+        }
+    }
 }
 
 /// What the person did with a notification.
@@ -81,8 +111,9 @@ impl Note {
             title,
             body,
             icon,
-            actions: self.buttons.iter().map(|button| (button.title.as_str(), button.reply)).collect(),
+            actions: self.buttons.iter().map(|button| (button.index, button.title.as_str(), button.reply)).collect(),
             sound: self.sound,
+            stays: self.kind == Kind::Ringing,
         }
     }
 

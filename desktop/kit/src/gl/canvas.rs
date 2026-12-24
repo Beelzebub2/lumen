@@ -91,7 +91,8 @@ impl Canvas {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| log::info!("Drawing with {} on {}", unsafe { gl.get_parameter_string(glow::RENDERER) }, if wayland { "Wayland" } else { "X11" }));
         let extras = Extras::new(&gl)?;
-        let painter = Painter::new(gl, "", None, false).map_err(|error| error.to_string())?;
+        // Without noise where nothing should show.
+        let painter = Painter::new(gl, "", None, !see_through).map_err(|error| error.to_string())?;
         Ok((Arc::clone(&window), Canvas { painter, extras: Arc::new(Mutex::new(extras)), surface, context, size, wayland, see_through, _window: window }))
     }
 

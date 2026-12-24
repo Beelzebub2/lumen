@@ -128,9 +128,7 @@ pub struct Settings {
     pub card_seconds: u16,
     /// Get the pictures in notifications: who they are from, and what they show.
     pub notification_pictures: bool,
-    /// Show calls and alarms while they ring on the phone.
-    pub notification_calls: bool,
-    /// List what goes on on the phone in the menu at Lumen's icon: music, downloads, timers.
+    /// List what goes on on the phone in the menu at Lumen's icon: downloads, timers, directions, calls in apps.
     pub notification_live: bool,
 
     /// Share copied text and pictures between this PC and linked phones.
@@ -141,6 +139,37 @@ pub struct Settings {
     pub clipboard_receive: bool,
     /// Never send what a password manager copied.
     pub clipboard_skip_secret: bool,
+
+    /// Take the files phones send.
+    pub files: bool,
+    /// Open the links phones send in the browser.
+    pub open_links: bool,
+    /// Show and control what plays on phones, and let them do the same here.
+    pub media: bool,
+    /// Pause what plays on this PC while a phone rings or someone talks on it.
+    pub pause_on_call: bool,
+    /// Show who calls a phone, and calls in its apps and alarms while they ring, with buttons to answer and decline.
+    pub calls: bool,
+    /// Show phones' text messages.
+    pub texts: bool,
+
+    /// Phones may be this PC's mouse and keyboard.
+    pub remote: bool,
+    /// What phones may run here besides that.
+    pub commands: Vec<SavedCommand>,
+    /// What the desktop gave Lumen to move the pointer again without asking (Linux with Wayland).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_token: Option<String>,
+}
+
+/// Something a phone can have this PC do. The phone only learns its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedCommand {
+    pub id: String,
+    pub name: String,
+    /// What is run, as one types it in a terminal.
+    pub run: String,
 }
 
 impl Default for Settings {
@@ -174,12 +203,20 @@ impl Default for Settings {
             card_corner: Corner::default(),
             card_seconds: 7,
             notification_pictures: true,
-            notification_calls: true,
             notification_live: true,
             clipboard: true,
             clipboard_send: true,
             clipboard_receive: true,
             clipboard_skip_secret: true,
+            files: true,
+            open_links: true,
+            media: true,
+            pause_on_call: true,
+            calls: true,
+            texts: true,
+            remote: false,
+            commands: Vec::new(),
+            remote_token: None,
         }
     }
 }
@@ -410,7 +447,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
         assert!(settings.open_saved && settings.remember);
         assert_eq!(settings.addresses.len(), 1);
-        assert!(settings.notification_pictures && settings.notification_calls && settings.notification_live);
+        assert!(settings.notification_pictures && settings.calls && settings.notification_live);
         assert_eq!((settings.card_corner, settings.card_seconds), (Corner::BottomRight, 7));
     }
 

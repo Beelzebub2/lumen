@@ -3,6 +3,7 @@
 
 use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use super::sky::{self, Sky};
 use super::theme::*;
 use super::widgets::{self, mix};
 
@@ -71,11 +72,7 @@ impl Device {
             let on_screen = Rect::from_min_max(Pos2::ZERO, pos2(1.0, tall / across));
             (rect.is_positive() && on_screen.contains_rect(rect) && rect.area() < 0.25).then_some(rect)
         };
-        let color = |index: usize| look.colors.get(index).map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8));
-        let wallpaper = color(0).map(|first| {
-            let second = color(1).unwrap_or(mix(first, Color32::BLACK, 0.3));
-            [first, second, color(2).unwrap_or(mix(second, Color32::BLACK, 0.4))]
-        });
+        let wallpaper = sky::wallpaper(look.colors);
         let corner = look.corner.map_or(corner, |radius| (radius as f32 / across).min(0.25));
         let cameras = look.cutouts.iter().copied().filter_map(camera).collect();
         Some(Device { wallpaper, ..Device::shaped(tall / across, corner, cameras) })
@@ -112,6 +109,11 @@ impl Device {
             (0.035, (0.155 + (2.056 - height) * 0.27).clamp(0.13, 0.25))
         };
         Device { height, corner, side, ends, cameras, wallpaper: None }
+    }
+
+    /// The light its wallpaper gives.
+    pub fn sky(&self) -> Sky {
+        Sky::new(self.wallpaper)
     }
 
     fn is_tablet(&self) -> bool {

@@ -145,7 +145,9 @@ fn escape(text: &str) -> String {
 
 /// The notification's content, in Windows' toast schema.
 fn toast_xml(shown: &Shown) -> String {
-    let mut xml = String::from(r#"<toast launch="open"><visual><binding template="ToastGeneric">"#);
+    // Windows keeps a call on the screen until it is answered.
+    let kind = if shown.stays { r#" scenario="incomingCall""# } else { "" };
+    let mut xml = format!(r#"<toast launch="open"{kind}><visual><binding template="ToastGeneric">"#);
     xml += &format!("<text>{}</text>", escape(shown.title));
     if !shown.body.is_empty() {
         xml += &format!("<text>{}</text>", escape(shown.body));
@@ -158,12 +160,12 @@ fn toast_xml(shown: &Shown) -> String {
     if !shown.actions.is_empty() {
         xml += "<actions>";
         // Windows shows one text box: the first reply button gets it.
-        let reply = shown.actions.iter().position(|(_, reply)| *reply);
+        let reply = shown.actions.iter().find(|(_, _, reply)| *reply).map(|(index, _, _)| *index);
         if reply.is_some() {
             xml += r#"<input id="reply" type="text" placeHolderContent="Reply"/>"#;
         }
-        for (index, (title, _)) in shown.actions.iter().enumerate().take(5) {
-            let input = if Some(index) == reply { r#" hint-inputId="reply""# } else { "" };
+        for (index, title, _) in shown.actions.iter().take(5) {
+            let input = if Some(*index) == reply { r#" hint-inputId="reply""# } else { "" };
             xml += &format!(r#"<action content="{}" arguments="act:{index}" activationType="foreground"{input}/>"#, escape(title));
         }
         xml += "</actions>";
@@ -189,14 +191,15 @@ mod tests {
             title: "Ana & Rui",
             body: "\"hi\"\u{7}",
             icon: None,
-            actions: vec![("Mark as read", false), ("Reply", true)],
+            actions: vec![(1, "Mark as read", false), (2, "Reply", true)],
             sound: false,
+            stays: false,
         };
         let xml = toast_xml(&shown);
         assert!(xml.contains("<text>Ana &amp; Rui</text><text>&quot;hi&quot;</text>"));
         assert!(xml.contains("Chat &lt;beta&gt; · A7"));
-        assert!(xml.contains(r#"<action content="Mark as read" arguments="act:0" activationType="foreground"/>"#));
-        assert!(xml.contains(r#"arguments="act:1" activationType="foreground" hint-inputId="reply""#));
+        assert!(xml.contains(r#"<action content="Mark as read" arguments="act:1" activationType="foreground"/>"#));
+        assert!(xml.contains(r#"arguments="act:2" activationType="foreground" hint-inputId="reply""#));
         assert!(xml.contains(r#"<audio silent="true"/>"#));
         let doc = XmlDocument::new().unwrap();
         doc.LoadXml(&HSTRING::from(xml)).expect("valid toast XML");

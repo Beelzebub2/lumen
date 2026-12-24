@@ -50,6 +50,22 @@ pub const KEYBOARD: Icon = Icon(&[
 pub const REFRESH: Icon = Icon(&[Path("M19.5 12a7.5 7.5 0 1 1-2.2-5.3"), Path("M19.5 4.5v4h-4")], 24.0);
 pub const PHONE: Icon = Icon(&[Round { x: 7.0, y: 2.8, w: 10.0, h: 18.4, r: 2.4 }, Path("M10.8 18h2.4")], 24.0);
 pub const DOWNLOAD: Icon = Icon(&[Path("M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5"), Path("M5 19.5h14")], 24.0);
+pub const PAUSE: Icon = Icon(&[Path("M8.5 5.5v13M15.5 5.5v13")], 24.0);
+pub const NEXT: Icon = Icon(&[Path("M6 5.8v12.4l9-6.2z"), Path("M18.5 5.8v12.4")], 24.0);
+pub const PREVIOUS: Icon = Icon(&[Path("M18 5.8v12.4l-9-6.2z"), Path("M5.5 5.8v12.4")], 24.0);
+pub const FOLDER: Icon = Icon(&[Path("M3.5 18.5v-13h6l2 2.5h9v10.5z")], 24.0);
+pub const FILE: Icon = Icon(&[Path("M6 3.5h8l4.5 4.5v12.5H6z"), Path("M13.5 3.8v4.7h4.7")], 24.0);
+pub const PICTURE: Icon = Icon(&[
+    Round { x: 3.0, y: 4.5, w: 18.0, h: 15.0, r: 2.4 },
+    Circle { x: 8.5, y: 9.8, r: 1.6 },
+    Path("M4 17.5l5-4.5 3.2 2.8 4.3-4.6 4 3.8"),
+], 24.0);
+pub const CHAT: Icon = Icon(&[Path("M4 5h16v11.5h-9L7 20v-3.5H4z"), Path("M8 9.3h8M8 12.4h5")], 24.0);
+pub const CALL: Icon = Icon(&[Path("M8.6 4.2l2 4.2-2 2a11 11 0 0 0 5 5l2-2 4.2 2v3.4a1.6 1.6 0 0 1-1.7 1.6A15.6 15.6 0 0 1 3.6 5.9a1.6 1.6 0 0 1 1.6-1.7z")], 24.0);
+pub const HANG_UP: Icon = Icon(&[Path("M3.2 14.6l.6-2.8a13.4 13.4 0 0 1 16.4 0l.6 2.8-3.9 1-1.6-2.6a10.6 10.6 0 0 0-6.6 0l-1.6 2.6z")], 24.0);
+pub const MUSIC: Icon = Icon(&[Circle { x: 7.0, y: 17.5, r: 2.5 }, Circle { x: 17.0, y: 15.5, r: 2.5 }, Path("M9.5 17.5V6.5l10-2v11")], 24.0);
+pub const SEND: Icon = Icon(&[Path("M4 11.6l16-7.1-6.2 15.5-2.8-6.2z"), Path("M11 13.8l4.2-4.4")], 24.0);
+pub const RECORD: Icon = Icon(&[Circle { x: 12.0, y: 12.0, r: 8.5 }, FilledRound { x: 8.5, y: 8.5, w: 7.0, h: 7.0, r: 3.5 }], 24.0);
 // The title bar's buttons, drawn in 16 units.
 pub const WINDOW_MINIMIZE: Icon = Icon(&[Path("M3.5 8h9")], 16.0);
 pub const WINDOW_MAXIMIZE: Icon = Icon(&[Round { x: 3.5, y: 3.5, w: 9.0, h: 9.0, r: 1.5 }], 16.0);
@@ -58,6 +74,7 @@ pub const WINDOW_RESTORE: Icon =
 pub const WINDOW_CLOSE: Icon = Icon(&[Path("M4 4l8 8M12 4l-8 8")], 16.0);
 pub const WINDOW_PIN: Icon = Icon(&[Path("M6 2.5h4l-.6 3.8 2.1 2.2H4.5l2.1-2.2z"), Path("M8 8.5v5")], 16.0);
 pub const CHEVRON: Icon = Icon(&[Path("M9.5 6l6 6-6 6")], 24.0);
+pub const CHEVRON_LEFT: Icon = Icon(&[Path("M14.5 6l-6 6 6 6")], 24.0);
 pub const COPY: Icon = Icon(&[Round { x: 8.5, y: 8.5, w: 11.5, h: 11.5, r: 2.4 }, Path("M15.5 5.5v-.5a1.5 1.5 0 0 0-1.5-1.5H5.5A2 2 0 0 0 3.5 5.5V14a1.5 1.5 0 0 0 1.5 1.5h.5")], 24.0);
 pub const SHARE: Icon = Icon(&[Path("M12 14.5V3.8M8 7.5l4-4 4 4"), Path("M7 11H5.5v9h13v-9H17")], 24.0);
 pub const STOP: Icon = Icon(&[FilledRound { x: 6.5, y: 6.5, w: 11.0, h: 11.0, r: 2.4 }], 24.0);
@@ -79,6 +96,20 @@ pub const INFO: Icon = Icon(&[Circle { x: 12.0, y: 12.0, r: 8.5 }, Path("M12 11v
 pub const BATTERY: Icon = Icon(&[Round { x: 2.5, y: 7.0, w: 17.0, h: 10.0, r: 2.6 }, Path("M22 10.5v3M6.2 10.3v3.4M9.6 10.3v3.4M13 10.3v3.4")], 24.0);
 pub const DESKTOP: Icon = Icon(&[Round { x: 3.0, y: 4.0, w: 18.0, h: 12.5, r: 2.2 }, Path("M8.5 20h7M12 16.5V20")], 24.0);
 pub const RING: Icon = Icon(&[Round { x: 8.0, y: 3.5, w: 8.0, h: 15.0, r: 2.0 }, Path("M4.5 8.5v5M19.5 8.5v5M11 15.5h2")], 24.0);
+
+pub const HOUSE: Icon = Icon(&[Path("M4.5 11.2L12 4.6l7.5 6.6V19.5h-5v-5.2h-5v5.2h-5z")], 24.0);
+pub const PLAY: Icon = Icon(&[Path("M8.5 5.8l9.5 6.2-9.5 6.2z")], 24.0);
+pub const MOON: Icon = Icon(&[Path("M19.2 14.4A7.6 7.6 0 1 1 9.6 4.8a6 6 0 0 0 9.6 9.6z")], 24.0);
+pub const LINK: Icon = Icon(&[
+    Path("M9.6 14.4l4.8-4.8"),
+    Path("M11.2 7.4l1.7-1.7a3.8 3.8 0 0 1 5.4 5.4l-1.7 1.7"),
+    Path("M12.8 16.6l-1.7 1.7a3.8 3.8 0 0 1-5.4-5.4l1.7-1.7"),
+], 24.0);
+pub const PHOTO: Icon = Icon(&[
+    Round { x: 3.5, y: 4.5, w: 17.0, h: 15.0, r: 2.6 },
+    Circle { x: 8.8, y: 9.6, r: 1.5 },
+    Path("M4.2 17l4.6-4 3.2 2.6 3.6-3.4 4.3 4"),
+], 24.0);
 
 /// Draws `icon` into `rect` (a square) with lines `width` pixels thick.
 pub fn paint(painter: &Painter, rect: Rect, icon: &Icon, color: Color32, width: f32) {
