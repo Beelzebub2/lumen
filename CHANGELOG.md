@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Fixed
+
+- Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
+
 ## [1.10.0] - 2026-12-24
 
 ### Added
