@@ -60,8 +60,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
 for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
-after entering the PIN during screen sharing, or straight from **Add phone** on the **Phones** page on the PC without sharing the
-screen. The main **Phones** list shows saved phones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+after entering the PIN during screen sharing, or straight from **Add phone** on the PC without sharing the
+screen. The list of phones on the PC shows saved ones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
 the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
 phone and that PC know the hash. "key" below means that hash.
 
@@ -147,15 +147,24 @@ same packet size and bitrate on every playback path.
   services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
   background links.
 
-## Settings on the phone
+## The screens on the phone
 
-The gear on the phone's home screen opens Settings; Back goes up a page, and on the home screen leaves Lumen
-running behind other apps. Every switch takes effect at once:
+The phone app has three places, in a bar at the bottom (at the side while the phone is turned): Home, PCs and
+Settings. Back goes up a page, and on Home leaves Lumen running behind other apps.
 
-- Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, phone sound, and a
-  new PIN.
-- Saved PCs: each PC with "Linked now", "Watching now" or when it was last seen; forget one, or all after a
-  confirmation. Forgetting a PC, or turning Link off, ends its link at once.
+Home shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and the phone's
+picture on that PC while it watches. Under it are Go live, or what sharing sends with a button that stops it, and a tile
+for each thing the two share: notifications, the clipboard, the PC's sound, and control from the PC. A tile's switch
+turns it on and off; the tile opens its settings. Until a PC is saved, Home shows the address and PIN for a new one. It
+offers notification access once a PC is saved, with "Not now" to hide the offer, and says so when Link is off.
+
+PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, a button that plays its sound here, and
+one that forgets it; Forget all asks first. The address and PIN for another PC, and a new PIN, are below. Forgetting a
+PC, or turning Link off, ends its link at once.
+
+Every switch in Settings takes effect at once:
+
+- Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, and phone sound.
 - Control from your PC: set up Android's accessibility service, then allow control or not.
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
@@ -166,25 +175,22 @@ running behind other apps. Every switch takes effect at once:
   on the phone.
 - About: version and what Lumen does with the data.
 
-The home screen shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and
-the phone's picture on that PC while it watches. Under it are the saved PCs, busy ones first, with buttons to play a
-PC's sound or see its screen, and the address and PIN for a new PC. It offers notification access once a PC is saved,
-with "Not now" to hide the offer, and says so when Link is off.
-
 ## The window on the PC
 
-Everything but a phone's screen is in one window, with its pages at the side:
+Everything but a phone's screen is in one window. Its side lists the saved phones, by name, and the pages:
 
-- Phones: a card for each phone, live or saved, with its battery and state; open its screen, use it as the PC's
-  speaker, ring it. Its options hold its address, whether it links, and forgetting it. Below the phones: open saved
-  phones when they go live, and link saved phones at all.
-- Notifications: show phone notifications; hide their text; show nothing while presenting or in focus mode,
-  or while showing this PC on the phone; hide text while the PC is locked; play a sound; muted apps; clear the
-  list.
+- A page for each phone, in the light of its wallpaper: its battery and state; open its screen, play this PC's sound
+  on it, ring it; its latest notifications; whether it links, its address, and forgetting it.
+- Add phone: the phones on this network that aren't saved, each with a PIN to enter, and adding one by its address.
+- Notifications: Recent lists what the phones sent, as far as the privacy settings let it show, with a button that
+  dismisses each and one that clears the list. Options: show phone notifications; hide their text; show nothing while
+  presenting or in focus mode, or while showing this PC on the phone; hide text while the PC is locked; play a sound;
+  muted apps.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
 - Screen and sound: control by default, statistics, the phone's sound and its volume.
-- Settings: start Lumen when you sign in, keep it running in the notification area when its window is closed, the
-  version and licences, what is stored and where, and a button that forgets every phone and setting.
+- Settings: link saved phones at all, and open their screens when they go live; start Lumen when you sign in, keep it
+  running in the notification area when its window is closed; the version and licences, what is stored and where, and a
+  button that forgets every phone and setting.
 
 A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 

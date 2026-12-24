@@ -35,11 +35,26 @@ const RECENT_TEXT: usize = 160;
 /// How long a copy waits in memory for phones that reconnect.
 const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
 
-/// A notification as it arrived, for the list in Settings.
+/// A notification as it arrived.
 #[derive(Clone)]
 pub struct Entry {
     pub phone: String,
     pub notification: Notification,
+}
+
+/// A notification as Lumen's window lists it: only what the privacy settings let it say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub phone: String,
+    pub key: String,
+    /// The app's package name, and its name.
+    pub app: String,
+    pub app_name: String,
+    pub title: String,
+    pub text: String,
+    /// When it was posted, in milliseconds since 1970.
+    pub time: u64,
+    pub icon: Option<PathBuf>,
 }
 
 /// What a notification shows on this PC, after the privacy settings.
@@ -71,16 +86,46 @@ pub fn showing(settings: &Settings, notification: &Notification, locked: bool, b
     }
 }
 
+fn app_name(notification: &Notification) -> &str {
+    if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() }
+}
+
+/// What a list says about a notification, its title and text, or `None` for one that must not show now.
+fn listed<'a>(settings: &Settings, notification: &'a Notification, locked: bool, presenting: bool) -> Option<(&'a str, &'a str)> {
+    // The person opened the list to look, so it is no bad moment, whatever is on the screen.
+    match showing(settings, notification, locked, false, presenting) {
+        Showing::Nothing => None,
+        Showing::Hidden => Some((app_name(notification), "New notification")),
+        Showing::Full if notification.title.is_empty() => Some((app_name(notification), notification.text.as_str())),
+        Showing::Full => Some((notification.title.as_str(), notification.text.as_str())),
+    }
+}
+
+/// A notification as Lumen's window lists it, or `None` for one that must not show now.
+fn item(settings: &Settings, entry: &Entry, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Item> {
+    let notification = &entry.notification;
+    let (title, text) = listed(settings, notification, locked, presenting)?;
+    Some(Item {
+        phone: entry.phone.clone(),
+        key: notification.key.clone(),
+        app: notification.app.clone(),
+        app_name: app_name(notification).to_string(),
+        title: title.to_string(),
+        text: text.trim().to_string(),
+        time: notification.time,
+        icon,
+    })
+}
+
+/// By when the phones got them: one that links later brings notifications older than those already here. Those without a
+/// time came just now.
+fn newest_first(items: &mut [Item]) {
+    items.sort_by_key(|item| std::cmp::Reverse(if item.time == 0 { u64::MAX } else { item.time }));
+}
+
 /// A notification as the Start menu's panel lists it, or `None` for one that must not show now.
 fn recent(settings: &Settings, notification: &Notification, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Recent> {
-    let app = if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() };
-    // The person opened Start to look, so it is no bad moment, whatever is on the screen.
-    let (title, text) = match showing(settings, notification, locked, false, presenting) {
-        Showing::Nothing => return None,
-        Showing::Hidden => (app, "New notification"),
-        Showing::Full if notification.title.is_empty() => (app, notification.text.as_str()),
-        Showing::Full => (notification.title.as_str(), notification.text.as_str()),
-    };
+    let (title, text) = listed(settings, notification, locked, presenting)?;
     let short = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(RECENT_TEXT).collect();
     let icon = icon.map(|path| path.display().to_string());
     Some(Recent { key: notification.key.clone(), title: short(title), text: short(text), icon })
@@ -277,7 +322,7 @@ impl Hub {
             return;
         }
         let phone_name = self.phone_name(settings, phone);
-        let app_name = if notification.app_name.is_empty() { "An app" } else { notification.app_name.as_str() };
+        let app_name = app_name(notification);
         let (title, body) = match showing {
             Showing::Full => (notification.title.as_str(), notification.text.as_str()),
             _ => (app_name, "New notification"),
@@ -430,11 +475,19 @@ impl Hub {
         }
     }
 
+    /// The person dismissed a notification in Lumen's window: it goes from the PC's own list too, and from the phone's
+    /// when that is on.
+    pub fn dismiss(&mut self, phone: String, key: String) {
+        if let Some(toaster) = &self.toaster {
+            toaster.remove(&phone, &key);
+        }
+        self.on_toast(ToastEvent::Dismissed { phone, key });
+    }
+
     pub fn ring(&self, phone: &str) -> bool {
         self.links.send(phone, Message::Ring { on: true })
     }
 
-    /// Forgets the list, and takes Lumen's notifications off the screen.
     /// Takes away what came from phones that are no longer saved, or no longer linked.
     fn prune(&mut self) {
         let settings = self.shared.store.get();
@@ -451,6 +504,7 @@ impl Hub {
         }
     }
 
+    /// Forgets the list, and takes Lumen's notifications off the screen.
     pub fn clear(&mut self) {
         self.history.clear();
         if let Some(toaster) = &self.toaster {
@@ -462,6 +516,19 @@ impl Hub {
     pub fn recent(&self, settings: &Settings, phone: &str) -> Vec<Recent> {
         let entries = self.history.iter().filter(|entry| entry.phone == phone).map(|entry| &entry.notification);
         entries.filter_map(|notification| recent(settings, notification, self.locked, self.presenting, self.icon_path(&notification.app))).take(RECENT).collect()
+    }
+
+    /// The phones' notifications for Lumen's window, newest first, with what the privacy settings let them say.
+    pub fn feed(&self, settings: &Settings) -> Vec<Item> {
+        // Each app's icon is looked for once.
+        let mut icons: HashMap<&str, Option<PathBuf>> = HashMap::new();
+        let entries = self.history.iter().filter_map(|entry| {
+            let icon = icons.entry(&entry.notification.app).or_insert_with(|| self.icon_path(&entry.notification.app)).clone();
+            item(settings, entry, self.locked, self.presenting, icon)
+        });
+        let mut items: Vec<Item> = entries.collect();
+        newest_first(&mut items);
+        items
     }
 
     /// Apps that posted, newest first, for muting: package name and name.
@@ -653,6 +720,31 @@ mod tests {
         assert_eq!(list(&settings, &notification(), false), said("Chat", "New notification"));
         settings.muted_apps.insert("com.chat".into(), "Chat".into());
         assert_eq!(list(&settings, &notification(), false), None, "muted");
+    }
+
+    #[test]
+    fn the_window_says_no_more_than_the_settings_allow() {
+        let mut settings = Settings::default();
+        let list = |settings: &Settings, notification: Notification, presenting: bool| {
+            item(settings, &Entry { phone: "phone".into(), notification }, false, presenting, None).map(|item| (item.app_name, item.title, item.text))
+        };
+        let said = |app: &str, title: &str, text: &str| Some((app.to_string(), title.to_string(), text.to_string()));
+        assert_eq!(list(&settings, notification(), false), said("Chat", "Ana", "Lunch?"));
+        assert_eq!(list(&settings, Notification { title: String::new(), ..notification() }, false), said("Chat", "Chat", "Lunch?"));
+        assert_eq!(list(&settings, Notification { sensitive: true, ..notification() }, false), said("Chat", "Chat", "New notification"));
+        assert_eq!(list(&settings, notification(), true), None, "presenting");
+        settings.notification_text = false;
+        assert_eq!(list(&settings, notification(), false), said("Chat", "Chat", "New notification"));
+        settings.notifications = false;
+        assert_eq!(list(&settings, notification(), false), None, "off");
+    }
+
+    #[test]
+    fn the_window_lists_the_newest_first_whichever_phone_came_last() {
+        let at = |phone: &str, time: u64| item(&Settings::default(), &Entry { phone: phone.into(), notification: Notification { time, ..notification() } }, false, false, None).unwrap();
+        let mut items = vec![at("tablet", 500), at("phone", 900), at("phone", 0), at("phone", 300)];
+        newest_first(&mut items);
+        assert_eq!(items.iter().map(|item| item.time).collect::<Vec<_>>(), [0, 900, 500, 300]);
     }
 
     #[test]

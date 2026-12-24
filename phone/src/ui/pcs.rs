@@ -1,0 +1,249 @@
+//! The PCs page: every saved PC with what it is doing and what it can do here, and what a new one needs to connect.
+
+use egui::{pos2, vec2, Align2, CornerRadius, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use lumen_kit::ui::form::{Card, Page};
+use lumen_kit::ui::icons;
+use lumen_kit::ui::theme;
+use lumen_kit::ui::widgets::{self, IconLook, Kind};
+
+use super::{ago, change, entry_when, spaced_pin, Action, Nav, Speaker, Speaking, View, GAP};
+use crate::store;
+
+/// Between groups that have little to do with each other.
+const APART: f32 = 30.0;
+
+/// A PC on the page.
+struct Pc<'a> {
+    id: &'a str,
+    name: &'a str,
+    status: String,
+    /// It is saved, and can be forgotten.
+    saved: bool,
+    /// Something is going on with it.
+    active: bool,
+    presenting: bool,
+    speaking: Option<Speaking>,
+    /// It can play its sound here.
+    plays: bool,
+}
+
+/// The notification's sentence as a status, without its full stop.
+fn speaker_status(speaking: Speaking, name: &str) -> String {
+    if speaking == Speaking::NeedsTap {
+        return "Ready to play its sound here".to_string();
+    }
+    speaking.describe(name).trim_end_matches('.').to_string()
+}
+
+/// The PCs, the ones with something going on first.
+fn listed(view: &View) -> Vec<Pc<'_>> {
+    let presents = |name: &str| view.presenting.as_deref() == Some(name);
+    let mut pcs: Vec<Pc> = Vec::new();
+    for saved in &view.settings.pcs {
+        let linked = view.linked.iter().find(|linked| linked.id == saved.id);
+        let watching = view.viewers.contains(&saved.name);
+        let speaking = view.speaker.as_ref().filter(|speaker| speaker.id == saved.id).map(|speaker| speaker.speaking);
+        let presenting = presents(&saved.name);
+        let status = match (presenting, speaking, watching, linked.is_some()) {
+            (true, ..) => "Wants to show its screen here".to_string(),
+            (_, Some(speaking), ..) => speaker_status(speaking, &saved.name),
+            (_, _, true, true) => "Linked, and watching this phone".to_string(),
+            (_, _, true, false) => "Watching this phone".to_string(),
+            (_, _, _, true) => "Linked".to_string(),
+            _ => format!("Seen {}", ago(view.now_ms, saved.last_seen_at.max(saved.added_at))),
+        };
+        let active = presenting || speaking.is_some() || watching || linked.is_some();
+        let plays = view.settings.speaker && linked.is_some_and(|linked| linked.plays);
+        pcs.push(Pc { id: &saved.id, name: &saved.name, status, saved: true, active, presenting, speaking, plays });
+    }
+    // A PC that was not saved can show its screen too.
+    if let Some(name) = view.presenting.as_deref().filter(|name| !pcs.iter().any(|pc| pc.name == *name)) {
+        let status = "Wants to show its screen here".to_string();
+        pcs.push(Pc { id: "presenting", name, status, saved: false, active: true, presenting: true, speaking: None, plays: false });
+    }
+    // One that was forgotten may still be playing.
+    if let Some(Speaker { id, name, speaking }) = view.speaker.as_ref().filter(|speaker| !pcs.iter().any(|pc| pc.id == speaker.id)) {
+        let status = speaker_status(*speaking, name);
+        pcs.push(Pc { id, name, status, saved: false, active: true, presenting: false, speaking: Some(*speaking), plays: false });
+    }
+    pcs.sort_by_key(|pc| (!pc.presenting, pc.speaking.is_none(), !pc.active));
+    pcs
+}
+
+/// The page, under its title.
+pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
+    let pcs = listed(view);
+    for pc in &pcs {
+        one(ui, page, nav, view, pc, action);
+        ui.add_space(GAP);
+    }
+    if !pcs.is_empty() {
+        page.space(ui, APART - GAP);
+        page.subheading(ui, "Connect another PC");
+    }
+    connect(ui, page, view, action);
+    let first = "Open Lumen on the PC, click Add phone and enter the PIN. In a browser, open the address instead.";
+    page.note(ui, first, theme::MUTED);
+    if view.settings.pcs.len() < 2 {
+        return;
+    }
+    page.space(ui, APART);
+    let mut card = Card::begin(ui, page);
+    if nav.confirm_forget_all {
+        match card.confirm(ui, "Forget every PC?", "Each one has to type the PIN again to watch, and links end now.", "Forget all") {
+            Some(true) => {
+                nav.confirm_forget_all = false;
+                change(action, |settings| settings.pcs.clear());
+            }
+            Some(false) => nav.confirm_forget_all = false,
+            None => {}
+        }
+    } else if card.button(ui, "forget-all", "Forget all PCs", "", "Forget all", true) {
+        nav.confirm_forget_all = true;
+    }
+    card.end(ui);
+}
+
+/// A PC: what it is doing, what it can do now, and its options once they are open.
+fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &mut Option<Action>) {
+    let mut buttons = Vec::new();
+    let mut picked = Vec::new();
+    if pc.presenting {
+        buttons.push((Some(&icons::DESKTOP), "See its screen", Kind::Primary));
+        picked.push(Action::Present);
+    }
+    match pc.speaking {
+        Some(Speaking::NeedsTap) => {
+            buttons.push((Some(&icons::SPEAKER), "Play its sound", Kind::Primary));
+            picked.push(Action::PlayNow);
+        }
+        Some(_) => {
+            buttons.push((Some(&icons::MUTED), "Stop its sound", Kind::Ghost));
+            picked.push(Action::StopPlaying);
+        }
+        None if pc.plays && view.speaker.is_none() => {
+            buttons.push((Some(&icons::SPEAKER), "Play its sound here", Kind::Ghost));
+            picked.push(Action::Play(pc.id.to_string()));
+        }
+        None => {}
+    }
+    let mut card = Card::begin(ui, page);
+    let room = if pc.saved { 52.0 } else { 0.0 };
+    let (said, pressed) = entry_when(ui, &mut card, pc.id, (&icons::DESKTOP, pc.active), pc.name, &pc.status, &buttons, true, room);
+    if let Some(index) = pressed {
+        *action = Some(picked.swap_remove(index));
+    }
+    if pc.saved {
+        let open = nav.opened_pc.as_deref() == Some(pc.id);
+        let more = Rect::from_center_size(pos2(said.max.x - 36.0, said.center().y), vec2(44.0, 44.0));
+        let label = if open { format!("Hide {}'s options", pc.name) } else { format!("{}'s options", pc.name) };
+        if widgets::disclosure(ui, Id::unique(("pc-more", pc.id)), more, open, Kind::Ghost, &label).clicked() {
+            nav.opened_pc = (!open).then(|| pc.id.to_string());
+        }
+        lumen_kit::ui::form::reveal(ui, Id::unique(("pc-options", pc.id)), open, |ui| {
+            let detail = "It has to type the PIN again to watch, and stops linking.";
+            if card.button(ui, &format!("forget-{}", pc.id), "Forget this PC", detail, "Forget", true) {
+                let id = pc.id.to_string();
+                change(action, move |settings| settings.pcs.retain(|saved| saved.id != id));
+            }
+        });
+    }
+    card.end(ui);
+}
+
+/// What a PC that isn't saved needs: the PIN, and the phone's address.
+pub fn connect(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let mut card = Card::begin(ui, page);
+    let side = page.sizes.side;
+
+    let row = card.row(ui, 16.0 + 34.0 + 12.0 + 62.0 + 20.0);
+    let look = super::tall(Kind::Ghost, 38.0);
+    let look = widgets::Look { radius: 13, padding: 14.0, font: theme::medium(14.0), ..look };
+    let width = widgets::button_width(ui, "New PIN", &look);
+    let button = Rect::from_min_size(pos2(row.max.x - side - width + 2.0, row.min.y + 14.0), vec2(width, look.height));
+    ui.painter().text(pos2(row.min.x + side, button.center().y), Align2::LEFT_CENTER, "PIN", theme::semibold(16.0), theme::TEXT);
+    if widgets::button_in(ui, button, "New PIN", &look, true).clicked() {
+        change(action, |settings| settings.pin = store::new_pin());
+    }
+    pin(ui, Rect::from_min_size(pos2(row.min.x + side, row.min.y + 62.0), vec2(row.width() - 2.0 * side, 62.0)), &view.settings.pin);
+
+    match &view.url {
+        Some(url) => {
+            // On a narrow phone the buttons go under the address, which has to be read whole.
+            let narrow = page.width < 320.0;
+            let row = card.row(ui, if narrow { 122.0 } else { 74.0 });
+            let line = Rect::from_min_size(row.min, vec2(row.width(), 74.0));
+            let look = IconLook { icon: 21.0, radius: 15, border: true, ..IconLook::toolbar(46.0) };
+            let end = row.max.x - 14.0;
+            let y = if narrow { row.max.y - 14.0 - 23.0 } else { line.center().y };
+            let send = Rect::from_center_size(pos2(end - 23.0, y), vec2(46.0, 46.0));
+            let copy = send.translate(vec2(-52.0, 0.0));
+            if widgets::icon_button(ui, Id::unique("copy-link"), copy, &icons::COPY, look, "Copy the address").clicked() {
+                *action = Some(Action::CopyLink);
+            }
+            if widgets::icon_button(ui, Id::unique("send-link"), send, &icons::SHARE, look, "Send the address").clicked() {
+                *action = Some(Action::SendLink);
+            }
+            let right = if narrow { row.max.x - side } else { copy.min.x - 10.0 };
+            address(ui, Rect::from_min_max(pos2(row.min.x + side, line.min.y), pos2(right, line.max.y)), url);
+        }
+        None => card.icon(&icons::INFO, false).text(ui, "Not on Wi-Fi", "Join the network your PC is on, so it can reach this phone."),
+    }
+    card.end(ui);
+}
+
+/// The address on one line, as large as fits in `rect`, with what it is above it.
+fn address(ui: &Ui, rect: Rect, url: &str) {
+    let shown = url.strip_prefix("http://").unwrap_or(url);
+    let mut size = 18.0;
+    let galley = loop {
+        let mut job = egui::text::LayoutJob::simple_singleline(shown.to_string(), theme::semibold(size), theme::TEXT);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+        let galley = ui.painter().layout_job(job);
+        if !galley.elided || size <= 12.0 {
+            break galley;
+        }
+        size -= 0.5;
+    };
+    let label = ui.painter().layout_no_wrap("Address".to_string(), theme::regular(13.5), theme::MUTED);
+    let top = rect.center().y - (label.size().y + 2.0 + galley.size().y) / 2.0;
+    let under = top + label.size().y + 2.0;
+    ui.painter().galley(pos2(rect.min.x, top), label, theme::MUTED);
+    ui.painter().galley(pos2(rect.min.x, under), galley, theme::TEXT);
+}
+
+/// The PIN, each digit on a tile of its own, in two groups.
+fn pin(ui: &Ui, rect: Rect, pin: &str) {
+    let count = pin.chars().count().max(1);
+    let (gap, middle) = (6.0, 10.0);
+    let width = ((rect.width() - gap * (count - 1) as f32 - middle) / count as f32).min(72.0);
+    for (index, digit) in pin.chars().enumerate() {
+        let apart = if index >= count / 2 { middle } else { 0.0 };
+        let tile = Rect::from_min_size(pos2(rect.min.x + (width + gap) * index as f32 + apart, rect.min.y), vec2(width, rect.height()));
+        ui.painter().rect_filled(tile, CornerRadius::same(16), theme::WARM);
+        ui.painter().text(tile.center(), Align2::CENTER_CENTER, digit, theme::semibold(30.0), theme::AMBER_HOVER);
+    }
+    let response = ui.interact(rect, Id::unique("pin"), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("PIN {}", spaced_pin(pin))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Linked;
+    use super::*;
+    use crate::gate::SavedPc;
+
+    #[test]
+    fn busy_pcs_come_first() {
+        let mut view = View { now_ms: 1, ..View::default() };
+        let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
+        view.settings.pcs = ["A", "B", "C", "D", "E"].map(pc).into();
+        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true }];
+        view.presenting = Some("Guest".into());
+        view.speaker = Some(Speaker { id: "e".into(), name: "E".into(), speaking: Speaking::Waiting });
+        let pcs = listed(&view);
+        let names: Vec<&str> = pcs.iter().map(|pc| pc.name).collect();
+        assert_eq!(names, ["Guest", "E", "D", "A", "B", "C"]);
+        assert!(!pcs[0].saved && pcs[2].plays && pcs[2].active && !pcs[3].active);
+    }
+}

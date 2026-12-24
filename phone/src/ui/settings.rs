@@ -1,4 +1,4 @@
-//! The settings: a list of pages, and the pages.
+//! The settings: a list of pages, and the pages. The PCs page has its rows in [`super::pcs`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,34 +9,38 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
-use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
+use super::{change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
+use crate::store::{Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
-const APART: f32 = 28.0;
+const APART: f32 = 30.0;
 
 pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now: f64, screen: Screen) -> Option<Action> {
     let mut action = None;
     let page = column(area.min.x + shift, area.width());
-    let bar = Rect::from_min_size(area.min, vec2(area.width(), 68.0));
+    // A page in the bar has no way back above it, only its name.
+    let tab = screen.is_tab();
+    let bar = Rect::from_min_size(area.min, vec2(area.width(), if tab { 20.0 } else { 68.0 }));
     let back = Rect::from_center_size(pos2(page.left + 24.0, bar.center().y), vec2(48.0, 48.0));
-    if widgets::icon_button(ui, Id::unique("back"), back, &icons::ARROW_BACK, ROUND, "Back").clicked() {
+    if !tab && widgets::icon_button(ui, Id::unique("back"), back, &icons::ARROW_BACK, ROUND, "Back").clicked() {
         nav.back(now);
         return None;
     }
-    // The cards go on under Android's navigation bar, and end above it.
-    let end = ui.ctx().content_rect().max.y;
-    let body = Rect::from_min_max(pos2(area.min.x, bar.max.y), pos2(area.max.x, end));
+    // The rows go on under Android's navigation bar and end above it, or end at Lumen's own bar.
+    let end = if tab && area.max.x - area.min.x <= area.height() { area.max.y } else { ui.ctx().content_rect().max.y };
+    let top = if tab { area.min.y } else { bar.max.y };
+    let body = Rect::from_min_max(pos2(area.min.x, top), pos2(area.max.x, end));
     let mut offset: f32 = 0.0;
     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
         let scrolled = egui::ScrollArea::vertical().id_salt(("screen", screen as u8)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.add_space(bar.max.y - top);
             title(ui, &page, screen);
             match screen {
                 Screen::Settings => root(ui, &page, nav, view, now),
                 Screen::Sharing => sharing(ui, &page, view, &mut action),
                 Screen::Control => control(ui, &page, view, &mut action),
-                Screen::Pcs => pcs(ui, &page, nav, view, &mut action),
+                Screen::Pcs => pcs::page(ui, &page, nav, view, &mut action),
                 Screen::Link => link(ui, &page, nav, view, now, &mut action),
                 Screen::Notifications => notifications(ui, &page, nav, view, now, &mut action),
                 Screen::Apps => apps(ui, &page, nav, view, &mut action),
@@ -48,6 +52,13 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
         });
         offset = scrolled.state.clamped_offset().y;
     });
+    if tab {
+        // What scrolls away fades out below Android's bar.
+        let above = Rect::from_min_size(body.min, vec2(body.width(), 24.0));
+        let shade = theme::BG.gamma_multiply((offset / 24.0).clamp(0.0, 1.0));
+        widgets::gradient_v(ui.painter(), above, &[(0.0, shade), (1.0, egui::Color32::TRANSPARENT)]);
+        return action;
+    }
     // The large title scrolls away under the bar, where a small one takes its place.
     let shown = ((offset - 20.0) / 24.0).clamp(0.0, 1.0);
     if shown > 0.0 {
@@ -64,7 +75,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Home | Screen::Settings | Screen::About => "",
         Screen::Sharing => "How this phone's picture and sound go to your PC.",
         Screen::Control => "Use this phone from the Lumen window on your PC.",
-        Screen::Pcs => "PCs that connect without the PIN.",
+        Screen::Pcs => "Saved PCs connect without the PIN.",
         Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
         Screen::Notifications => "Read and answer them on your PC.",
         Screen::Apps => "Whose notifications show on your PC.",
@@ -73,31 +84,14 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
     if screen == Screen::About {
         return;
     }
-    let top = ui.cursor().min.y + 6.0;
-    let mut height = 6.0 + widgets::paragraph(ui, pos2(page.left + 2.0, top), screen.title(), theme::semibold(32.0), theme::TEXT, page.width);
-    if !lede.is_empty() {
-        height += 6.0 + widgets::paragraph(ui, pos2(page.left + 2.0, top + height), lede, theme::regular(15.0), theme::MUTED, page.width - 4.0);
-    }
-    ui.add_space(height + 22.0);
+    ui.add_space(6.0);
+    let page = Page { left: page.left + 2.0, width: page.width - 4.0, sizes: page.sizes };
+    page.heading(ui, screen.title(), lede);
 }
 
 fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
-    let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    if card.link(ui, "sharing", &icons::PRESENT, "Screen sharing", &sharing_summary(settings)) {
-        nav.open(Screen::Sharing, now);
-    }
-    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view.control)) {
-        nav.open(Screen::Control, now);
-    }
-    if card.link(ui, "pcs", &icons::DESKTOP, "Saved PCs", &pcs_summary(view)) {
-        nav.open(Screen::Pcs, now);
-    }
-    card.end(ui);
-    page.space(ui, APART);
-    page.subheading(ui, "Phone link");
-    let mut card = Card::begin(ui, page);
-    if card.link(ui, "link", &icons::PHONE, "Link", &link_summary(view)) {
+    if card.link(ui, "link", &icons::LINK, "Link", &link_summary(view)) {
         nav.open(Screen::Link, now);
     }
     if card.link(ui, "notifications", &icons::BELL, "Notifications", &notifications_summary(view)) {
@@ -107,7 +101,16 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
         nav.open(Screen::Clipboard, now);
     }
     card.end(ui);
-    page.space(ui, APART);
+    page.space(ui, GAP);
+    let mut card = Card::begin(ui, page);
+    if card.link(ui, "sharing", &icons::PRESENT, "Screen sharing", &sharing_summary(&view.settings)) {
+        nav.open(Screen::Sharing, now);
+    }
+    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view.control)) {
+        nav.open(Screen::Control, now);
+    }
+    card.end(ui);
+    page.space(ui, GAP);
     let mut card = Card::begin(ui, page);
     if card.link(ui, "about", &icons::INFO, "About", &about_summary(view)) {
         nav.open(Screen::About, now);
@@ -150,13 +153,6 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     if view.sharing {
         page.note(ui, "Changes apply the next time you share.", theme::AMBER);
     }
-    page.space(ui, APART);
-    let mut card = Card::begin(ui, page);
-    let title = format!("PIN {}", spaced_pin(&settings.pin));
-    if card.icon(&icons::SHIELD, false).button(ui, "pin", &title, "A PC that isn't saved types it once to watch.", "New PIN", true) {
-        change(action, |settings| settings.pin = store::new_pin());
-    }
-    card.end(ui);
 }
 
 fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
@@ -191,53 +187,11 @@ fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Act
     }
 }
 
-fn pcs(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
-    let saved = &view.settings.pcs;
-    let mut card = Card::begin(ui, page);
-    if saved.is_empty() {
-        let detail = "When a PC types the PIN with “Remember this PC” on, it shows here.";
-        card.icon(&icons::DESKTOP, false).text(ui, "No saved PCs", detail);
-    }
-    for pc in saved {
-        let linked = view.linked.iter().any(|linked| linked.id == pc.id);
-        let watching = view.viewers.contains(&pc.name);
-        let detail = match (linked, watching) {
-            (true, _) => "Linked now".to_string(),
-            (_, true) => "Watching now".to_string(),
-            _ => format!("Seen {}", ago(view.now_ms, pc.last_seen_at.max(pc.added_at))),
-        };
-        if card.icon(&icons::DESKTOP, linked || watching).button(ui, &pc.id, &pc.name, &detail, "Forget", true) {
-            let id = pc.id.clone();
-            change(action, move |settings| settings.pcs.retain(|saved| saved.id != id));
-        }
-    }
-    card.end(ui);
-    if saved.is_empty() {
-        return;
-    }
-    page.note(ui, "A forgotten PC has to type the PIN again to watch, and stops linking.", theme::FAINT);
-    page.space(ui, APART);
-    let mut card = Card::begin(ui, page);
-    if nav.confirm_forget_all {
-        match card.confirm(ui, "Forget every PC?", "Each one has to type the PIN again to watch, and links end now.", "Forget all") {
-            Some(true) => {
-                nav.confirm_forget_all = false;
-                change(action, |settings| settings.pcs.clear());
-            }
-            Some(false) => nav.confirm_forget_all = false,
-            None => {}
-        }
-    } else if card.button(ui, "forget-all", "Forget all PCs", "", "Forget all", true) {
-        nav.confirm_forget_all = true;
-    }
-    card.end(ui);
-}
-
 fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
     let detail = "Saved PCs on this Wi-Fi reach this phone while Lumen runs.";
-    if let Some(on) = card.icon(&icons::PHONE, settings.link).switch(ui, "link", "Stay linked", detail, settings.link, true) {
+    if let Some(on) = card.icon(&icons::LINK, settings.link).switch(ui, "link", "Stay linked", detail, settings.link, true) {
         change(action, move |settings| settings.link = on);
     }
     card.end(ui);
@@ -428,7 +382,7 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
         }
     } else {
         let detail = "To copy new screenshots to your PCs, choose the Screenshots folder inside DCIM or Pictures.";
-        if card.icon(&icons::PRESENT, false).button(ui, "screenshots", "Copy screenshots", detail, "Choose", enabled) {
+        if card.icon(&icons::PHOTO, false).button(ui, "screenshots", "Copy screenshots", detail, "Choose", enabled) {
             *action = Some(Action::ChooseScreenshots);
         }
     }
@@ -454,9 +408,10 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 214.0), Sense::hover());
     let middle = page.left + page.width / 2.0;
     let mark = Rect::from_center_size(pos2(middle, space.min.y + 62.0), vec2(88.0, 88.0));
-    widgets::glow(&light(ui, space.min.y), mark.center(), 170.0, theme::AMBER.gamma_multiply(0.16));
+    widgets::glow(&light(ui, space.min.y), mark.center(), 190.0, theme::AMBER.gamma_multiply(0.2));
     brand::brand_mark(ui, mark);
-    ui.painter().text(pos2(middle, mark.max.y + 18.0), Align2::CENTER_TOP, "Lumen", theme::semibold(28.0), theme::TEXT);
+    let name = theme::headline(ui.painter(), "Lumen", 32.0, theme::TEXT, page.width);
+    ui.painter().galley(pos2(middle - name.size().x / 2.0, mark.max.y + 14.0), name, theme::TEXT);
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     ui.painter().text(pos2(middle, mark.max.y + 56.0), Align2::CENTER_TOP, version, theme::regular(15.0), theme::MUTED);
     match &view.update {
@@ -492,19 +447,6 @@ fn control_summary(control: Control) -> &'static str {
     }
 }
 
-fn pcs_summary(view: &View) -> String {
-    match view.settings.pcs.len() {
-        0 => "None yet".to_string(),
-        count => {
-            let saved = if count == 1 { "1 saved".to_string() } else { format!("{count} saved") };
-            match view.linked.len() {
-                0 => saved,
-                linked => format!("{saved} · {linked} linked now"),
-            }
-        }
-    }
-}
-
 fn link_summary(view: &View) -> String {
     if !view.settings.link {
         return "Off".to_string();
@@ -530,7 +472,7 @@ fn notifications_summary(view: &View) -> String {
     format!("Sending · {}", apps_summary(settings).to_lowercase())
 }
 
-fn apps_summary(settings: &Settings) -> String {
+pub fn apps_summary(settings: &Settings) -> String {
     match (settings.only_picked_apps, settings.picked_apps.len(), settings.muted_apps.len()) {
         (true, 0, _) => "No apps".to_string(),
         (true, 1, _) => "Only 1 app".to_string(),
@@ -551,6 +493,7 @@ fn clipboard_summary(view: &View) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::spaced_pin;
     use super::*;
 
     #[test]

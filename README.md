@@ -9,7 +9,7 @@ Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-F
 3. Open Lumen and tap **Go live**. Allow screen capture.
 4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
 
-A saved PC connects without the PIN from then on, as soon as you go live. The phone lists saved PCs in its settings (the gear) under **Saved PCs**; tap **Forget** to make one ask for the PIN again. A new PIN, under **Screen sharing**, doesn't affect saved PCs.
+A saved PC connects without the PIN from then on, as soon as you go live. The phone lists them on its **PCs** page; tap the arrow beside one and then **Forget** to make it ask for the PIN again. **New PIN**, next to the PIN on the same page, doesn't affect saved PCs.
 
 The page reconnects by itself if Wi-Fi drops or sharing restarts. Tap **Stop sharing**, or use **Stop** in the notification, to end sharing.
 
@@ -20,7 +20,7 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
 - The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
-- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows **Restart to install** at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and offers it at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
 - The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
 They ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
@@ -29,11 +29,11 @@ They ask GitHub only for the latest release, with no identifiers beyond the app'
 
 Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
-The desktop app is one window: your phones, their notifications, the clipboard, screen and sound, and Lumen's settings, each on a page of its own at the side. **Phones** lists your saved phones. To add one, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** to watch a phone in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
+The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, and its latest notifications. Below them are the notifications of all your phones, the clipboard, screen and sound, and Lumen's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
 Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. The wallpaper itself stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
 
-Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that it is live, click the search button, or use **Add by address** with the address the phone app shows.
+Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that Lumen is open on it, press the search button under **Add phone**, or type the address the phone app shows under **By its address**.
 
 Windows may ask whether Lumen can use the network the first time it starts. Lumen listens for the phones' mDNS announcements; if you block it, Lumen falls back to checking the addresses of your local network, which takes a few seconds longer.
 
@@ -70,7 +70,7 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on both sides, under **Link** on the phone and on its own page in the desktop app. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
@@ -86,8 +86,8 @@ Windows offers no official way to do this. Lumen loads a small module of its own
 
 A linked phone can play what the PC plays. Start it from either side:
 
-- On the PC: click **Use as speaker** on the phone's card in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
-- On the phone: tap **Play its sound here** under the PC's name on Lumen's home screen.
+- On the PC: click **PC sound** on the phone's page in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
+- On the phone: tap **PC sound** on Lumen's home screen, or **Play its sound here** under a PC on the **PCs** page.
 
 The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
@@ -107,7 +107,7 @@ This needs a secure page, so a browser can only do it when the viewer is opened 
 
 The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and Recents buttons. This uses an Android accessibility service, so it is off until you turn it on:
 
-1. In Lumen on the phone, open the settings (the gear), then **Control from your PC**, and tap **Set up**. Android's Accessibility settings open.
+1. In Lumen on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. Android's Accessibility settings open.
 2. Choose **Lumen** (on some phones it is under **Installed apps** or **Downloaded apps**) and turn it on.
 3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again.
 
