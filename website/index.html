@@ -5,160 +5,290 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0e0d0b">
-  <title>Lumen: your phone's screen on your PC</title>
-  <meta name="description" content="Lumen sends an Android phone's screen and sound to a PC on the same Wi-Fi, in a browser or in the Lumen app for Windows and Linux. Free and open source.">
+  <title>Lumen: your phone, on your PC</title>
+  <meta name="description" content="See and control an Android phone from Windows or Linux, answer its notifications, share one clipboard and use it as a speaker. Over your own Wi-Fi, free and open source.">
   <link rel="canonical" href="https://lumen.rrmtools.uk/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lumen.rrmtools.uk/">
-  <meta property="og:title" content="Lumen: your phone's screen on your PC">
-  <meta property="og:description" content="Send an Android phone's screen and sound to a PC on the same Wi-Fi. Free and open source.">
-  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/og.png">
+  <meta property="og:title" content="Lumen: your phone, on your PC">
+  <meta property="og:description" content="See and control an Android phone from Windows or Linux. Notifications, clipboard and sound included. Free and open source.">
+  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/share-card.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="“Your phone, on your PC.” Below it, Lumen on a PC, a window with a phone's screen, and the phone beside it.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-  <link rel="preload" href="/assets/geist.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="/site.css">
-  <script src="/site.js" defer></script>
+  <link rel="preload" href="/assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/site.css?v=3">
+  <script src="/site.js?v=2" defer data-cfasync="false"></script>
+  <script src="/scene.js?v=2" defer data-cfasync="false"></script>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.8" width="10" height="18.4" rx="2.4"/><path d="M10.8 18h2.4"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6.5" height="4.5" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.2"/><path d="M8.5 20h7M12 16.5V20"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5.5" y="4.5" width="13" height="16.5" rx="2.2"/><rect x="9" y="3" width="6" height="3.5" rx="1.2"/><path d="M9 12h6M9 15.5h4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3.2L9 6h6l1.8 2.5H20V19H4z"/><circle cx="12" cy="13.2" r="3.3"/></symbol>
+  <symbol id="i-ring" viewBox="0 0 24 24"><rect x="8" y="3.5" width="8" height="15" rx="2"/><path d="M4.5 8.5v5M19.5 8.5v5M11 15.5h2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.4 12.6l4.35 4.35 8.85-9.6"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+</svg>
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="nav">
   <div class="wrap nav-inner">
-    <a class="brand" href="/" aria-label="Lumen home"><img src="/assets/icon.svg" alt="" width="28" height="28">Lumen</a>
+    <a class="brand" href="/" aria-label="Lumen home" aria-current="page"><img src="/assets/icon.svg" alt="" width="28" height="28">Lumen</a>
     <nav aria-label="Main">
-      <a href="#features">Features</a>
-      <a href="#windows">PC app</a>
-      <a href="https://github.com/Beelzebub2/lumen">GitHub</a>
-      <a class="nav-cta" href="#download">Download</a>
+      <a class="nav-extra" href="#screen">Features</a>
+      <a class="nav-extra" href="#compare">What works where</a>
+      <a class="nav-extra" href="https://github.com/Beelzebub2/lumen">GitHub</a>
+      <a class="nav-cta" href="/downloads/">Download</a>
     </nav>
   </div>
 </header>
 
 <main id="main">
   <section class="hero">
-    <div class="wrap hero-grid">
+    <div class="wrap">
       <div class="hero-copy">
-        <h1>Your phone's screen, <span class="nowrap">on your PC.</span></h1>
-        <p class="lede">Lumen sends an Android phone's picture and sound to a PC on the same Wi-&#8288;Fi. No cable, no account, no cloud.</p>
-        <div class="actions">
-          <a class="button primary" href="#download">Download</a>
-          <a class="button ghost" href="https://github.com/Beelzebub2/lumen">View on GitHub</a>
+        <h1>Your phone, <span class="nowrap">on your PC.</span></h1>
+        <div class="hero-side">
+          <p class="lede">See it, hear it and use it with your mouse and keyboard. Answer its notifications and share one clipboard. All over your own Wi-&#8288;Fi, with no account.</p>
+          <div class="actions">
+            <a class="button primary" href="/downloads/">Download</a>
+            <a class="button ghost" href="#screen">See what it does</a>
+          </div>
         </div>
       </div>
-      <div class="hero-visual">
-        <div class="phone">
-          <picture>
-            <img src="/assets/phone-home.webp" width="720" height="787" alt="The Lumen app on a phone that shares its screen: the link and PIN for the PC, who is watching, and the frames a second it sends." fetchpriority="high">
-          </picture>
+
+      <figure class="scene" data-scene>
+        <div class="monitor">
+          <img class="monitor-wall" src="/assets/wall-pc.webp" width="1800" height="1125" alt="" fetchpriority="high">
+          <img class="app-window scene-app" src="/assets/app-phone.webp" width="1260" height="1002" alt="Lumen on a PC, open on a phone called Galaxy S25: its battery, buttons for its screen, the PC's sound and ringing it, and its latest notifications. Two more phones are listed beside it.">
+          <div class="viewer">
+            <img src="/assets/viewer-window.webp" width="754" height="1489" alt="The phone's screen in a window of its own on the PC, with buttons for volume, Back, Home, Recents and the keyboard beside it.">
+            <div class="screen" data-screen>
+              <img class="screen-wall" src="/assets/wall-phone.webp" width="600" height="1301" alt="" draggable="false">
+              <div class="screen-pages">
+                <img src="/assets/page-photos.webp" width="600" height="1301" alt="" draggable="false">
+                <img src="/assets/page-home.webp" width="600" height="1301" alt="" draggable="false">
+                <img src="/assets/page-music.webp" width="600" height="1301" alt="" draggable="false">
+              </div>
+              <img class="screen-dock" src="/assets/page-dock.webp" width="600" height="1301" alt="" draggable="false">
+              <svg class="hand" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.8l12.2 7.1-5.6 1.5 3.3 5.8-2.3 1.3-3.3-5.8L6.2 17.6z"/></svg>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="features" id="features" aria-labelledby="features-title">
-    <div class="wrap">
-      <h2 id="features-title" class="reveal">What you get</h2>
-      <div class="bento">
-        <article class="cell cell-big reveal">
-          <p class="figure">120<span>fps</span></p>
-          <h3>Sharp and smooth</h3>
-          <p>Native resolution at up to 50 Mbps, and 90 or 120 fps where the phone's screen and encoder allow it. The bitrate follows your Wi-&#8288;Fi.</p>
-        </article>
-        <article class="cell reveal">
-          <h3>The sound comes too</h3>
-          <p>Music, videos and games play on the PC with the picture. Lumen never opens the microphone, and calls are never sent.</p>
-        </article>
-        <article class="cell reveal">
-          <h3>Saved PCs skip the PIN</h3>
-          <p>Leave Remember this PC on once. From then on the PC connects by itself as soon as you go live.</p>
-        </article>
-        <article class="cell cell-wide cell-tint reveal">
-          <h3>Your PC, on your phone</h3>
-          <p>The PC app works the other way too: pick a screen or a window and it shows full screen on the phone.</p>
-        </article>
-        <article class="cell cell-speaker reveal">
-          <h3>Your phone as a speaker</h3>
-          <p>The PC app can play the PC's sound on a linked phone, while your headset stays the one for calls.</p>
-        </article>
-        <article class="cell cell-linked reveal">
-          <h3>Linked, even when you aren't sharing</h3>
-          <p>The phone's notifications show up on the PC, with a reply box on Windows and KDE, and the two can share one clipboard. Each part has its own switch.</p>
-        </article>
-        <article class="cell cell-lines reveal">
-          <h3>It stays on your network</h3>
-          <p>The stream goes straight from the phone to the PC, encrypted with DTLS-SRTP. No server sees it.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <section class="windows" id="windows" aria-labelledby="windows-title">
-    <div class="wrap windows-grid">
-      <figure class="window-shot reveal">
-        <img src="/assets/setup-ready.webp" width="540" height="380" alt="Lumen Setup on Windows, showing that Lumen is installed and listed in Settings." loading="lazy">
+        <div class="handset scene-phone">
+          <div class="handset-body">
+            <div class="screen" data-screen>
+              <img class="screen-wall" src="/assets/wall-phone.webp" width="600" height="1301" alt="" draggable="false">
+              <div class="screen-pages">
+                <img src="/assets/page-photos.webp" width="600" height="1301" alt="" draggable="false">
+                <img src="/assets/page-home.webp" width="600" height="1301" alt="" draggable="false">
+                <img src="/assets/page-music.webp" width="600" height="1301" alt="" draggable="false">
+              </div>
+              <img class="screen-dock" src="/assets/page-dock.webp" width="600" height="1301" alt="" draggable="false">
+            </div>
+          </div>
+        </div>
+        <figcaption class="scene-hint">Drag the phone or its window. The other one follows.</figcaption>
       </figure>
-      <div class="windows-copy reveal">
-        <h2 id="windows-title">Lumen for Windows and Linux</h2>
-        <p>It finds the phones on your network and opens each one in its own window. Move it, resize it, keep it on top or go full screen. Saved phones open by themselves when they go live.</p>
-        <ul class="facts">
-          <li>On Windows it installs for your account, without administrator rights, and updates itself</li>
-          <li>On Linux it comes as a package, and tells you when a new release is out</li>
-          <li>A browser works too, with nothing to install</li>
-        </ul>
+    </div>
+  </section>
+
+  <section class="part" id="screen" aria-labelledby="screen-title">
+    <div class="wrap">
+      <div class="part-head reveal">
+        <h2 id="screen-title">See it, hear it, use it</h2>
+        <p>The phone's picture opens in a window shaped like the phone, with its sound and its buttons beside it.</p>
+      </div>
+
+      <div class="use">
+        <div class="use-speed reveal">
+          <p class="figure">120<span>fps</span></p>
+          <img class="use-graph" src="/assets/live-card.webp" width="840" height="455" alt="The phone app while it shares: 119 frames a second, 31 Mbps, a graph of the last minute and a button to stop." loading="lazy">
+          <p class="use-note">At the phone's own resolution and up to 50 Mbps, where its screen and encoder allow it. The bitrate follows your Wi-&#8288;Fi.</p>
+        </div>
+        <div class="use-keys reveal">
+          <h3>Your mouse and keyboard work on it</h3>
+          <dl class="keys">
+            <div><dt>Click</dt><dd>Tap</dd></div>
+            <div><dt>Drag</dt><dd>Swipe</dd></div>
+            <div><dt>Hold</dt><dd>Long press</dd></div>
+            <div><dt>Wheel</dt><dd>Scroll</dd></div>
+            <div><dt>Right-click</dt><dd>Back</dd></div>
+            <div><dt>Middle-click</dt><dd>Home</dd></div>
+            <div><dt><kbd>K</kbd></dt><dd>Type, with accents and pasting</dd></div>
+          </dl>
+          <p class="use-note">Control is off until you turn it on, on the phone.</p>
+        </div>
+      </div>
+
+      <ul class="quick reveal">
+        <li><svg class="i"><use href="#i-speaker"/></svg><h3>The sound comes too</h3><p>Music, videos and games play on the PC. Calls and the microphone are never sent.</p></li>
+        <li><svg class="i"><use href="#i-phone"/></svg><h3>It opens by itself</h3><p>Go live on a saved phone and its window appears on the PC, with no PIN to type.</p></li>
+        <li><svg class="i"><use href="#i-window"/></svg><h3>It stays where you put it</h3><p>Any size, on top of other windows or full screen. It turns when the phone turns.</p></li>
+        <li><svg class="i"><use href="#i-desktop"/></svg><h3>A browser works too</h3><p>Open the address the phone shows and type its PIN. Nothing to install on the PC.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="part" id="link" aria-labelledby="link-title">
+    <div class="wrap">
+      <div class="part-head reveal">
+        <h2 id="link-title">Linked, even when you aren't sharing</h2>
+        <p>A saved phone and PC find each other on the Wi-&#8288;Fi and stay in touch, also with the phone's app closed. Every part has its own switch.</p>
+      </div>
+
+      <div class="link-grid">
+        <article class="tile tile-notes reveal">
+          <div class="tile-copy">
+            <h3>Read and answer notifications</h3>
+            <p>They show up on the PC with their buttons, and with a reply box on Windows and KDE. Pick the apps on the phone. Codes and private messages stay hidden until you allow them.</p>
+          </div>
+          <div class="tile-shot">
+            <img class="app-window" src="/assets/app-recent.webp" width="1440" height="1002" alt="The Notifications page on the PC: the latest from every phone, each with its app, the phone it came from and a button to dismiss it." loading="lazy">
+            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-pick-apps.webp" width="600" height="1301" alt="Choose apps on the phone: a list of apps, each with a switch." loading="lazy"></div></div>
+          </div>
+        </article>
+        <article class="tile tile-start reveal">
+          <div class="tile-copy">
+            <h3>In the Start menu</h3>
+            <p>On Windows 11, Lumen can take Phone Link's place beside Start: battery, buttons and the latest notifications.</p>
+          </div>
+          <img class="start-panel" src="/assets/start-panel.webp" width="474" height="1256" alt="Lumen's panel beside the Start menu: the phone with its battery, Open screen, Ring, Use as speaker and recent notifications." loading="lazy">
+        </article>
+        <article class="tile tile-small reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-clipboard"/></svg>
+            <h3>Copy on one, paste on the other</h3>
+            <p>Text and pictures go both ways as you copy them. What a password manager marks as private stays where it is.</p>
+          </div>
+        </article>
+        <article class="tile tile-small reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-camera"/></svg>
+            <h3>Screenshots, ready to paste</h3>
+            <p>Take one on the phone, paste it on the PC. Works on phones that show a notification for each one, as Samsung's do.</p>
+          </div>
+        </article>
+        <article class="tile tile-small reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-ring"/></svg>
+            <h3>Find a lost phone</h3>
+            <p>See its battery on the PC, and ring it at full volume even when it is on silent.</p>
+          </div>
+        </article>
       </div>
     </div>
   </section>
 
-  <section class="download" id="download" aria-labelledby="download-title">
+  <section class="part" id="other-way" aria-labelledby="other-title">
     <div class="wrap">
-      <h2 id="download-title" class="reveal">Download Lumen</h2>
-      <p class="download-lede reveal" id="release-line" aria-live="polite">Checking GitHub for the latest release…</p>
-      <div class="downloads">
-        <article class="get reveal" data-asset="apk">
-          <h3>Android</h3>
-          <p class="needs">Android 10 or later</p>
-          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the APK</a>
-          <p class="meta" data-meta><span class="skeleton"></span></p>
-          <p class="note">Android asks you once to allow installs from your browser.</p>
+      <div class="part-head reveal">
+        <h2 id="other-title">It works the other way too</h2>
+      </div>
+      <div class="back">
+        <article class="back-row reveal">
+          <div class="back-shot back-shot-wide">
+            <div class="handset handset-wide"><div class="handset-body"><img class="screen" src="/assets/pc-screen.webp" width="1300" height="600" alt="A phone on its side that shows a PC's desktop with two of Lumen's windows open." loading="lazy"></div></div>
+          </div>
+          <div class="back-copy">
+            <h3>Your PC, full screen on the phone</h3>
+            <p>Pick a screen or a single window and it opens on the phone. Stop it from either side.</p>
+          </div>
         </article>
-        <article class="get reveal" data-asset="setup">
-          <h3>Windows</h3>
-          <p class="needs">Windows 10 or 11</p>
-          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the setup</a>
-          <p class="meta" data-meta><span class="skeleton"></span></p>
-          <p class="note">The setup isn't code-signed yet. If SmartScreen warns, choose More info, then Run anyway.</p>
-        </article>
-        <article class="get reveal" data-asset="deb">
-          <h3>Ubuntu and Debian</h3>
-          <p class="needs">Ubuntu 24.04 or Debian 13, or later</p>
-          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the .deb</a>
-          <p class="meta" data-meta><span class="skeleton"></span></p>
-          <p class="note">For 64-bit PCs, on Wayland or X11.</p>
-        </article>
-        <article class="get reveal" data-asset="rpm">
-          <h3>Fedora</h3>
-          <p class="needs">Fedora 40 or later</p>
-          <a class="button primary" href="https://github.com/Beelzebub2/lumen/releases/latest" data-link>Get the .rpm</a>
-          <p class="meta" data-meta><span class="skeleton"></span></p>
-          <p class="note">For 64-bit PCs, on Wayland or X11.</p>
+        <article class="back-row back-row-flip reveal">
+          <div class="back-shot">
+            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-playing.webp" width="600" height="1301" alt="Lumen's home screen on the phone, linked with a PC called Desk PC and playing its sound, with buttons to go live and for notifications, clipboard and control." loading="lazy"></div></div>
+          </div>
+          <div class="back-copy">
+            <h3>Your phone as the PC's speaker</h3>
+            <p>What the PC plays comes out of the phone, or the headphones plugged into it. The PC keeps its own speakers and microphone, so calls stay on your headset.</p>
+            <p>Films and games in 5.1 or 7.1 keep every channel on phones that can place them around you.</p>
+          </div>
         </article>
       </div>
+    </div>
+  </section>
 
-      <ol class="start reveal" aria-label="Getting started">
-        <li><strong>Install</strong> Lumen on the phone, and on the PC if you like.</li>
-        <li><strong>Go live</strong> on the phone and allow screen capture.</li>
-        <li><strong>Watch</strong> in the PC app, or open the address the phone shows in a browser and type the PIN.</li>
-      </ol>
+  <section class="part" id="private" aria-labelledby="private-title">
+    <div class="wrap private">
+      <div class="part-head reveal">
+        <h2 id="private-title">Straight from your phone to your PC</h2>
+        <p>There is no Lumen server. The picture, the sound, the notifications and what you copy go directly between the two, encrypted.</p>
+      </div>
+      <dl class="facts reveal">
+        <div><dt>A PIN first, then a key</dt><dd>A new PC needs the 6 digits on the phone. A saved one gets a key of its own, which you can take back on the phone.</dd></div>
+        <div><dt>Never the microphone</dt><dd>Lumen captures what the phone plays. It never opens the microphone, and calls are left out.</dd></div>
+        <div><dt>Wrong guesses lock it</dt><dd>After five wrong PINs from one address, the phone takes no more for a minute.</dd></div>
+        <div><dt>Open source</dt><dd>The code is on <a href="https://github.com/Beelzebub2/lumen">GitHub</a> under the <span class="nowrap">GPL-3.0</span>. The apps contact GitHub to look for updates, and nobody else.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="part" id="compare" aria-labelledby="compare-title">
+    <div class="wrap">
+      <div class="part-head reveal">
+        <h2 id="compare-title">What works where</h2>
+        <p>The phone app is the same for all three.</p>
+      </div>
+      <div class="table-scroll reveal" tabindex="0" role="region" aria-labelledby="compare-title">
+        <table class="compare">
+          <thead><tr><th scope="col"><span class="sr">Feature</span></th><th scope="col">Windows app</th><th scope="col">Linux app</th><th scope="col">Browser</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">The phone's screen, up to 120 fps</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">The phone's sound</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Mouse and keyboard control</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Connects without a PIN once saved</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
+            <tr><th scope="row">Finds phones and opens them by itself</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Phone window on top of others</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>On X11</td><td>Picture in picture</td></tr>
+            <tr><th scope="row">Notifications, with their buttons</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Reply box in notifications</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>On KDE</td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">One clipboard, text and pictures</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Screenshots to the PC</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Battery, and ringing the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">The PC's sound on the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">The PC's screen on the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Panel in the Start menu</th><td>Windows 11</td><td class="no"><span class="sr">No</span></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">New versions</th><td>Installs them</td><td>Tells you</td><td>Always current</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="part get-started" id="download" aria-labelledby="start-title">
+    <div class="wrap get-grid">
+      <div class="reveal">
+        <h2 id="start-title">Three steps to your first picture</h2>
+        <ol class="steps">
+          <li><strong>Install</strong> Lumen on the phone, and on the PC if you like.</li>
+          <li><strong>Go live</strong> on the phone and allow screen capture.</li>
+          <li><strong>Watch</strong> in the PC app, or open the address the phone shows in a browser and type the PIN.</li>
+        </ol>
+      </div>
+      <nav class="systems reveal" aria-label="Downloads">
+        <a href="/downloads/#android"><strong>Android</strong><span>10 or later</span><svg class="i"><use href="#i-chevron"/></svg></a>
+        <a href="/downloads/#windows"><strong>Windows</strong><span>10 or 11</span><svg class="i"><use href="#i-chevron"/></svg></a>
+        <a href="/downloads/#ubuntu"><strong>Ubuntu and Debian</strong><span>24.04 or 13, or later</span><svg class="i"><use href="#i-chevron"/></svg></a>
+        <a href="/downloads/#fedora"><strong>Fedora</strong><span>40 or later</span><svg class="i"><use href="#i-chevron"/></svg></a>
+        <a href="/downloads/#arch"><strong>Arch Linux</strong><span>up to date</span><svg class="i"><use href="#i-chevron"/></svg></a>
+      </nav>
     </div>
   </section>
 </main>
 
 <footer class="footer">
   <div class="wrap footer-inner">
-    <p>Lumen is free software under the GPL-3.0. The apps check GitHub for updates, and those that update themselves verify each download.</p>
+    <p>Lumen is free software under the GPL-3.0.</p>
     <nav aria-label="Footer">
+      <a href="/downloads/">Downloads</a>
       <a href="https://github.com/Beelzebub2/lumen">Source code</a>
-      <a href="https://github.com/Beelzebub2/lumen/releases">All releases</a>
+      <a href="https://github.com/Beelzebub2/lumen/issues">Report a problem</a>
       <a href="/assets/geist-ofl.txt">Font licence</a>
     </nav>
   </div>

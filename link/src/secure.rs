@@ -95,6 +95,16 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
+/// Which of a phone's two connections a handshake is for. Each has proofs and keys of its own, so nobody in between
+/// can pass what was said on one off on the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// The link itself (`crate::PATH`).
+    Link,
+    /// Files and other large things (`crate::data::PATH`).
+    Data,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Pc,
@@ -107,40 +117,48 @@ fn nonce() -> [u8; 32] {
     bytes
 }
 
-fn mac(key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> HmacSha256 {
+fn mac(channel: Channel, key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> HmacSha256 {
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC takes any key length");
-    mac.update(match role {
-        Role::Pc => b"lumen link 1 pc",
-        Role::Phone => b"lumen link 1 phone",
+    mac.update(match (channel, role) {
+        (Channel::Link, Role::Pc) => b"lumen link 1 pc",
+        (Channel::Link, Role::Phone) => b"lumen link 1 phone",
+        (Channel::Data, Role::Pc) => b"lumen data 1 pc",
+        (Channel::Data, Role::Phone) => b"lumen data 1 phone",
     });
     mac.update(phone_nonce);
     mac.update(pc_nonce);
     mac
 }
 
-fn proof(key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> String {
-    to_hex(&mac(key, role, phone_nonce, pc_nonce).finalize().into_bytes())
+fn proof(channel: Channel, key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> String {
+    to_hex(&mac(channel, key, role, phone_nonce, pc_nonce).finalize().into_bytes())
 }
 
 /// Checks a proof in constant time.
-fn proven(key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32], proof: &str) -> bool {
+fn proven(channel: Channel, key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32], proof: &str) -> bool {
     match from_hex::<32>(proof) {
-        Some(bytes) => mac(key, role, phone_nonce, pc_nonce).verify_slice(&bytes).is_ok(),
+        Some(bytes) => mac(channel, key, role, phone_nonce, pc_nonce).verify_slice(&bytes).is_ok(),
         None => false,
     }
 }
 
 /// The phone's half of the handshake.
 pub struct PhoneHandshake {
+    channel: Channel,
     nonce: [u8; 32],
 }
 
 impl PhoneHandshake {
-    /// Starts it: send the returned challenge first.
+    /// Starts it for the link: send the returned challenge first.
     pub fn start(phone_id: &str) -> (PhoneHandshake, Hand) {
+        PhoneHandshake::start_on(Channel::Link, phone_id)
+    }
+
+    /// Starts it for one of the phone's connections.
+    pub fn start_on(channel: Channel, phone_id: &str) -> (PhoneHandshake, Hand) {
         let nonce = nonce();
         let challenge = Hand::Challenge { v: VERSION, phone: phone_id.to_string(), nonce: to_hex(&nonce) };
-        (PhoneHandshake { nonce }, challenge)
+        (PhoneHandshake { channel, nonce }, challenge)
     }
 
     /// Checks the PC's hello. `key_for` gives the key saved for a PC id. On success, send the returned `Ok`
@@ -153,16 +171,17 @@ impl PhoneHandshake {
         }
         let Some(pc_nonce) = from_hex::<32>(nonce) else { return Err(refuse(codes::BAD_PROOF)) };
         let Some(key) = key_for(pc) else { return Err(refuse(codes::UNKNOWN_PC)) };
-        if !proven(&key, Role::Pc, &self.nonce, &pc_nonce, answer) {
+        if !proven(self.channel, &key, Role::Pc, &self.nonce, &pc_nonce, answer) {
             return Err(refuse(codes::BAD_PROOF));
         }
-        let ok = Hand::Ok { proof: proof(&key, Role::Phone, &self.nonce, &pc_nonce) };
-        Ok((pc.clone(), ok, Session::new(&key, Role::Phone, &self.nonce, &pc_nonce)))
+        let ok = Hand::Ok { proof: proof(self.channel, &key, Role::Phone, &self.nonce, &pc_nonce) };
+        Ok((pc.clone(), ok, Session::new(self.channel, &key, Role::Phone, &self.nonce, &pc_nonce)))
     }
 }
 
 /// The PC's half of the handshake.
 pub struct PcHandshake {
+    channel: Channel,
     key: [u8; 32],
     phone_nonce: [u8; 32],
     nonce: [u8; 32],
@@ -172,6 +191,11 @@ impl PcHandshake {
     /// Answers the phone's challenge. `phone_id` is the phone the PC meant to reach: a different phone at that
     /// address is refused before anything is sent.
     pub fn answer(challenge: &Hand, phone_id: &str, pc_id: &str, key: [u8; 32]) -> Result<(PcHandshake, Hand), LinkError> {
+        PcHandshake::answer_on(Channel::Link, challenge, phone_id, pc_id, key)
+    }
+
+    /// Answers the challenge on one of the phone's connections.
+    pub fn answer_on(channel: Channel, challenge: &Hand, phone_id: &str, pc_id: &str, key: [u8; 32]) -> Result<(PcHandshake, Hand), LinkError> {
         let Hand::Challenge { v, phone, nonce: phone_nonce } = challenge else { return Err(LinkError::Protocol("no challenge")) };
         if *v != VERSION {
             return Err(LinkError::Refused(codes::VERSION.into()));
@@ -181,15 +205,15 @@ impl PcHandshake {
         }
         let phone_nonce = from_hex::<32>(phone_nonce).ok_or(LinkError::Protocol("bad nonce"))?;
         let nonce = nonce();
-        let hello = Hand::Hello { v: VERSION, pc: pc_id.to_string(), nonce: to_hex(&nonce), proof: proof(&key, Role::Pc, &phone_nonce, &nonce) };
-        Ok((PcHandshake { key, phone_nonce, nonce }, hello))
+        let hello = Hand::Hello { v: VERSION, pc: pc_id.to_string(), nonce: to_hex(&nonce), proof: proof(channel, &key, Role::Pc, &phone_nonce, &nonce) };
+        Ok((PcHandshake { channel, key, phone_nonce, nonce }, hello))
     }
 
     /// Checks the phone's reply and starts the session.
     pub fn finish(self, reply: &Hand) -> Result<Session, LinkError> {
         match reply {
-            Hand::Ok { proof } if proven(&self.key, Role::Phone, &self.phone_nonce, &self.nonce, proof) => {
-                Ok(Session::new(&self.key, Role::Pc, &self.phone_nonce, &self.nonce))
+            Hand::Ok { proof } if proven(self.channel, &self.key, Role::Phone, &self.phone_nonce, &self.nonce, proof) => {
+                Ok(Session::new(self.channel, &self.key, Role::Pc, &self.phone_nonce, &self.nonce))
             }
             Hand::Ok { .. } => Err(LinkError::Impostor),
             Hand::Error { code, .. } => Err(LinkError::Refused(code.clone())),
@@ -229,7 +253,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> Session {
+    fn new(channel: Channel, key: &[u8; 32], role: Role, phone_nonce: &[u8; 32], pc_nonce: &[u8; 32]) -> Session {
         let mut salt = [0u8; 64];
         salt[..32].copy_from_slice(phone_nonce);
         salt[32..].copy_from_slice(pc_nonce);
@@ -239,8 +263,11 @@ impl Session {
             hkdf.expand(info, &mut okm).expect("32 bytes is a valid HKDF length");
             ChaCha20Poly1305::new_from_slice(&okm).expect("a 32-byte key")
         };
-        let to_phone = cipher(b"lumen link 1 pc>phone");
-        let to_pc = cipher(b"lumen link 1 phone>pc");
+        let (to_phone, to_pc): (&[u8], &[u8]) = match channel {
+            Channel::Link => (b"lumen link 1 pc>phone", b"lumen link 1 phone>pc"),
+            Channel::Data => (b"lumen data 1 pc>phone", b"lumen data 1 phone>pc"),
+        };
+        let (to_phone, to_pc) = (cipher(to_phone), cipher(to_pc));
         let (seal, open) = match role {
             Role::Pc => (to_phone, to_pc),
             Role::Phone => (to_pc, to_phone),
@@ -256,20 +283,29 @@ impl Session {
 
     /// The binary frame for `message`.
     pub fn seal(&mut self, message: &Message) -> Vec<u8> {
-        let json = serde_json::to_vec(message).expect("messages always serialise");
-        let frame = self.seal.encrypt(&Self::nonce(self.sent), json.as_slice()).expect("ChaCha20-Poly1305 seals any length used here");
+        self.seal_bytes(&serde_json::to_vec(message).expect("messages always serialise"))
+    }
+
+    /// The binary frame for `bytes`, whatever they are.
+    pub(crate) fn seal_bytes(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let frame = self.seal.encrypt(&Self::nonce(self.sent), bytes).expect("ChaCha20-Poly1305 seals any length used here");
         self.sent += 1;
         frame
     }
 
     /// The message in a binary frame. `Sealed` and `TooBig` end the link; `Malformed` skips one message.
     pub fn open(&mut self, frame: &[u8]) -> Result<Message, LinkError> {
+        serde_json::from_slice(&self.open_bytes(frame)?).map_err(|_| LinkError::Malformed)
+    }
+
+    /// The bytes in a binary frame. Any error ends the connection.
+    pub(crate) fn open_bytes(&mut self, frame: &[u8]) -> Result<Vec<u8>, LinkError> {
         if frame.len() > MAX_MESSAGE + 16 {
             return Err(LinkError::TooBig);
         }
-        let json = self.open.decrypt(&Self::nonce(self.received), frame).map_err(|_| LinkError::Sealed)?;
+        let bytes = self.open.decrypt(&Self::nonce(self.received), frame).map_err(|_| LinkError::Sealed)?;
         self.received += 1;
-        serde_json::from_slice(&json).map_err(|_| LinkError::Malformed)
+        Ok(bytes)
     }
 }
 
@@ -300,6 +336,14 @@ mod tests {
         let status = Message::Status(Status { battery: Some(64), charging: false, dnd: true });
         assert_eq!(pc.open(&phone.seal(&status)).unwrap(), status);
         assert_eq!(pc.open(&phone.seal(&Message::Ping)).unwrap(), Message::Ping);
+    }
+
+    #[test]
+    fn a_proof_for_one_connection_is_none_for_the_other() {
+        let (phone, challenge) = PhoneHandshake::start_on(Channel::Data, "phone-1");
+        let (_, hello) = PcHandshake::answer(&challenge, "phone-1", "pc-1", KEY).unwrap();
+        let refusal = phone.finish(&hello, |_| Some(KEY)).err().unwrap();
+        assert_eq!(refusal, Hand::Error { code: codes::BAD_PROOF.into(), retry_after: None });
     }
 
     #[test]

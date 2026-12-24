@@ -1,18 +1,18 @@
 # Remote Link
 
-Remote Link keeps a phone and a saved PC linked when they are on different networks: notifications, replies, the clipboard, battery, ring, the PC's sound on the phone and the phone's screen on the PC. It is off until you turn it on for a pair. At home nothing goes through a server.
+Remote Link keeps a phone and a saved PC linked when they are on different networks: notifications, replies, the clipboard, battery, ring, calls, music controls, web pages, the PC's sound on the phone and the phone's screen on the PC. It is off until you turn it on for a pair. At home nothing goes through a server.
 
 ## Turn it on
 
 Save the PC first, on a network you trust: the first connection carries the key the two then share.
 
-1. With both on the same network, open **Phones** in the desktop app, open the phone's options and press **Turn on** beside **Remote Link**. Or do it on the phone, under **Settings > Saved PCs**.
+1. With both on the same network, open the phone's page in the desktop app and press **Turn on** beside **Remote Link** in its options. Or do it on the phone: open **PCs** and then the options of the PC.
 2. Lumen shows a short code. Press **Copy and open GitHub**, sign in there and type the code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.
 3. The other device follows by itself.
 
 To use another server, turn on **Use another server** on the PC or press **Another server** on the phone, and type its address. A server without GitHub sign-in needs a code from its owner.
 
-Turn the switch off to pause it. **Forget** on the phone ends the pairing and frees its place on the server, as soon as the server can be reached.
+Turn the switch off to pause it. **Forget this PC** on the phone ends the pairing and frees its place on the server, as soon as the server can be reached.
 
 ## Away from home
 
@@ -20,6 +20,8 @@ Turn the switch off to pause it. **Forget** on the phone ends the pairing and fr
 - The phone's screen opens from the PC while the phone shares it. The two try to reach each other directly, and use the server only when that fails. The picture is at most 720p at 30 frames a second, with up to 8 Mbps directly and 4 Mbps through the server. **Statistics** in the viewer shows which way it takes.
 - One PC can watch from away, and only while nobody watches on the phone's own network. The phone makes one picture for everyone, so a slow connection far away would spoil it for those at home.
 - Showing the PC's screen on the phone works on the local network only.
+- So do files, photos, folders and text messages, which need a direct connection for all they carry.
+- The phone can be the PC's mouse and keyboard on the local network only: Lumen takes neither from a server.
 - Pairing with the PIN works on the local network only.
 - The PC's sound on the phone arrives a little later than at home, because more of it is kept back against uneven connections.
 - A copied picture that is too large for the server stays on the device it was copied on.

@@ -95,6 +95,20 @@ pub struct Settings {
     pub ring: bool,
     /// Whether this phone may play a linked PC's sound, as its speaker.
     pub speaker: bool,
+    /// Whether linked PCs may put files in Lumen's folder in the downloads.
+    pub files: bool,
+    /// Whether a linked PC may open a web page here.
+    pub open_links: bool,
+    /// Whether linked PCs show what plays here, and may pause and skip it.
+    pub media: bool,
+    /// Whether linked PCs may look through the photos and videos.
+    pub photos: bool,
+    /// Whether linked PCs may look through the phone's folders, and put files there.
+    pub storage: bool,
+    /// Whether linked PCs may read and send text messages.
+    pub texts: bool,
+    /// Whether linked PCs hear of calls, and may answer, decline and start them.
+    pub calls: bool,
 
     /// Whether the Kotlin app's settings were brought over (done once).
     pub imported: bool,
@@ -129,12 +143,40 @@ impl Default for Settings {
             status: true,
             ring: true,
             speaker: true,
+            files: true,
+            open_links: true,
+            media: true,
+            // These also need Android's permission, which Lumen asks for when they are turned on.
+            photos: false,
+            storage: false,
+            texts: false,
+            calls: false,
             imported: false,
         }
     }
 }
 
 impl Settings {
+    /// What linked PCs are told this phone can do, as the settings are now.
+    pub fn features(&self) -> Vec<&'static str> {
+        use lumen_link::message::features::*;
+        let optional = [
+            (self.ring, RING),
+            (self.speaker, SPEAKER),
+            (self.speaker, SURROUND),
+            (self.files, FILES),
+            (self.open_links, LINKS),
+            (self.media, MEDIA),
+            (self.photos, PHOTOS),
+            (self.storage, STORAGE),
+            (self.texts, TEXTS),
+            (self.calls, CALLS),
+            (self.calls, DIAL),
+        ];
+        let always = [NOTIFICATIONS, CLIPBOARD, PICTURES, STATUS, AWAY];
+        always.into_iter().chain(optional.into_iter().filter(|(on, _)| *on).map(|(_, feature)| feature)).collect()
+    }
+
     /// Also checked when an automatic copy leaves the reconnect queue.
     pub fn sends_copy(&self, sensitive: bool) -> bool {
         self.link && self.clipboard && !(sensitive && self.clipboard_skip_sensitive)
@@ -383,7 +425,7 @@ fn is_device_id(text: &str) -> bool {
 }
 
 /// A random UUID (version 4), the form the Kotlin app used.
-fn new_device_id() -> String {
+pub fn new_device_id() -> String {
     let mut bytes = [0u8; 16];
     crate::gate::random(&mut bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -395,6 +437,18 @@ fn new_device_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_reads_the_phone_is_off_until_it_is_turned_on() {
+        use lumen_link::message::features::*;
+        let mut settings = Settings::default();
+        let can = settings.features();
+        assert!([FILES, LINKS, MEDIA].iter().all(|feature| can.contains(feature)));
+        assert!([PHOTOS, STORAGE, TEXTS, CALLS, DIAL].iter().all(|feature| !can.contains(feature)));
+        settings.photos = true;
+        settings.files = false;
+        assert!(settings.features().contains(&PHOTOS) && !settings.features().contains(&FILES));
+    }
 
     #[test]
     fn a_new_store_has_an_id_and_a_pin() {

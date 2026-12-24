@@ -1,6 +1,6 @@
 [package]
 name = "lumen-kit"
-version = "1.8.0"
+version = "1.9.0"
 description = "What Lumen's windows share: drawing with the graphics card, the window frame, the theme and the controls"
 license = "GPL-3.0-only"
 edition = "2021"

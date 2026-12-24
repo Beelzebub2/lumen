@@ -132,6 +132,7 @@ pub enum Command {
     Close,
 }
 
+#[derive(Clone)]
 pub struct VideoFrame {
     pub data: Arc<[u8]>,
     pub time_100ns: i64,
@@ -140,6 +141,7 @@ pub struct VideoFrame {
     pub arrived: Instant,
 }
 
+#[derive(Clone)]
 pub struct AudioPacket {
     pub data: Arc<[u8]>,
     pub time_100ns: i64,

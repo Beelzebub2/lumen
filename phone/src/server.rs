@@ -98,6 +98,7 @@ async fn udp_discovery(core: &'static Core) {
 enum Route {
     Signal,
     Link,
+    Data,
 }
 
 struct Request {
@@ -130,6 +131,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
         let (route, limit) = match path.as_str() {
             "/signal" => (Route::Signal, 256 * 1024),
             lumen_link::PATH => (Route::Link, lumen_link::MAX_MESSAGE + 1024),
+            lumen_link::data::PATH => (Route::Data, lumen_link::MAX_MESSAGE + 1024),
             _ => return respond(&mut stream, "404 Not Found", "text/plain", b"").await,
         };
         let key = request.header("sec-websocket-key").ok_or("no websocket key")?;
@@ -143,6 +145,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
         match route {
             Route::Signal => crate::signal::viewer(socket, remote, core).await,
             Route::Link => crate::link::serve(socket, remote, core).await,
+            Route::Data => crate::shelf::serve(socket, remote, core).await,
         }
         return Ok(());
     }

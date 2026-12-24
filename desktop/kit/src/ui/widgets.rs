@@ -1,5 +1,6 @@
-//! Lumen's controls, drawn to match the web pages: amber primary buttons, hairline ghost buttons, icon buttons,
-//! a switch and a tick box. Each shows a visible amber ring while it has keyboard focus.
+//! Lumen's controls: amber primary buttons, quiet buttons a tone lighter than what they stand on, icon buttons, a
+//! switch, a tick box and the tiles that stand for what a phone and a PC share. Each shows a visible amber ring while
+//! it has keyboard focus.
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Mesh, Painter, Pos2, Rect,
@@ -7,12 +8,24 @@ use egui::{
 };
 
 use super::icons::{self, Icon};
+use super::pulse;
 use super::theme::{self, *};
+
+/// How strong text that matters less is on a coloured ground, where [`MUTED`] would look dirty.
+pub const QUIET: f32 = 0.82;
+
+/// What stands on a coloured ground, such as a phone's [sky](super::sky), lets it through.
+pub fn glass(strength: f32) -> Color32 {
+    Color32::from_white_alpha((strength * 255.0).round() as u8)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
+    /// A quiet button.
     Ghost,
+    /// A quiet button on a coloured ground.
+    Glass,
     /// A primary button for something that removes, such as Uninstall.
     Danger,
 }
@@ -31,13 +44,15 @@ pub struct Look {
 impl Look {
     /// The full-width buttons of the PIN and status cards.
     pub fn large(kind: Kind) -> Look {
-        let font = if kind == Kind::Ghost { theme::regular(14.5) } else { theme::semibold(15.0) };
-        Look { kind, height: if kind == Kind::Ghost { 46.0 } else { 50.0 }, radius: 14, font, padding: 18.0, min_width: 0.0 }
+        let quiet = matches!(kind, Kind::Ghost | Kind::Glass);
+        let font = if quiet { theme::medium(14.5) } else { theme::semibold(15.0) };
+        Look { kind, height: if quiet { 46.0 } else { 50.0 }, radius: 14, font, padding: 18.0, min_width: 0.0 }
     }
 
     /// The buttons in the phone list and footer.
     pub fn small(kind: Kind) -> Look {
-        let font = if kind == Kind::Ghost { theme::medium(13.5) } else { theme::semibold(13.5) };
+        let quiet = matches!(kind, Kind::Ghost | Kind::Glass);
+        let font = if quiet { theme::medium(13.5) } else { theme::semibold(13.5) };
         Look { kind, height: 36.0, radius: 11, font, padding: 16.0, min_width: 72.0 }
     }
 }
@@ -75,7 +90,7 @@ pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, lo
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.2));
     let pressed = enabled && response.is_pointer_button_down_on();
-    let rect = if pressed { shrink(rect, if look.kind == Kind::Ghost { 0.97 } else { 0.98 }) } else { rect };
+    let rect = if pressed { shrink(rect, if look.kind == Kind::Primary { 0.98 } else { 0.97 }) } else { rect };
     let radius = CornerRadius::same(look.radius);
     let painter = ui.painter();
     let color = match look.kind {
@@ -92,9 +107,12 @@ pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, lo
             if enabled { ON_DANGER } else { ON_DANGER.gamma_multiply(0.6) }
         }
         Kind::Ghost => {
-            painter.rect_filled(rect, radius, RAISED.gamma_multiply(hover));
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+            painter.rect_filled(rect, radius, mix(RAISED, HIGH, hover.max(if pressed { 1.0 } else { 0.0 })).gamma_multiply(if enabled { 1.0 } else { 0.6 }));
             if enabled { TEXT } else { TEXT.gamma_multiply(0.45) }
+        }
+        Kind::Glass => {
+            painter.rect_filled(rect, radius, glass(0.13 + 0.07 * hover));
+            if enabled { TEXT } else { TEXT.gamma_multiply(0.5) }
         }
     };
     let galley = painter.layout_no_wrap(label.to_string(), look.font.clone(), color);
@@ -121,7 +139,7 @@ pub struct IconLook {
     pub icon: f32,
     pub radius: u8,
     pub stroke: f32,
-    /// A hairline around it, as on the search button above the phones.
+    /// A ground of its own while it rests, as on the search button above the phones.
     pub border: bool,
     pub danger: bool,
     /// Lit, for a button that toggles something on.
@@ -157,11 +175,12 @@ pub fn icon_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, look: IconLook,
     } else {
         (RAISED, mix(MUTED, TEXT, hover))
     };
-    let fill = if look.on { fill } else { fill.gamma_multiply(hover) };
+    let fill = match (look.on, look.border) {
+        (true, _) => fill,
+        (_, true) => mix(RAISED, HIGH, hover),
+        _ => fill.gamma_multiply(hover),
+    };
     painter.rect_filled(shape, radius, fill);
-    if look.border {
-        painter.rect_stroke(shape, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
-    }
     let icon_rect = Rect::from_center_size(shape.center(), vec2(look.icon, look.icon));
     icons::paint(painter, icon_rect, icon, color, look.stroke * look.icon / icon.view());
     focus_ring(ui, &response, rect, look.radius);
@@ -174,20 +193,19 @@ pub fn action_width(ui: &Ui, label: &str) -> f32 {
     (13.0 + 18.0 + 8.0 + galley.size().x + 15.0).ceil()
 }
 
-/// A ghost button with an icon before its label; lit while `on`.
+/// A quiet button with an icon before its label, for a coloured ground; amber while `on`.
 pub fn action_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, label: &str, on: bool, hint: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
     let lit = ui.ctx().animate_bool_with_time(id.with("on"), on, theme::motion(0.2));
     let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.97) } else { rect };
-    let radius = CornerRadius::same(11);
     let painter = ui.painter();
-    painter.rect_filled(shape, radius, mix(RAISED.gamma_multiply(hover), HIGH, lit));
-    painter.rect_stroke(shape, radius, Stroke::new(1.0, mix(HAIRLINE, AMBER.gamma_multiply(0.35), lit)), StrokeKind::Inside);
+    painter.rect_filled(shape, CornerRadius::same(11), mix(glass(0.13 + 0.07 * hover), mix(AMBER, AMBER_HOVER, hover), lit));
+    let color = mix(TEXT, ON_AMBER, lit);
     let mark = Rect::from_center_size(pos2(shape.min.x + 13.0 + 9.0, shape.center().y), vec2(18.0, 18.0));
-    icons::paint(painter, mark, icon, mix(mix(MUTED, TEXT, hover), AMBER, lit), 1.8 * 18.0 / icon.view());
-    painter.text(pos2(mark.max.x + 8.0, shape.center().y), Align2::LEFT_CENTER, label, theme::medium(13.5), TEXT);
+    icons::paint(painter, mark, icon, color, 1.8 * 18.0 / icon.view());
+    painter.text(pos2(mark.max.x + 8.0, shape.center().y), Align2::LEFT_CENTER, label, theme::medium(13.5), color);
     focus_ring(ui, &response, rect, 11);
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     if hint.is_empty() {
@@ -197,19 +215,190 @@ pub fn action_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, label: &str, 
     }
 }
 
-/// A square button whose chevron points down, and turns up while what it opens is `open`.
-pub fn disclosure(ui: &mut Ui, id: Id, rect: Rect, open: bool, label: &str) -> Response {
+/// A switch filling `track`. `t` is how far on it is, `fade` how strong it is drawn.
+pub fn switch(painter: &Painter, track: Rect, t: f32, fade: f32) {
+    let (wide, tall) = (track.width(), track.height());
+    painter.rect_filled(track, CornerRadius::same((tall / 2.0) as u8), mix(HIGH, AMBER, t).gamma_multiply(fade));
+    // The knob grows as it goes over.
+    let knob = pos2(track.min.x + tall / 2.0 + (wide - tall) * t, track.center().y);
+    painter.circle_filled(knob, tall * (0.3 + 0.07 * t), mix(MUTED, ON_AMBER, t).gamma_multiply(fade));
+}
+
+/// What a [`tile`] has in its upper corner.
+#[derive(Clone, Copy)]
+pub enum Corner {
+    Nothing,
+    /// A switch, and whether it is on.
+    Switch(bool),
+    /// What pressing the tile does.
+    Mark(&'static Icon),
+}
+
+/// What was pressed on a [`tile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// The tile itself.
+    Tile,
+    /// The switch in its corner.
+    Switch,
+}
+
+/// One thing a phone and a PC share: what it is, how it is doing, and a switch or what pressing it does.
+pub struct Tile<'a> {
+    pub icon: &'static Icon,
+    pub title: &'a str,
+    pub state: &'a str,
+    pub corner: Corner,
+    /// It is on: the tile is warm, and its icon amber.
+    pub on: bool,
+    /// The one thing to do now: the whole tile is amber.
+    pub primary: bool,
+    pub enabled: bool,
+    /// Drawn for a thumb rather than a mouse.
+    pub touch: bool,
+}
+
+/// How tall a tile is.
+pub fn tile_height(touch: bool) -> f32 {
+    if touch { 136.0 } else { 118.0 }
+}
+
+pub fn tile(ui: &mut Ui, id: Id, rect: Rect, tile: &Tile) -> Option<Pressed> {
+    let (pad, badge, icon, radius, title, state) = if tile.touch { (16.0, 44.0, 23.0, 26, 16.5, 13.5) } else { (15.0, 36.0, 19.0, 18, 14.5, 12.5) };
+    let sense = if tile.enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, tile.enabled, format!("{}: {}", tile.title, tile.state)));
+    let ctx = ui.ctx().clone();
+    let on = theme::ease(ctx.animate_bool_with_time(id.with("on"), tile.on, theme::motion(0.3)));
+    let first = theme::ease(ctx.animate_bool_with_time(id.with("primary"), tile.primary, theme::motion(0.3)));
+    let hover = ctx.animate_bool_with_time(id.with("hover"), tile.enabled && response.hovered(), theme::motion(0.15));
+    let pressed = tile.enabled && response.is_pointer_button_down_on();
+    let fade = if tile.enabled { 1.0 } else { 0.5 };
+    let shape = if pressed { shrink(rect, 0.98) } else { rect };
+    let painter = ui.painter();
+    let ground = mix(mix(SURFACE, WARM, on), mix(RAISED, mix(WARM, AMBER, 0.12), on), hover);
+    painter.rect_filled(shape, CornerRadius::same(radius), mix(ground, mix(AMBER, AMBER_HOVER, hover), first));
+
+    let mark = Rect::from_min_size(shape.min + vec2(pad, pad), vec2(badge, badge));
+    painter.circle_filled(mark.center(), badge / 2.0, mix(mix(HIGH, AMBER, on), ON_AMBER, first).gamma_multiply(fade));
+    let color = mix(mix(TEXT, ON_AMBER, on), AMBER, first);
+    icons::paint(painter, Rect::from_center_size(mark.center(), vec2(icon, icon)), tile.icon, color.gamma_multiply(fade), 1.7 * icon / 24.0);
+
+    let width = shape.width() - 2.0 * pad;
+    let short = |text: &str, font: FontId, color: Color32, rows: usize| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
+        job.wrap.max_rows = rows;
+        painter.layout_job(job)
+    };
+    // What a resting tile says stays readable: it tells why it rests.
+    let said = mix(mix(MUTED, TEXT, 0.35 * on), mix(ON_AMBER, AMBER, 0.2), first).gamma_multiply(fade.max(0.85));
+    let said = short(tile.state, theme::regular(state), said, 2);
+    let name = short(tile.title, theme::semibold(title), mix(TEXT, ON_AMBER, first).gamma_multiply(fade), 1);
+    let bottom = shape.max.y - pad + 1.0;
+    let top = bottom - said.size().y;
+    let name_at = pos2(shape.min.x + pad, top - 2.0 - name.size().y);
+    painter.galley(pos2(shape.min.x + pad, top), said, MUTED);
+    painter.galley(name_at, name, TEXT);
+    focus_ring(ui, &response, rect, radius);
+
+    let mut result = None;
+    match tile.corner {
+        Corner::Nothing => {}
+        Corner::Mark(icon) => {
+            let at = Rect::from_center_size(pos2(shape.max.x - pad - badge * 0.3, mark.center().y), vec2(badge, badge) * 0.5);
+            icons::paint(ui.painter(), at, icon, mix(mix(MUTED, AMBER, on), ON_AMBER, first).gamma_multiply(fade), 1.7 * at.width() / icon.view());
+        }
+        Corner::Switch(value) => {
+            let size = if tile.touch { vec2(50.0, 30.0) } else { vec2(36.0, 20.0) };
+            let track = Rect::from_center_size(pos2(shape.max.x - pad - size.x / 2.0, mark.center().y), size);
+            let id = id.with("switch");
+            // Larger than it looks, so a thumb finds it.
+            let reach = if tile.touch { track.expand2(vec2(10.0, 12.0)) } else { track.expand(8.0) };
+            let response = ui.interact(reach, id, sense);
+            response.widget_info(|| WidgetInfo::selected(Role::Switch, tile.enabled, value, tile.title));
+            let t = theme::ease(ctx.animate_bool_with_time(id.with("on"), value, theme::motion(0.25)));
+            switch(ui.painter(), track, t, if tile.enabled { 1.0 } else { 0.4 });
+            focus_ring(ui, &response, track, (size.y / 2.0) as u8);
+            if tile.enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                result = Some(Pressed::Switch);
+            }
+        }
+    }
+    if tile.enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        result = result.or(Some(Pressed::Tile));
+    }
+    result
+}
+
+/// A few choices side by side in `bar`, one of them picked. Returns the one picked now, when it changed.
+pub fn segments(ui: &mut Ui, id: Id, bar: Rect, options: &[&str], current: usize, size: f32, enabled: bool) -> Option<usize> {
+    const INSET: f32 = 3.0;
+    let fade = if enabled { 1.0 } else { 0.45 };
+    let round = (bar.height() * 0.3) as u8;
+    ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
+    let cell = vec2((bar.width() - 2.0 * INSET) / options.len().max(1) as f32, bar.height() - 2.0 * INSET);
+    let place = |at: f32| Rect::from_min_size(bar.min + vec2(INSET + cell.x * at, INSET), cell);
+    // The highlight slides to the picked option.
+    let at = ui.ctx().animate_value_with_time(id.with("at"), current as f32, theme::motion(0.22));
+    ui.painter().rect_filled(place(at), CornerRadius::same(round - INSET as u8), AMBER.gamma_multiply(fade));
+    let mut picked = None;
+    for (index, option) in options.iter().enumerate() {
+        let cell = place(index as f32);
+        let response = ui.interact(cell, id.with(index), if enabled { Sense::click() } else { Sense::hover() });
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, index == current, *option));
+        // Dark on the highlight while it is there, also as it slides past.
+        let color = mix(MUTED, ON_AMBER, 1.0 - (at - index as f32).abs());
+        let font = if index == current { theme::semibold(size) } else { theme::medium(size) };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *option, font, color.gamma_multiply(fade));
+        focus_ring(ui, &response, cell, 9);
+        if enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() && index != current {
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+/// A painter for the light around what starts at `top`. It shines past the edge of what scrolls, as far as `within`,
+/// and goes out as its source scrolls away.
+pub fn light(ui: &Ui, top: f32, within: Rect) -> Painter {
+    let mut painter = ui.painter().clone();
+    let hidden = ui.clip_rect().min.y - top;
+    painter.multiply_opacity(1.0 - (hidden / 70.0).clamp(0.0, 1.0));
+    painter.set_clip_rect(within);
+    painter
+}
+
+/// A small label on a coloured ground: an icon and a few words. Returns how wide it is.
+pub fn chip(painter: &Painter, at: Pos2, icon: Option<&Icon>, label: &str) -> f32 {
+    const TALL: f32 = 28.0;
+    let galley = painter.layout_no_wrap(label.to_string(), theme::medium(12.5), TEXT);
+    let lead = if icon.is_some() { 20.0 } else { 0.0 };
+    let rect = Rect::from_min_size(at, vec2(11.0 + lead + galley.size().x + 12.0, TALL));
+    painter.rect_filled(rect, CornerRadius::same(14), glass(0.12));
+    if let Some(icon) = icon {
+        let mark = Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(15.0, 15.0));
+        icons::paint(painter, mark, icon, TEXT, 1.2);
+    }
+    painter.galley(pos2(rect.min.x + 11.0 + lead, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+    rect.width()
+}
+
+/// A square button whose chevron points down, and turns up while what it opens is `open`. `kind` is what it stands on:
+/// [`Kind::Glass`] for a coloured ground, or a card.
+pub fn disclosure(ui: &mut Ui, id: Id, rect: Rect, open: bool, kind: Kind, label: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, open, label));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
     let turned = theme::ease(ui.ctx().animate_bool_with_time(id.with("open"), open, theme::motion(0.24)));
     let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.92) } else { rect };
     let painter = ui.painter();
-    painter.rect_filled(shape, CornerRadius::same(11), RAISED.gamma_multiply(hover.max(turned)));
+    let lit = hover.max(turned);
+    let fill = if kind == Kind::Glass { glass(0.13 + 0.07 * lit) } else { mix(RAISED, HIGH, lit) };
+    painter.rect_filled(shape, CornerRadius::same((rect.height() * 0.31) as u8), fill);
     let center = shape.center();
     let dip = 2.25 * (1.0 - 2.0 * turned);
     let points = vec![center + vec2(-4.5, -dip), center + vec2(0.0, dip), center + vec2(4.5, -dip)];
-    painter.line(points, Stroke::new(1.6, mix(MUTED, TEXT, hover.max(turned))));
+    painter.line(points, Stroke::new(1.6, mix(MUTED, TEXT, lit)));
     focus_ring(ui, &response, rect, 11);
     response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
 }
@@ -257,9 +446,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
     let track = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 10.0), vec2(36.0, 20.0));
     let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::same(10), mix(HIGH, AMBER, t));
-    let thumb = pos2(track.min.x + 10.0 + 16.0 * t, track.center().y);
-    painter.circle_filled(thumb, 7.0, mix(MUTED, ON_AMBER, t));
+    switch(painter, track, t, 1.0);
     painter.galley(pos2(track.max.x + 12.0, rect.center().y - galley.size().y / 2.0), galley, mix(MUTED, TEXT, hover));
     focus_ring(ui, &response, track, 10);
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -309,22 +496,25 @@ pub fn remember(ui: &mut Ui, on: &mut bool, label: &str, note: &str, width: f32)
 
 /// A 2 px amber glow sweeping along `rect` while something runs. Without animations it rests as a faint line.
 pub fn scan(ui: &Ui, rect: Rect, period: f64, width: f32) {
-    let painter = ui.painter_at(rect);
     if theme::motion(1.0) == 0.0 {
-        painter.rect_filled(rect, CornerRadius::ZERO, AMBER.gamma_multiply(0.35));
+        ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, AMBER.gamma_multiply(0.35));
         return;
     }
-    let time = ui.input(|input| input.time);
-    let phase = ((time % period) / period) as f32;
-    let travel = rect.width() * (1.0 + width) + rect.width() * width;
-    let left = rect.min.x - rect.width() * width + theme::ease_out(phase) * travel;
-    let glow = Rect::from_min_size(pos2(left, rect.min.y), vec2(rect.width() * width, rect.height()));
-    gradient_h(&painter, glow, &[(0.0, Color32::TRANSPARENT), (0.5, AMBER), (1.0, Color32::TRANSPARENT)]);
-    ui.ctx().request_repaint();
+    pulse::mesh(ui, rect, pulse::SMOOTH, move |time| {
+        let phase = ((time % period) / period) as f32;
+        let travel = rect.width() * (1.0 + width) + rect.width() * width;
+        let left = rect.min.x - rect.width() * width + theme::ease_out(phase) * travel;
+        let glow = Rect::from_min_size(pos2(left, rect.min.y), vec2(rect.width() * width, rect.height()));
+        gradient_h_mesh(glow, &[(0.0, Color32::TRANSPARENT), (0.5, AMBER), (1.0, Color32::TRANSPARENT)])
+    });
 }
 
 /// Fills `rect` with a left-to-right gradient through `stops` (position 0..1, colour).
 pub fn gradient_h(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    painter.add(gradient_h_mesh(rect, stops));
+}
+
+fn gradient_h_mesh(rect: Rect, stops: &[(f32, Color32)]) -> Mesh {
     let mut mesh = Mesh::default();
     for (index, (at, color)) in stops.iter().enumerate() {
         let x = rect.min.x + rect.width() * at;
@@ -336,7 +526,7 @@ pub fn gradient_h(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
             mesh.add_triangle(base + 1, base + 3, base + 2);
         }
     }
-    painter.add(mesh);
+    mesh
 }
 
 /// Fills `rect` with a top-to-bottom gradient through `stops`.
@@ -381,6 +571,11 @@ pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
 
 /// A thin circle in the colours `color` gives for each place on it.
 pub fn ring(painter: &Painter, center: Pos2, radius: f32, color: impl Fn(Pos2) -> Color32) {
+    painter.add(ring_mesh(center, radius, color));
+}
+
+/// The triangles that [`ring`] draws, always as many.
+pub fn ring_mesh(center: Pos2, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
     const AROUND: u32 = 96;
     let mut mesh = Mesh::default();
     for step in 0..AROUND {
@@ -396,7 +591,7 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, color: impl Fn(Pos2) -
             mesh.add_triangle(here + side + 1, next + side + 1, next + side);
         }
     }
-    painter.add(mesh);
+    mesh
 }
 
 /// Fills a rounded rectangle with the colours `color` gives for each place in it, both from 0 to 1 (left to
@@ -435,17 +630,12 @@ pub fn gradient_rounded(painter: &Painter, rect: Rect, radius: f32, color: impl 
 
 /// A dot that breathes, like the live badge. Steady without animations.
 pub fn live_dot(ui: &Ui, center: Pos2, radius: f32) {
-    let alpha = if theme::motion(1.0) == 0.0 {
-        1.0
-    } else {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        let time = ui.input(|input| input.time);
-        let phase = ((time % 1.6) / 1.6) as f32;
-        // ease-in-out between 1 and 0.35 and back.
-        let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-        1.0 - 0.65 * wave
-    };
-    ui.painter().circle_filled(center, radius, LIVE.gamma_multiply(alpha));
+    if theme::motion(1.0) == 0.0 {
+        ui.painter().circle_filled(center, radius, LIVE);
+        return;
+    }
+    // ease-in-out between 1 and 0.35 and back.
+    pulse::circle(ui, center, radius, LIVE, |time| 1.0 - 0.65 * pulse::wave(time, 1.6));
 }
 
 /// A volume slider: a thin track, amber up to the value, and a round thumb that grows a little under the

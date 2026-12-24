@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::Door;
-use lumen_link::message::features;
+use lumen_link::message::{features, Command};
 use lumen_link::relay::Role;
 use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
@@ -22,6 +22,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
+use crate::sync::data;
 
 /// How long a phone that can also be reached through a server has to answer on the local network.
 const LOCAL_PROBE: Duration = Duration::from_millis(800);
@@ -215,9 +216,34 @@ pub struct Links {
     stirred: Notify,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
     pc_id: String,
-    hello: Hello,
+    offers: Mutex<Offers>,
     sound: Arc<PcSound>,
 }
+
+/// What this PC says about itself and what it can do for phones.
+#[derive(Clone, PartialEq)]
+struct Offers {
+    hello: Hello,
+    commands: Vec<Command>,
+}
+
+impl Offers {
+    /// What to tell a phone; `far` when it is on another network, where some of it doesn't work.
+    fn messages(&self, far: bool) -> Vec<Message> {
+        let mut hello = self.hello.clone();
+        hello.features.retain(|feature| !far || features::goes_far(feature));
+        let takes_commands = hello.can(features::REMOTE);
+        let mut messages = vec![Message::Hello(hello)];
+        if takes_commands {
+            messages.push(Message::Commands { commands: self.commands.clone() });
+        }
+        messages
+    }
+}
+
+/// What every PC with this Lumen can do, whatever the settings.
+const ALWAYS: [&str; 7] =
+    [features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::RING, features::SPEAKER, features::AWAY];
 
 impl Links {
     pub fn start(
@@ -232,17 +258,7 @@ impl Links {
             model: String::new(),
             system: crate::system::NAME.into(),
             app: env!("CARGO_PKG_VERSION").into(),
-            features: [
-                features::NOTIFICATIONS,
-                features::CLIPBOARD,
-                features::PICTURES,
-                features::STATUS,
-                features::RING,
-                features::SPEAKER,
-                features::REMOTE,
-            ]
-            .map(String::from)
-            .to_vec(),
+            features: ALWAYS.map(String::from).to_vec(),
             look: None,
         };
         let links = Arc::new(Links {
@@ -255,7 +271,7 @@ impl Links {
             events,
             pc_id: store.get().pc_id,
             store,
-            hello,
+            offers: Mutex::new(Offers { hello, commands: Vec::new() }),
             sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
@@ -467,7 +483,8 @@ impl Links {
 
     /// Pairs this PC with a phone over `/link` using the 6-digit PIN without screen sharing.
     pub async fn pair(&self, phone_id: &str, address: &str, pin: &str) -> Result<String, PairError> {
-        pair_with(phone_id, address, pin, &self.pc_id, &self.hello.name).await
+        let name = self.offers.lock().unwrap().hello.name.clone();
+        pair_with(phone_id, address, pin, &self.pc_id, &name).await
     }
 
     fn update(&self, phone: &str, change: impl FnOnce(&mut PhoneLink)) {
@@ -618,8 +635,9 @@ impl Links {
             link.limited &= remote;
         });
         let limited = self.get(phone).is_some_and(|link| link.limited);
-        let wants = *self.wants.lock().unwrap();
-        for message in [Message::Hello(self.hello.clone()), Message::Wants(wants)] {
+        let mut first = self.offers.lock().unwrap().messages(remote);
+        first.push(Message::Wants(*self.wants.lock().unwrap()));
+        for message in first {
             send(&mut ws, &mut session, &message).await?;
         }
         // This PC's sound, while the phone is its speaker.
@@ -667,11 +685,15 @@ impl Links {
                                 }
                             }
                             // The person turned on Remote Link on the phone. Never taken through a server.
-                            Ok(Message::Remote { server, code }) if !remote => self.join(phone, server, code),
+                            Ok(Message::Away { server, code }) if !remote => self.join(phone, server, code),
                             Ok(Message::Screen { data }) => {
                                 if let Some(screen) = self.slots.lock().unwrap().get(phone).and_then(|slot| slot.screen.as_ref()) {
                                     let _ = screen.send(data);
                                 }
+                            }
+                            // This PC never offers that so far away.
+                            Ok(Message::Remote(_) | Message::Run { .. }) if remote => {
+                                log::warn!("Phone {phone} asked to control this PC through a server; ignored");
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
                             Ok(message) => (self.events)(LinkEvent::Message { phone: phone.to_string(), message }),
@@ -770,12 +792,12 @@ impl Links {
     }
 
     fn hand_over(&self, phone: &str) {
-        if !self.get(phone).is_some_and(|link| !link.remote && link.can(features::REMOTE)) {
+        if !self.get(phone).is_some_and(|link| !link.remote && link.can(features::AWAY)) {
             return;
         }
         let Some(partner) = self.partners.lock().unwrap().remove(phone) else { return };
         if partner.made.elapsed() < PARTNER_CODE_LASTS {
-            self.send(phone, Message::Remote { server: partner.server, code: partner.code });
+            self.send(phone, Message::Away { server: partner.server, code: partner.code });
         }
     }
 
@@ -812,6 +834,23 @@ impl Links {
             .count()
     }
 
+    /// Tells every phone what this PC can do for it besides the usual, and what the phone may run here, when that
+    /// changed.
+    pub fn set_offers(&self, features: &[&str], commands: Vec<Command>) {
+        let mut current = self.offers.lock().unwrap();
+        let features = ALWAYS.iter().chain(features).map(|feature| feature.to_string()).collect();
+        let offers = Offers { hello: Hello { features, ..current.hello.clone() }, commands };
+        if *current != offers {
+            *current = offers.clone();
+            drop(current);
+            for (phone, link) in self.linked() {
+                for message in offers.messages(link.remote) {
+                    self.send(&phone, message);
+                }
+            }
+        }
+    }
+
     /// Tells every phone what this PC wants sent, when that changed.
     pub fn set_wants(&self, wants: Wants) {
         let mut current = self.wants.lock().unwrap();
@@ -820,6 +859,13 @@ impl Links {
             drop(current);
             self.broadcast(&Message::Wants(wants));
         }
+    }
+
+    /// How to open a data connection to `phone`, while it is linked on this network.
+    pub fn door(&self, phone: &str) -> Option<data::Door> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.get(phone).filter(|slot| slot.link.state == State::Linked && !slot.link.remote)?;
+        Some(data::Door { phone: phone.into(), address: slot.address.clone()?, key: lumen_link::link_key(&slot.key)?, pc: self.pc_id.clone() })
     }
 
     pub fn get(&self, phone: &str) -> Option<PhoneLink> {
@@ -875,7 +921,7 @@ async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut
     }
 }
 
-fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
+pub(super) fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
     match frame {
         Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|_| "the phone sent an unreadable handshake".to_string()),
         Some(Ok(_)) => Err("the phone sent an unexpected handshake frame".into()),
@@ -994,7 +1040,7 @@ mod tests {
             stirred: Notify::new(),
             events: Arc::new(|_| {}),
             pc_id: "pc-1234567890123456".into(),
-            hello: Hello::default(),
+            offers: Mutex::new(Offers { hello: Hello::default(), commands: Vec::new() }),
             sound: PcSound::new(),
         });
         let (tx, mut rx) = unbounded_channel();

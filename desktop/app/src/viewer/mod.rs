@@ -10,7 +10,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Event as InputEvent, Id, Key, Margin, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Event as InputEvent, Id, Key, Rect, Sense, Stroke, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -19,13 +19,16 @@ use winit::window::{Fullscreen, Window, WindowLevel};
 use crate::discovery::Phone;
 use crate::gfx::video::Frame;
 use crate::media::h264;
+use crate::media::recorder::{Recorded, Recorder};
 use crate::media::sound::{Layout, Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Path, Route, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
+use crate::scene;
 use crate::shared::Shared;
 use crate::store::is_hex;
 use crate::sync::link::State as LinkState;
 use crate::ui::icons::{self, Icon};
+use crate::ui::pulse;
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, IconLook, Kind, Look};
@@ -36,12 +39,20 @@ use decode::{Counters, Picture};
 /// The title bar's height, and the strip of controls beside a docked picture (--title and --strip in CSS).
 const TITLE: f32 = 40.0;
 const STRIP: f32 = 52.0;
+/// What stands over the picture.
+const FLOATING: Color32 = Color32::from_rgba_unmultiplied_const(26, 24, 21, 232);
 const PIN_LENGTH: usize = 6;
 /// Floating controls hide when the mouse rests this long.
 const IDLE_AFTER: Duration = Duration::from_millis(2600);
+/// How often to look whether the speakers went away.
+const SPEAKERS_EVERY: Duration = Duration::from_millis(250);
 /// After the phone says hello, the picture should follow within this long.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const TOAST_FOR: Duration = Duration::from_millis(1800);
+/// Longer words stay a little longer.
+fn toast_for(message: &str) -> Duration {
+    TOAST_FOR + Duration::from_millis(45) * message.chars().count().saturating_sub(30).min(100) as u32
+}
 /// The last picture stays this long while the window changes from the internet to the local network.
 const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -73,23 +84,32 @@ enum Message {
     Event(Event),
     Ended(End),
     Saved(Result<std::path::PathBuf, String>),
+    /// The recording with this number is written.
+    Recorded(u64, Recorded),
     /// What the system's picker returned: a screen or window to show on the phone, or `None` when it was closed.
     Picked(Option<capture::Item>),
 }
 
-/// Hands the session's video to the decoder thread.
+/// Hands the session's video to the decoder thread, and to the recorder while there is one.
 struct Sink {
     video: std::sync::mpsc::SyncSender<VideoFrame>,
     sound: Arc<Player>,
+    recorder: Arc<Mutex<Option<Recorder>>>,
 }
 
 impl Media for Sink {
     fn video(&self, frame: VideoFrame) {
+        if let Some(recorder) = self.recorder.lock().unwrap().as_ref() {
+            recorder.picture(&frame);
+        }
         // A full queue means the decoder fell far behind; dropping here asks for a keyframe further on.
         let _ = self.video.try_send(frame);
     }
 
     fn audio(&self, packet: AudioPacket) {
+        if let Some(recorder) = self.recorder.lock().unwrap().as_ref() {
+            recorder.sound(&packet);
+        }
         self.sound.push(Layout::Stereo, &packet.data);
     }
 }
@@ -159,12 +179,18 @@ struct State {
     shape: Option<f32>,
     shown: u64,
     toast: Option<(String, Instant)>,
+    recorder: Arc<Mutex<Option<Recorder>>>,
+    /// The recording that goes on: its number, and when it began.
+    recording: Option<(u64, Instant)>,
+    recordings: u64,
     stats_open: bool,
     stats: Stats,
     meter: Meter,
     on_top: bool,
     last_activity: Instant,
     over_controls: bool,
+    /// When the floating controls hide, unless the mouse moves; none while they stay or are hidden already.
+    hide_at: Option<Instant>,
     display_hz: Option<f32>,
 
     sound: Arc<Player>,
@@ -248,12 +274,16 @@ impl Viewer {
             shape: None,
             shown: 0,
             toast: None,
+            recorder: Arc::default(),
+            recording: None,
+            recordings: 0,
             stats_open: false,
             stats: Stats::default(),
             meter: Meter::default(),
             on_top: false,
             last_activity: Instant::now(),
             over_controls: false,
+            hide_at: None,
             display_hz: None,
             sound: Player::new(),
             output: None,
@@ -290,6 +320,19 @@ impl Viewer {
         &self.state.phone_id
     }
 
+    /// Files were dropped on the phone's screen, and this many of them go to it.
+    pub fn dropped(&mut self, takes: bool, count: usize) {
+        let name = &self.state.name;
+        let words = match (takes, count) {
+            (false, _) => format!("{name} has to be linked and take files from your PCs, in its Lumen settings"),
+            (true, 0) => "There was no file in that".to_string(),
+            (true, 1) => format!("Sending 1 file to {name}"),
+            (true, count) => format!("Sending {count} files to {name}"),
+        };
+        self.state.toast(&words);
+        self.shell.redraw();
+    }
+
     /// The phone moved to another address (found again after a restart of its server).
     pub fn set_address(&mut self, address: &str) {
         self.state.address = address.to_string();
@@ -308,11 +351,17 @@ impl Viewer {
 
     pub fn draw(&mut self) {
         let window = Arc::clone(&self.shell.window);
-        self.state.update(&window);
+        let changed = self.state.update(&window);
+        let before = self.state.pictured();
         let frame = self.state.next_frame(&window);
-        let state = &mut self.state;
-        self.shell.draw(frame.as_ref(), |ui| state.ui(ui, &window));
-        if let Some(deadline) = self.state.next_deadline() {
+        // Most often only the picture is new, and the interface around it stays as it is.
+        let same = !changed && self.state.pictured() == before;
+        // The connection and the sound of a minimized window go on. Coming back is an event, which draws again.
+        if !(same && (self.shell.skip() || self.shell.draw_again(frame.as_ref()))) {
+            let state = &mut self.state;
+            self.shell.draw(frame.as_ref(), |ui| state.ui(ui, &window));
+        }
+        if let Some(deadline) = self.state.next_deadline(!self.shell.is_minimized()) {
             self.shell.repaint_at = Some(self.shell.repaint_at.map_or(deadline, |at| at.min(deadline)));
         }
     }
@@ -320,6 +369,8 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
+        // Lumen may be about to quit, and the recording is only a film once its end is written.
+        self.state.stop_recording(true);
         self.state.teardown();
     }
 }
@@ -378,7 +429,7 @@ impl State {
         let (video, frames) = std::sync::mpsc::sync_channel(240);
         self.sound.clear();
         self.sound_on = false;
-        let sound = Arc::clone(&self.sound);
+        let (sound, recorder) = (Arc::clone(&self.sound), Arc::clone(&self.recorder));
         *self.latest.lock().unwrap() = None;
         self.counters = Arc::new(Counters::default());
         self.meter = Meter::default();
@@ -401,7 +452,7 @@ impl State {
         let proxy = self.shared.proxy.clone();
         let events_proxy = proxy.clone();
         self.shared.runtime.spawn(async move {
-            let media: Arc<dyn Media> = Arc::new(Sink { video, sound });
+            let media: Arc<dyn Media> = Arc::new(Sink { video, sound, recorder });
             let end = session::run(
                 route,
                 credential,
@@ -421,6 +472,7 @@ impl State {
 
     /// Drops the current connection; its end is not reported.
     fn teardown(&mut self) {
+        self.stop_recording(false);
         self.generation += 1;
         self.moving = None;
         self.live_deadline = None;
@@ -442,13 +494,23 @@ impl State {
         }
     }
 
-    fn update(&mut self, window: &Window) {
+    /// Takes in what happened since the last frame; returns whether the interface may look different for it.
+    fn update(&mut self, window: &Window) -> bool {
+        let mut changed = false;
         while let Ok((generation, message)) = self.messages.1.try_recv() {
+            changed = true;
             match message {
                 Message::Saved(result) => match result {
                     Ok(_) => self.toast("Screenshot saved"),
                     Err(error) => self.toast(&format!("Could not save the screenshot: {error}")),
                 },
+                Message::Recorded(number, recorded) => {
+                    if self.recording.is_some_and(|(current, _)| current == number) {
+                        // It ended by itself, such as when the disk is full.
+                        self.stop_recording(false);
+                    }
+                    self.toast(&recorded_words(&recorded));
+                }
                 Message::Picked(item) => {
                     self.picking = false;
                     if generation == self.generation {
@@ -462,31 +524,39 @@ impl State {
         }
         let now = Instant::now();
         if self.retry_at.is_some_and(|at| now >= at) && !self.halted {
+            changed = true;
             self.connect();
         }
         if self.live_deadline.is_some_and(|at| now >= at) && !matches!(self.view, View::Live) {
+            changed = true;
             self.reconnect_soon();
         }
         if self.moving.is_some_and(|at| now >= at) {
+            changed = true;
             self.reconnect_soon();
         }
         if self.output.is_some() && self.sound.is_broken() && self.output_retry.is_none() {
             // Headphones unplugged or the default device changed: follow Windows to the new one.
+            changed = true;
             self.output = None;
             self.output_retry = Some(now + Duration::from_millis(500));
         }
         if self.presenter.as_ref().is_some_and(Presenter::is_closed) {
             // The window shown on the phone was closed.
+            changed = true;
             self.stop_presenting(true);
         }
         if self.output_retry.is_some_and(|at| now >= at) {
+            changed = true;
             self.output_retry = None;
             self.open_output();
         }
-        if self.toast.as_ref().is_some_and(|(_, at)| now >= *at + TOAST_FOR + Duration::from_millis(400)) {
+        if self.toast.as_ref().is_some_and(|(message, at)| now >= *at + toast_for(message) + Duration::from_millis(400)) {
+            changed = true;
             self.toast = None;
         }
         if let Some(until) = self.lock_until {
+            changed = true;
             if now >= until {
                 self.lock_until = None;
                 self.lock_ended = true;
@@ -496,6 +566,7 @@ impl State {
                 self.set_gate_message(&format!("Too many wrong PINs. Try again in {remaining} s."), true);
             }
         }
+        changed
     }
 
     fn on_event(&mut self, event: Event, window: &Window) {
@@ -638,8 +709,7 @@ impl State {
         let panel = panel.translate(vec2(8.0 * (1.0 - shown), 0.0));
         ui.scope(|ui| {
             ui.set_opacity(shown);
-            ui.painter().rect_filled(panel, CornerRadius::same(12), SURFACE);
-            ui.painter().rect_stroke(panel, CornerRadius::same(12), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+            ui.painter().rect_filled(panel, CornerRadius::same(16), FLOATING);
             let track = Rect::from_min_max(pos2(panel.min.x + 14.0, panel.center().y - 11.0), pos2(panel.max.x - 14.0, panel.center().y + 11.0));
             let response = widgets::slider(ui, slider_id, track, &mut volume, "Phone sound volume");
             if response.changed() || response.drag_stopped() {
@@ -833,6 +903,7 @@ impl State {
     }
 
     fn on_end(&mut self, end: End, window: &Window) {
+        self.stop_recording(false);
         let home = self.shared.links.get(&self.phone_id).is_some_and(|link| link.state == LinkState::Linked && !link.remote);
         if self.away && home && !self.halted && end != End::Closed && matches!(self.view, View::Live) {
             return self.move_home();
@@ -995,25 +1066,42 @@ impl State {
         }
     }
 
-    fn next_deadline(&self) -> Option<Instant> {
+    /// What the interface around the picture depends on: whether it shows, its size, and whether it is still the last
+    /// one from the internet.
+    fn pictured(&self) -> (bool, Option<(u32, u32)>, bool) {
+        (matches!(self.view, View::Live), self.frame.as_ref().map(|frame| (frame.width(), frame.height())), self.moving.is_some())
+    }
+
+    /// When to look again although nothing happens; for the interface only while it is `seen`. A time that has passed
+    /// and changes nothing any more must not count: the window would draw again without end.
+    fn next_deadline(&self, seen: bool) -> Option<Instant> {
+        let live = matches!(self.view, View::Live);
         let mut deadline: Option<Instant> = None;
         let mut consider = |at: Option<Instant>| {
             if let Some(at) = at {
                 deadline = Some(deadline.map_or(at, |current| current.min(at)));
             }
         };
-        consider(self.retry_at);
+        consider(self.retry_at.filter(|_| !self.halted));
         consider(self.moving);
-        consider(self.live_deadline);
+        consider(self.live_deadline.filter(|_| !live));
         consider(self.lock_until.map(|until| {
             let now = Instant::now();
             let left = until.saturating_duration_since(now);
             now + Duration::from_nanos((left.as_nanos() % 1_000_000_000) as u64).max(Duration::from_millis(20))
         }));
-        consider(self.toast.as_ref().map(|(_, at)| *at + TOAST_FOR));
-        consider(self.pointer.deadline());
-        if matches!(self.view, View::Live) {
-            consider(Some(self.last_activity + IDLE_AFTER));
+        if live {
+            consider(self.output_retry);
+            if self.output.is_some() {
+                consider(Some(Instant::now() + SPEAKERS_EVERY));
+            }
+        }
+        if seen {
+            consider(self.toast.as_ref().map(|(message, at)| *at + toast_for(message)));
+            consider(self.pointer.deadline());
+        }
+        if seen && live {
+            consider(self.hide_at);
             if self.stats_open {
                 consider(Some(Instant::now() + Duration::from_millis(500)));
             }
@@ -1097,12 +1185,49 @@ impl State {
         });
     }
 
+    /// Starts or ends a recording of the phone's screen and sound.
+    fn toggle_recording(&mut self) {
+        if self.recording.is_some() {
+            self.stop_recording(false);
+            return;
+        }
+        let folder = system::recordings_dir();
+        let path = folder.join(format!("{} {}", file_safe(&self.name), timestamp()));
+        self.recordings += 1;
+        let number = self.recordings;
+        let (sender, proxy) = (self.messages.0.clone(), self.shared.proxy.clone());
+        let (window, generation) = (self.window_id, self.generation);
+        let started = std::fs::create_dir_all(&folder).and_then(|()| {
+            Recorder::start(path, move |recorded| {
+                let _ = sender.send((generation, Message::Recorded(number, recorded)));
+                let _ = proxy.send_event(UserEvent::Wake(window));
+            })
+        });
+        match started {
+            Ok(recorder) => {
+                *self.recorder.lock().unwrap() = Some(recorder);
+                self.recording = Some((number, Instant::now()));
+                // A film can only begin with a whole picture.
+                self.send(Command::Keyframe);
+            }
+            Err(error) => self.toast(&format!("Could not record: {error}")),
+        }
+    }
+
+    /// Ends the recording, if there is one. With `wait`, only once the file is whole.
+    fn stop_recording(&mut self, wait: bool) {
+        self.recording = None;
+        let recorder = self.recorder.lock().unwrap().take();
+        if let Some(recorder) = recorder {
+            recorder.stop(wait);
+        }
+    }
+
     // ------------------------------------------------------------------ user interface
 
     fn ui(&mut self, ui: &mut Ui, window: &Window) {
         let full = ui.max_rect();
         let fullscreen = window.fullscreen().is_some();
-        self.display_hz = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
         match self.view.clone() {
             View::Gate => {
                 self.gate(ui, full);
@@ -1147,6 +1272,9 @@ impl State {
                 if pressed(Key::C) {
                     self.screenshot();
                 }
+                if pressed(Key::R) {
+                    self.toggle_recording();
+                }
                 if pressed(Key::M) && self.sound_on {
                     self.toggle_mute();
                 }
@@ -1189,70 +1317,63 @@ impl State {
         }
     }
 
-    /// A card in the middle of the window that rises in when its view starts.
-    fn card(&self, ui: &mut Ui, full: Rect, id: &str, content: impl FnOnce(&mut Ui, f32)) -> Rect {
-        let narrow = full.width() < 520.0;
-        let width = (full.width() - 32.0).min(420.0);
-        let padding = if narrow { Margin { left: 20, right: 20, top: 24, bottom: 20 } } else { Margin { left: 30, right: 30, top: 30, bottom: 26 } };
+    /// What the window shows while it has no picture: the phone in its own light, and `content` under it, which rises in
+    /// when its view starts. The phone calls out while Lumen `looks` for it.
+    fn scene(&self, ui: &mut Ui, full: Rect, id: &str, looks: bool, content: impl FnOnce(&mut Ui, f32)) {
+        const TALLEST: f32 = 780.0;
+        let margin = if full.width() < 420.0 { 24.0 } else { 32.0 };
+        let width = (full.width() - 2.0 * margin).min(380.0);
         let memory = Id::unique(id).with("height");
-        let height: f32 = ui.data(|data| data.get_temp(memory)).unwrap_or(400.0);
+        let height: f32 = ui.data(|data| data.get_temp(memory)).unwrap_or(340.0);
         let area = Rect::from_min_max(pos2(full.min.x, full.min.y + TITLE), full.max);
-        let top = (area.center().y - height / 2.0).max(area.min.y + 8.0);
+        let stage = Rect::from_center_size(area.center(), vec2(area.width(), area.height().min(TALLEST)));
+        let top = (stage.max.y - 28.0 - height).max(area.min.y + 8.0);
         let since = self.view_since.elapsed().as_secs_f32();
         let t = theme::ease((since / theme::motion(0.6).max(0.001)).min(1.0));
         if t < 1.0 {
             ui.ctx().request_repaint();
         }
+
+        let device = scene::looks(self.shared.store.get().phones.get(&self.phone_id), &self.name);
+        let lit = theme::ease(ui.ctx().animate_bool_with_time(Id::unique("scene-lit"), looks, theme::motion(0.6)));
+        device.sky().paint(ui.painter(), Rect::from_min_max(full.min, pos2(full.max.x, (top + 90.0).min(full.max.y))), 0.55 + 0.45 * lit);
+        let room = Rect::from_min_max(stage.min + vec2(0.0, 10.0), pos2(stage.max.x, top - 30.0));
+        if room.height() >= 90.0 {
+            let slot = Rect::from_center_size(room.center(), vec2(room.width() * 0.7, room.height().min(290.0)));
+            if looks {
+                scene::calls(ui, full, slot, true);
+            }
+            scene::standing(ui, full, slot, &device, 0.35 + 0.65 * lit, 0.0);
+        }
+
         let rect = Rect::from_min_size(pos2(area.center().x - width / 2.0, top + 12.0 * (1.0 - t)), vec2(width, height));
         let response = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(id), |ui| {
             ui.set_opacity(t);
-            egui::Frame::new()
-                .fill(SURFACE)
-                .stroke(Stroke::new(1.0, HAIRLINE))
-                .corner_radius(CornerRadius::same(20))
-                .inner_margin(padding)
-                .show(ui, |ui| {
-                    ui.set_width(width - (padding.left + padding.right) as f32);
-                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    let inner = ui.available_width();
-                    content(ui, inner);
-                })
-                .response
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            content(ui, width);
         });
-        let actual = response.inner.rect.height();
+        let actual = response.response.rect.height();
         if (actual - height).abs() > 0.5 {
             ui.data_mut(|data| data.insert_temp(memory, actual));
             ui.ctx().request_repaint();
         }
-        response.inner.rect
-    }
-
-    fn brand(ui: &mut Ui) {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-        shell::brand_mark(ui, Rect::from_min_size(rect.min, vec2(22.0, 22.0)));
-        ui.painter().text(pos2(rect.min.x + 30.0, rect.center().y), Align2::LEFT_CENTER, "Lumen", theme::semibold(15.0), TEXT);
-        ui.add_space(28.0);
     }
 
     fn heading(ui: &mut Ui, text: &str, width: f32) {
-        let galley = ui.painter().layout(text.to_string(), theme::semibold(30.0), TEXT, width);
+        let galley = theme::headlines(ui.painter(), text, if width < 330.0 { 30.0 } else { 34.0 }, TEXT, width, egui::Align::Center);
         let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
-        ui.painter().galley(rect.min, galley, TEXT);
-        ui.add_space(6.0);
+        ui.painter().galley(rect.center_top(), galley, TEXT);
+        ui.add_space(8.0);
     }
 
     fn muted(ui: &mut Ui, text: &str, width: f32) {
         if text.is_empty() {
             return;
         }
-        let mut job = egui::text::LayoutJob::single_section(
-            text.to_string(),
-            egui::TextFormat { font_id: theme::regular(14.5), color: MUTED, line_height: Some(21.75), ..Default::default() },
-        );
-        job.wrap.max_width = width;
-        let galley = ui.painter().layout_job(job);
+        let galley = centered(ui.painter(), text, theme::regular(14.5), MUTED, width);
         let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
-        ui.painter().galley(rect.min, galley, MUTED);
+        ui.painter().galley(rect.center_top(), galley, MUTED);
     }
 
     fn gate(&mut self, ui: &mut Ui, full: Rect) {
@@ -1288,35 +1409,27 @@ impl State {
         let ready = self.pin_text.len() == PIN_LENGTH && !locked && !self.checking;
         let mut remember = self.remember;
         let mut connect = false;
-        let narrow = full.width() < 520.0;
         let pin_text = self.pin_text.clone();
         let digit_at = self.digit_at;
         let checking = self.checking;
         let message = self.gate_message.clone();
         let error = self.gate_error;
-        self.card(ui, full, "gate", |ui, width| {
-            Self::brand(ui);
+        self.scene(ui, full, "gate", true, |ui, width| {
             Self::heading(ui, "Enter the PIN", width);
-            Self::muted(ui, "Six digits, shown under PIN in the Lumen app on your phone.", width);
+            Self::muted(ui, "The 6 digits Lumen shows on your phone.", width);
             ui.add_space(24.0);
-            pin_cells(ui, width, &pin_text, &digit_at, checking, narrow);
+            pin_cells(ui, width, &pin_text, &digit_at, checking);
             ui.add_space(12.0);
             let color = if error { DANGER } else { MUTED };
             let text = if message.is_empty() { " " } else { message.as_str() };
-            let galley = ui.painter().layout(text.to_string(), theme::regular(13.5), color, width);
+            let galley = centered(ui.painter(), text, theme::regular(13.5), color, width);
             let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y.max(18.0)), Sense::hover());
-            ui.painter().galley(rect.min, galley, color);
+            ui.painter().galley(rect.center_top(), galley, color);
             ui.add_space(14.0);
             widgets::remember(ui, &mut remember, "Remember this PC", "Next time it connects as soon as you go live, without the PIN.", width);
             ui.add_space(18.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
             connect = widgets::button_in(ui, rect, "Connect", &Look::large(Kind::Primary), ready).clicked();
-            ui.add_space(20.0);
-            ui.painter().hline(rect.x_range(), ui.cursor().min.y, Stroke::new(1.0, HAIRLINE));
-            ui.add_space(16.0);
-            let hint = ui.painter().layout("Your phone and this PC need to be on the same Wi-Fi.".into(), theme::regular(13.0), FAINT, width);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, hint.size().y), Sense::hover());
-            ui.painter().galley(rect.min, hint, FAINT);
         });
         if remember != self.remember {
             self.remember = remember;
@@ -1337,15 +1450,14 @@ impl State {
         let mut primary_clicked = false;
         let mut secondary_clicked = false;
         let secondary_label = if self.key.is_some() { "Forget this phone" } else { "Use a different PIN" };
-        let rect = self.card(ui, full, "status", |ui, width| {
-            Self::brand(ui);
+        self.scene(ui, full, "status", status.spinner, |ui, width| {
             Self::heading(ui, &status.title, width);
             Self::muted(ui, &status.detail, width);
             if status.primary.is_some() || status.change_pin {
                 ui.add_space(22.0);
             }
             if let Some((label, _)) = &status.primary {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
                 primary_clicked = widgets::button_in(ui, rect, label, &Look::large(Kind::Primary), true).clicked();
                 if status.change_pin {
                     ui.add_space(10.0);
@@ -1356,9 +1468,6 @@ impl State {
                 secondary_clicked = widgets::button_in(ui, rect, secondary_label, &Look::large(Kind::Ghost), true).clicked();
             }
         });
-        if status.spinner {
-            widgets::scan(ui, Rect::from_min_max(pos2(rect.min.x + 14.0, rect.min.y), pos2(rect.max.x - 14.0, rect.min.y + 2.0)), 1.2, 0.4);
-        }
         if primary_clicked {
             if let Some((_, Action::TryAgain)) = status.primary {
                 let pin = self.pin.clone();
@@ -1426,6 +1535,12 @@ impl State {
             self.pointer.events(&events, hover, picture_response.hovered(), pic, Instant::now(), &mut out);
             self.send_control(out);
             if self.typing {
+                // The picture has the keyboard: Tab and the arrows are for the phone, not for going round the buttons.
+                ui.memory_mut(|memory| {
+                    memory.request_focus(picture_response.id);
+                    let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+                    memory.set_focus_lock_filter(picture_response.id, filter);
+                });
                 // Lets the input method (for accents, Chinese, Japanese…) open its window over the picture.
                 let cursor = Rect::from_center_size(pos2(pic.center().x, pic.max.y - 40.0), vec2(2.0, 20.0));
                 ui.ctx().output_mut(|output| {
@@ -1437,7 +1552,11 @@ impl State {
                     })
                 });
             }
-        } else if picture_response.double_clicked() {
+        }
+        if !self.typing && picture_response.has_focus() {
+            picture_response.surrender_focus();
+        }
+        if !controlling && picture_response.double_clicked() {
             self.toggle_fullscreen(window);
         }
 
@@ -1485,8 +1604,12 @@ impl State {
         }
         self.title_bar(ui, window, full, if dock.is_some() { 1.0 } else { shown }, dock.is_none());
         if self.stats_open {
+            let monitor = window.current_monitor();
+            self.display_hz = monitor.and_then(|monitor| monitor.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
             self.stats_panel(ui, full, fullscreen, &frame);
         }
+        self.recording_ui(ui, pic, if fullscreen { full.min.y } else { full.min.y + TITLE });
+        self.hide_at = (dock.is_none() && !idle && !self.over_controls).then(|| self.last_activity + IDLE_AFTER);
         // Measure once a second for the statistics panel.
         self.measure();
     }
@@ -1513,7 +1636,6 @@ impl State {
         let row_stop = widgets::button_width(ui, "Stop", &stop_look(38.0));
         let row_text = (room - 16.0 - 9.0 - 14.0 - 14.0 - row_stop - 10.0).min(290.0);
         let column = covering || row_text < 150.0;
-        let back = Color32::from_rgba_unmultiplied(14, 13, 11, 230);
         let lift = 10.0 * (1.0 - t);
 
         let (card, stop) = if column {
@@ -1529,8 +1651,7 @@ impl State {
             ui.scope(|ui| {
                 ui.set_opacity(t);
                 let painter = ui.painter();
-                painter.rect_filled(card, CornerRadius::same(16), back);
-                painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+                painter.rect_filled(card, CornerRadius::same(20), FLOATING);
                 amber_dot(ui, pos2(card.center().x, y + 6.0), 6.0);
                 y += 12.0 + 4.0 + 12.0;
                 let title_height = title_galley.size().y;
@@ -1552,8 +1673,7 @@ impl State {
             ui.scope(|ui| {
                 ui.set_opacity(t);
                 let painter = ui.painter();
-                painter.rect_filled(card, CornerRadius::same(16), back);
-                painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+                painter.rect_filled(card, CornerRadius::same(20), FLOATING);
                 amber_dot(ui, pos2(card.min.x + 16.0 + 4.5, card.center().y), 4.5);
                 let x = card.min.x + 16.0 + 9.0 + 14.0;
                 let top = card.center().y - text_height / 2.0;
@@ -1592,6 +1712,11 @@ impl State {
         buttons.extend([
             (&icons::STATS, "Statistics (S)", Tool::Stats, self.stats_open),
             (&icons::CAMERA, "Save screenshot (C)", Tool::Screenshot, false),
+            if self.recording.is_some() {
+                (&icons::STOP, "Stop recording (R)", Tool::Record, true)
+            } else {
+                (&icons::RECORD, "Record the screen (R)", Tool::Record, false)
+            },
             (&icons::FULLSCREEN, "Full screen (F)", Tool::Fullscreen, false),
         ]);
         buttons
@@ -1655,6 +1780,7 @@ impl State {
             Tool::Control => self.toggle_control(),
             Tool::Present => self.toggle_present(window),
             Tool::Screenshot => self.screenshot(),
+            Tool::Record => self.toggle_recording(),
             Tool::Fullscreen => self.toggle_fullscreen(window),
             Tool::Disconnect => self.disconnect(window),
         }
@@ -1727,8 +1853,7 @@ impl State {
         ui.scope(|ui| {
             ui.set_opacity(opacity);
             if floating {
-                ui.painter().rect_filled(rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 13, 11, 219));
-                ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+                ui.painter().rect_filled(rect, CornerRadius::same(20), FLOATING);
             }
             let y = rect.center().y;
             let mut x = rect.min.x + padding.0;
@@ -1791,8 +1916,7 @@ impl State {
         };
         ui.scope(|ui| {
             ui.set_opacity(shown);
-            ui.painter().rect_filled(panel, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 13, 11, 219));
-            ui.painter().rect_stroke(panel, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+            ui.painter().rect_filled(panel, CornerRadius::same(20), FLOATING);
             if row {
                 self.keys_strip(ui, pos2(panel.min.x + 6.0, panel.center().y), false, size);
             } else {
@@ -1837,8 +1961,7 @@ impl State {
         let height = 16.0 + 18.0 + 12.0 + rows.len() as f32 * row_height - 7.0 + 16.0;
         let rect = Rect::from_min_size(pos2(full.min.x + 18.0, full.min.y + top), vec2(width, height));
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(14, 13, 11, 219));
-        painter.rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+        painter.rect_filled(rect, CornerRadius::same(20), FLOATING);
         let inner = rect.shrink2(vec2(18.0, 16.0));
         painter.text(inner.min, Align2::LEFT_TOP, "Stream", theme::medium(13.0), FAINT);
         let mut y = inner.min.y + 18.0 + 12.0;
@@ -1881,10 +2004,29 @@ impl State {
         self.meter.bytes = self.stats.bytes;
     }
 
+    /// A red dot and how long the recording is, in the picture's corner. It is not in the recording itself.
+    fn recording_ui(&self, ui: &mut Ui, pic: Rect, top: f32) {
+        let Some((_, since)) = self.recording else { return };
+        let elapsed = since.elapsed();
+        let words = crate::window::length(elapsed.as_millis() as u64);
+        let galley = ui.painter().layout_no_wrap(words.clone(), theme::semibold(12.5), TEXT);
+        let size = vec2(galley.size().x + 34.0, 26.0);
+        // The statistics have the upper corner.
+        let y = if self.stats_open { pic.max.y - 10.0 - size.y } else { pic.min.y.max(top) + 10.0 };
+        let rect = Rect::from_min_size(pos2(pic.min.x + 10.0, y), size);
+        let response = ui.interact(rect, Id::unique("recording"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Status, true, format!("Recording, {words}")));
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(13), Color32::from_rgba_unmultiplied(9, 8, 7, 200));
+        painter.circle_filled(pos2(rect.min.x + 14.0, rect.center().y), 4.0, DANGER);
+        painter.galley(pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+        ui.ctx().request_repaint_after(Duration::from_millis(1_000 - u64::from(elapsed.subsec_millis())));
+    }
+
     fn toast_ui(&mut self, ui: &mut Ui, full: Rect, fullscreen: bool) {
         let Some((message, at)) = &self.toast else { return };
         let elapsed = at.elapsed();
-        let showing = elapsed < TOAST_FOR;
+        let showing = elapsed < toast_for(message);
         let t = ui.ctx().animate_bool_with_time(Id::unique("toast").with(at), showing, theme::motion(0.3));
         if t <= 0.0 && !showing {
             return;
@@ -1895,8 +2037,7 @@ impl State {
         let size = galley.size() + vec2(32.0, 20.0);
         let rect = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.min.y + top - 10.0 * (1.0 - t)), size);
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(12), RAISED.gamma_multiply(t));
-        painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, HAIRLINE.gamma_multiply(t)), StrokeKind::Inside);
+        painter.rect_filled(rect, CornerRadius::same(18), RAISED.gamma_multiply(t));
         painter.galley(rect.min + vec2(16.0, 10.0), galley, TEXT.gamma_multiply(t));
         if t < 1.0 {
             ui.ctx().request_repaint();
@@ -1913,15 +2054,27 @@ fn centered(painter: &egui::Painter, text: &str, font: egui::FontId, color: Colo
 
 /// The amber dot of the presenting card, breathing slowly unless animations are off.
 fn amber_dot(ui: &Ui, center: egui::Pos2, radius: f32) {
-    let wave = if theme::motion(1.0) == 0.0 {
-        0.0
-    } else {
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
-        let phase = ((ui.input(|input| input.time) % 1.6) / 1.6) as f32;
-        0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()
-    };
-    ui.painter().circle_filled(center, radius + 4.0, AMBER.gamma_multiply(0.16 * (1.0 - 0.5 * wave)));
-    ui.painter().circle_filled(center, radius, AMBER.gamma_multiply(1.0 - 0.35 * wave));
+    if theme::motion(1.0) == 0.0 {
+        ui.painter().circle_filled(center, radius + 4.0, AMBER.gamma_multiply(0.16));
+        ui.painter().circle_filled(center, radius, AMBER);
+        return;
+    }
+    pulse::circle(ui, center, radius + 4.0, AMBER, |time| 0.16 * (1.0 - 0.5 * pulse::wave(time, 1.6)));
+    pulse::circle(ui, center, radius, AMBER, |time| 1.0 - 0.35 * pulse::wave(time, 1.6));
+}
+
+fn recorded_words(recorded: &Recorded) -> String {
+    let place = recorded.files.first().and_then(|file| file.parent()).map(|folder| {
+        // "Videos/Lumen": enough to find it by.
+        let names: Vec<_> = folder.iter().rev().take(2).map(|name| name.to_string_lossy()).collect();
+        names.into_iter().rev().collect::<Vec<_>>().join(std::path::MAIN_SEPARATOR_STR)
+    });
+    match (place, &recorded.problem) {
+        (Some(place), None) if recorded.files.len() == 1 => format!("Recording saved in {place}"),
+        (Some(place), None) => format!("Saved as {} recordings in {place}, one for each way the phone was turned", recorded.files.len()),
+        (Some(place), Some(problem)) => format!("The recording ended early ({problem}). What there was is in {place}"),
+        (None, problem) => format!("Could not record: {}", problem.as_deref().unwrap_or("nothing came")),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1930,6 +2083,7 @@ enum Tool {
     Present,
     Stats,
     Screenshot,
+    Record,
     Fullscreen,
     Disconnect,
 }
@@ -1965,42 +2119,31 @@ fn fit(picture: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
     vec2((picture.x * scale).floor(), (picture.y * scale).floor())
 }
 
-/// The six PIN boxes: three, a gap, three. The next box to fill has an amber edge and a blinking caret; while
-/// the PIN is checked, the boxes light up one after another.
-fn pin_cells(ui: &mut Ui, width: f32, pin: &str, digit_at: &[Option<Instant>; PIN_LENGTH], checking: bool, narrow: bool) {
-    let (gap, middle, height, radius, font) =
-        if narrow { (6.0, 6.0, 52.0, 10u8, theme::semibold(22.0)) } else { (8.0, 10.0, 60.0, 12u8, theme::semibold(26.0)) };
-    let cell = (width - middle - gap * 6.0) / 6.0;
-    let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+/// The six PIN boxes: three, a gap, three. The next box to fill has an amber edge; while the PIN is checked, the boxes
+/// light up one after another.
+fn pin_cells(ui: &mut Ui, width: f32, pin: &str, digit_at: &[Option<Instant>; PIN_LENGTH], checking: bool) {
+    const BETWEEN: f32 = 7.0;
+    const MIDDLE: f32 = 12.0;
+    let cell = (width - MIDDLE - BETWEEN * (PIN_LENGTH - 1) as f32) / PIN_LENGTH as f32;
+    let (row, _) = ui.allocate_exact_size(vec2(width, (cell * 1.2).clamp(44.0, 62.0)), Sense::hover());
     let time = ui.input(|input| input.time);
-    let animate = theme::motion(1.0) > 0.0;
     for index in 0..PIN_LENGTH {
-        let column = if index < 3 { index as f32 } else { index as f32 + 1.0 };
-        let x = row.min.x + column * (cell + gap) - if index < 3 { 0.0 } else { cell + gap - middle - gap };
-        let rect = Rect::from_min_size(pos2(x, row.min.y), vec2(cell, height));
-        let active = !checking && index == pin.len().min(PIN_LENGTH - 1) && pin.len() < PIN_LENGTH;
-        let mut border = if active { AMBER } else { HAIRLINE };
-        if checking && animate {
-            let phase = ((time - index as f64 * 0.06) % 0.9 / 0.9) as f32;
-            let glow = (1.0 - (phase * 2.0 - 1.0).abs()).max(0.0);
-            border = widgets::mix(HAIRLINE, AMBER, glow);
-        } else if checking {
-            border = AMBER.gamma_multiply(0.6);
-        }
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(radius), WELL);
-        painter.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.0, border), StrokeKind::Inside);
-        if let Some(digit) = pin.chars().nth(index) {
-            let t = digit_at[index].map_or(1.0, |at| theme::ease((at.elapsed().as_secs_f32() / theme::motion(0.32).max(0.001)).min(1.0)));
-            let color = TEXT.gamma_multiply(0.2 + 0.8 * t);
-            painter.text(rect.center() + vec2(0.0, 6.0 * (1.0 - t)), Align2::CENTER_CENTER, digit, font.clone(), color);
-        } else if active {
-            let on = !animate || (time % 1.0) < 0.5;
-            if on {
-                painter.rect_filled(Rect::from_center_size(rect.center(), vec2(2.0, 24.0)), CornerRadius::ZERO, AMBER);
+        let x = row.min.x + (cell + BETWEEN) * index as f32 + if index >= PIN_LENGTH / 2 { MIDDLE } else { 0.0 };
+        let rect = Rect::from_min_size(pos2(x, row.min.y), vec2(cell, row.height()));
+        let edge = match checking {
+            true if theme::motion(1.0) > 0.0 => {
+                let phase = ((time - index as f64 * 0.06) % 0.9 / 0.9) as f32;
+                (1.0 - (phase * 2.0 - 1.0).abs()).max(0.0)
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(500 - ((time % 0.5) * 1000.0) as u64));
-        }
+            true => 0.6,
+            false if index == pin.len() => 1.0,
+            false => 0.0,
+        };
+        let digit = pin.chars().nth(index).map(|digit| {
+            let there = digit_at[index].map_or(1.0, |at| theme::ease((at.elapsed().as_secs_f32() / theme::motion(0.32).max(0.001)).min(1.0)));
+            (digit, there)
+        });
+        scene::digit(ui.painter(), rect, digit, edge);
     }
 }
 

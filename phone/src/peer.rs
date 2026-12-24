@@ -29,8 +29,6 @@ const ASK_AGAIN: Duration = Duration::from_millis(350);
 /// Control messages bigger than this are ignored.
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
 
-pub type Packet = (Vec<u8>, SocketAddr, SocketAddr);
-
 /// One encoded picture: an H.264 access unit with start codes (Annex B).
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -39,6 +37,8 @@ pub struct Frame {
     /// When the screen showed it, in microseconds of the system's monotonic clock.
     pub time_us: u64,
 }
+
+pub type Packet = (Vec<u8>, SocketAddr, SocketAddr);
 
 /// Where the viewer is.
 pub enum Place<'a> {

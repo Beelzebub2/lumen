@@ -1,6 +1,6 @@
 //! Small things asked of Windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::PWSTR;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
@@ -50,17 +50,117 @@ pub fn computer_name() -> Option<String> {
 
 /// Where screenshots go: the user's Pictures folder, in a Lumen folder of its own.
 pub fn screenshots_dir() -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-    let pictures = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.ok().and_then(|path| {
+    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, "Pictures")
+}
+
+/// Where files from phones go: the user's Downloads folder, in a Lumen folder of its own.
+pub fn downloads_dir() -> PathBuf {
+    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads, "Downloads")
+}
+
+/// Where recordings go: the user's Videos folder, in a Lumen folder of its own.
+pub fn recordings_dir() -> PathBuf {
+    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos")
+}
+
+fn lumens_folder(id: &windows::core::GUID, usual: &str) -> PathBuf {
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let folder = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok().and_then(|path| {
         let text = unsafe { path.to_string() }.ok();
         unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _)) };
         text
     });
-    pictures
+    folder
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Pictures")))
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(usual)))
         .unwrap_or_else(std::env::temp_dir)
         .join("Lumen")
+}
+
+/// Opens a page in the person's browser.
+pub fn open_page(address: &str) -> Result<(), String> {
+    shell_open(&windows::core::HSTRING::from(address))
+}
+
+/// Opens a file with the program it belongs to, or a folder.
+pub fn open_file(path: &Path) -> Result<(), String> {
+    shell_open(&windows::core::HSTRING::from(path))
+}
+
+fn shell_open(what: &windows::core::HSTRING) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let opened = unsafe { ShellExecuteW(None, windows::core::w!("open"), what, None, None, SW_SHOWNORMAL) };
+    // Anything above 32 means it worked; Windows kept this from its earliest days.
+    if opened.0 as isize > 32 { Ok(()) } else { Err(windows::core::Error::from_thread().message()) }
+}
+
+/// Shows a file in its folder.
+pub fn show_file(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let mut explorer = std::process::Command::new("explorer.exe");
+    // Explorer has quoting of its own: everything after the comma is the path.
+    explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+    explorer.spawn().map(drop).map_err(|error| error.to_string())
+}
+
+/// Runs a command as if it was typed in a terminal, without one.
+pub fn run_command(command: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    let mut run = std::process::Command::new("cmd.exe");
+    run.raw_arg(format!("/S /C \"{command}\"")).creation_flags(CREATE_NO_WINDOW.0);
+    run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        run.current_dir(home);
+    }
+    run.spawn().map(drop).map_err(|error| error.to_string())
+}
+
+/// What the field for a command shows while it is empty.
+pub const COMMAND_HINT: &str = "Command, such as rundll32.exe user32.dll,LockWorkStation";
+
+/// Whether files can be dropped on Lumen's windows.
+pub fn drops_files() -> bool {
+    true
+}
+
+/// Asks which files to send, in Windows' own window. `chosen` hears them, or nothing when it was closed.
+pub fn choose_files(title: &str, chosen: impl FnOnce(Result<Vec<PathBuf>, String>) + Send + 'static) {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::ERROR_CANCELLED;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+    let title = HSTRING::from(title);
+    // The window with the question works on its own thread, so Lumen's go on.
+    std::thread::spawn(move || {
+        let ask = || -> windows::core::Result<Vec<PathBuf>> {
+            unsafe {
+                let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+                dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+                dialog.SetTitle(&title)?;
+                match dialog.Show(None) {
+                    Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(Vec::new()),
+                    result => result?,
+                }
+                let files = dialog.GetResults()?;
+                (0..files.GetCount()?)
+                    .map(|index| {
+                        let path = files.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                        let text = String::from_utf16_lossy(path.as_wide());
+                        CoTaskMemFree(Some(path.0 as *const _));
+                        Ok(PathBuf::from(text))
+                    })
+                    .collect()
+            }
+        };
+        let ready = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        chosen(ask().map_err(|error| error.message()));
+        if ready.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    });
 }
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -104,14 +204,4 @@ pub fn busy() -> bool {
         Ok(state) => state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE,
         Err(_) => false,
     }
-}
-
-/// Opens a web page in the person's browser. Only for addresses written into Lumen, never for one that was received.
-pub fn open_page(address: &'static str) -> Result<(), String> {
-    use windows::core::{w, HSTRING, PCWSTR};
-    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    // SAFETY: both strings end with a zero and outlive the call.
-    let opened = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    // Windows answers with a number over 32 when it worked.
-    if opened.0 as usize > 32 { Ok(()) } else { Err("Windows could not open the browser".into()) }
 }

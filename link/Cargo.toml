@@ -1,6 +1,6 @@
 [package]
 name = "lumen-link"
-version = "1.8.0"
+version = "1.9.0"
 description = "How a Lumen phone and a Lumen PC keep in touch: the messages, the handshake and the encrypted frames"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -31,7 +31,7 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
-# The fake phone (examples/fake_phone.rs) serves a link the way the phone app does, for testing the PC.
+# For `examples/fake_pc.rs`, which links to a phone the way the desktop app does.
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "io-util"] }
 tokio-tungstenite = "0.30"

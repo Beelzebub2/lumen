@@ -1,7 +1,8 @@
 //! What a PC watching the phone asks it to do: JSON text messages on the "control" data channel, which only viewers
 //! past the PIN (or saved ones) have.
 //!
-//! - viewer to phone: `touch {action: down|move|up|cancel, x, y}`, `scroll {x, y, dx, dy}`, `key {key}`, `text {text}`
+//! - viewer to phone: `touch {action: down|move|up|cancel, x, y}`, `scroll {x, y, dx, dy}`, `key {key, shift, ctrl}`,
+//!   `text {text}`
 //! - phone to viewer: `control {state: on|off|setup}` when the channel opens and on every change,
 //!   `notice {code: no_field|password}` when typing has nowhere to go
 //!
@@ -26,13 +27,17 @@ pub enum Command {
     Touch { action: Touch, x: f64, y: f64 },
     /// `dx` and `dy` are how far the content should move, as parts of the picture's width and height.
     Scroll { x: f64, y: f64, dx: f64, dy: f64 },
-    Key(&'static str),
+    /// A key, and whether Shift (which selects) and Ctrl (which goes by words) are held with it.
+    Key { key: &'static str, shift: bool, ctrl: bool },
     Text(String),
 }
 
 /// The keys a viewer may press; ControlService.java knows the names.
-const KEYS: [&str; 11] =
-    ["back", "home", "recents", "notifications", "quick_settings", "lock", "volume_up", "volume_down", "volume_mute", "backspace", "enter"];
+const KEYS: [&str; 22] = [
+    "back", "home", "recents", "notifications", "quick_settings", "lock", "volume_up", "volume_down", "volume_mute", "backspace", "enter",
+    // The rest of a keyboard, for the text box that has focus.
+    "left", "right", "up", "down", "line_start", "line_end", "delete", "tab", "select_all", "copy", "cut",
+];
 
 /// Reads a viewer's message; None for anything the phone does not do.
 pub fn parse(text: &str) -> Option<Command> {
@@ -58,7 +63,8 @@ pub fn parse(text: &str) -> Option<Command> {
         "scroll" => Some(Command::Scroll { x: number("x")?, y: number("y")?, dx: number("dx").unwrap_or(0.0), dy: number("dy").unwrap_or(0.0) }),
         "key" => {
             let name = message["key"].as_str()?;
-            KEYS.into_iter().find(|key| *key == name).map(Command::Key)
+            let held = |name: &str| message[name].as_bool().unwrap_or(false);
+            KEYS.into_iter().find(|key| *key == name).map(|key| Command::Key { key, shift: held("shift"), ctrl: held("ctrl") })
         }
         "text" => Some(typeable(message["text"].as_str()?, MAX_TEXT_CHARS)).filter(|text| !text.is_empty()).map(Command::Text),
         _ => None,
@@ -87,7 +93,8 @@ mod tests {
 
     #[test]
     fn reads_keys_and_text() {
-        assert_eq!(parse(r#"{"type":"key","key":"home"}"#), Some(Command::Key("home")));
+        assert_eq!(parse(r#"{"type":"key","key":"home"}"#), Some(Command::Key { key: "home", shift: false, ctrl: false }));
+        assert_eq!(parse(r#"{"type":"key","key":"left","shift":true,"ctrl":true}"#), Some(Command::Key { key: "left", shift: true, ctrl: true }));
         assert_eq!(parse(r#"{"type":"key","key":"power_off"}"#), None);
         assert_eq!(parse(r#"{"type":"text","text":"line one\r\nline two\tend\u0007"}"#), Some(Command::Text("line one\nline two\tend".into())));
         assert_eq!(parse(r#"{"type":"text","text":"\u0007"}"#), None);

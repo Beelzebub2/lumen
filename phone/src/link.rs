@@ -1,6 +1,7 @@
 //! Linked PCs (`/link`): after the handshake (see lumen-link), the phone sends its notifications, what is
-//! copied on it, its battery and Do Not Disturb, and takes the PC's copies, its answers to notifications and
-//! its request to ring. Each PC first says what it wants; settings on the phone decide what may go at all.
+//! copied on it, its battery and Do Not Disturb, what plays on it and who calls, and takes the PC's copies, its answers
+//! to notifications and calls, and its request to ring. Each PC first says what it wants; settings on the phone decide
+//! what may go at all. What is large or asked for goes over a connection of its own (see `shelf`).
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,7 +14,7 @@ use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString, JVa
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::door::Door;
-use lumen_link::message::{features, Clip, Look, Wants};
+use lumen_link::message::{features, page, CallAction, Clip, Look, MediaAction, Wants};
 use lumen_link::secure::v2::Transport;
 use lumen_link::{Action, Hand, Hello, LinkError, Message, PhoneHandshake, Status};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -25,7 +26,7 @@ use crate::jvm;
 use crate::privacy::{self, Posted};
 use crate::server::Socket;
 use crate::signal::now_ms;
-use crate::speaker;
+use crate::{speaker, touch};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -129,7 +130,7 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
             old_id
         })
     };
-    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false, copies: false, pictures: false, joins: false, remote };
+    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), away: remote, ..LinkedPc::default() };
     core.change(|state| {
         if let Some(old_id) = old_id {
             state.linked.retain(|existing| existing.link != old_id);
@@ -150,6 +151,8 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
         pc: pc_id.clone(),
         name: name.clone(),
         wants: Wants::default(),
+        can: BTreeSet::new(),
+        said: Vec::new(),
         icons_sent: BTreeSet::new(),
         last_sent: tokio::time::Instant::now(),
         door,
@@ -218,6 +221,10 @@ struct Link<'a> {
     pc: String,
     name: String,
     wants: Wants,
+    /// What it can do.
+    can: BTreeSet<String>,
+    /// What it was told this phone can do.
+    said: Vec<&'static str>,
     /// Apps whose icon this PC has.
     icons_sent: BTreeSet<String>,
     last_sent: tokio::time::Instant,
@@ -267,26 +274,7 @@ impl Link<'_> {
         key: [u8; 32],
         mut changes: watch::Receiver<u64>,
     ) -> Result<(), String> {
-        let settings = core.store.get();
-        let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::REMOTE];
-        if settings.ring {
-            can.push(features::RING);
-        }
-        if settings.speaker {
-            can.extend([features::SPEAKER, features::SURROUND]);
-        }
-        if self.door.is_some() {
-            can.push(features::SCREEN);
-        }
-        let hello = Hello {
-            name: core.name.clone(),
-            model: jvm::call_string("model", "()Ljava/lang/String;", &[]).unwrap_or_default(),
-            system: jvm::call_string("system", "()Ljava/lang/String;", &[]).unwrap_or_default(),
-            app: env!("CARGO_PKG_VERSION").into(),
-            features: can.into_iter().map(String::from).collect(),
-            look: look(),
-        };
-        self.send(&Message::Hello(hello)).await?;
+        self.hello(core).await?;
         let remote = self.session.remote();
         let mut network = core.watch_network();
         let mut last_heard = tokio::time::Instant::now();
@@ -325,6 +313,13 @@ impl Link<'_> {
                     if !settings.speaker && core.state().speaker.is_some_and(|speaker| speaker.pc == self.pc) {
                         speaker::stop(core);
                     }
+                    let before = std::mem::take(&mut self.said);
+                    if self.offers(core) == before {
+                        self.said = before;
+                    } else {
+                        self.hello(core).await?;
+                        self.catch_up(core, |feature| !before.contains(&feature)).await?;
+                    }
                 }
                 Ok(()) = network.changed(), if !remote => {
                     self.send(&Message::Ping).await?;
@@ -346,6 +341,58 @@ impl Link<'_> {
                 _ = tokio::time::sleep_until(silent_at) => return Err("the PC went quiet".into()),
             }
         }
+    }
+
+    /// What this phone can do for the PC, as the settings are now. Through a server that is less, but for the screen,
+    /// which has a way of its own there.
+    fn offers(&self, core: &Core) -> Vec<&'static str> {
+        let mut can = core.store.get().features();
+        if self.session.remote() {
+            can.retain(|feature| features::goes_far(feature));
+            can.extend(self.door.as_ref().map(|_| features::SCREEN));
+        }
+        can
+    }
+
+    /// Tells the PC about this phone, first and when what it may do changes.
+    async fn hello(&mut self, core: &Core) -> Result<(), String> {
+        self.said = self.offers(core);
+        let hello = Hello {
+            name: core.name.clone(),
+            model: jvm::call_string("model", "()Ljava/lang/String;", &[]).unwrap_or_default(),
+            system: jvm::call_string("system", "()Ljava/lang/String;", &[]).unwrap_or_default(),
+            app: env!("CARGO_PKG_VERSION").into(),
+            features: self.said.iter().map(|feature| feature.to_string()).collect(),
+            look: look(),
+        };
+        self.send(&Message::Hello(hello)).await
+    }
+
+    /// Whether both sides do this now.
+    fn both(&self, feature: &str) -> bool {
+        self.can.contains(feature) && self.said.contains(&feature)
+    }
+
+    /// Sends what goes on already, for what this PC only now can or may know.
+    async fn catch_up(&mut self, core: &Core, new: impl Fn(&str) -> bool) -> Result<(), String> {
+        if new(features::MEDIA) && self.both(features::MEDIA) {
+            if let Some((_, media)) = core.link_state().media.filter(|(_, media)| !media.players.is_empty()) {
+                self.send(&Message::Media(media)).await?;
+            }
+        }
+        if new(features::CALLS) && self.both(features::CALLS) {
+            let call = core.link_state().call;
+            if call.state != Default::default() {
+                self.send(&Message::Call(call)).await?;
+            }
+        }
+        if new(features::FILES) && self.can.contains(features::FILES) {
+            let waiting = core.link_state_mut(|state| state.shared_files.take());
+            if let Some((_, files)) = waiting.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
+                self.send(&Message::Offer { files }).await?;
+            }
+        }
+        Ok(())
     }
 
     /// What the PC sent.
@@ -395,9 +442,20 @@ impl Link<'_> {
                 self.know(core, |linked| {
                     linked.plays = hello.can(features::SPEAKER);
                     linked.pictures = pictures;
-                    linked.joins = hello.can(features::REMOTE);
+                    linked.joins = hello.can(features::AWAY);
+                    linked.files = hello.can(features::FILES);
+                    linked.links = hello.can(features::LINKS);
+                    linked.remote = hello.can(features::REMOTE);
+                    if !linked.remote {
+                        linked.commands.clear();
+                    }
+                    if !hello.can(features::MEDIA) {
+                        linked.media = Default::default();
+                    }
                 });
                 crate::remote::hand_over(core, &self.pc);
+                let before = std::mem::replace(&mut self.can, hello.features.into_iter().collect());
+                self.catch_up(core, |feature| !before.contains(feature)).await?;
                 if self.wants.clipboard && pictures {
                     let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
                     if let Some(clip) = pending {
@@ -418,8 +476,42 @@ impl Link<'_> {
                     speaker::push(self.id, channels, &packet);
                 }
             }
+            Message::OpenLink { url } if settings.open_links => {
+                if let Some(url) = page(&url) {
+                    jvm::tell("openPage", &[url, &self.name]);
+                }
+            }
+            Message::Media(media) if self.can.contains(features::MEDIA) => self.know(core, |linked| linked.media = media),
+            Message::MediaDo { player, action, at } if settings.media => {
+                let action = match action {
+                    MediaAction::Play => "play",
+                    MediaAction::Pause => "pause",
+                    MediaAction::Next => "next",
+                    MediaAction::Previous => "previous",
+                    MediaAction::Seek if at.is_some() => "seek",
+                    _ => return Ok(()),
+                };
+                jvm::tell("mediaDo", &[&player, action, &at.unwrap_or(0).to_string()]);
+            }
+            Message::CallDo { action } if settings.calls => {
+                let action = match action {
+                    CallAction::Answer => "answer",
+                    CallAction::End => "end",
+                    CallAction::Silence => "silence",
+                    CallAction::Unknown => return Ok(()),
+                };
+                jvm::tell("callDo", &[action]);
+            }
+            Message::Dial { number } if settings.calls => {
+                if let Some(number) = touch::callable(&number) {
+                    jvm::tell("dial", &[&number]);
+                }
+            }
+            Message::Commands { commands } if self.can.contains(features::REMOTE) => {
+                self.know(core, |linked| linked.commands = commands.into_iter().take(50).collect());
+            }
             // The person turned on Remote Link on the PC. Never taken through a server.
-            Message::Remote { server, code } if !self.session.remote() => {
+            Message::Away { server, code } if !self.session.remote() => {
                 crate::remote::join(core, self.pc.clone(), server, code);
             }
             Message::Screen { data } => {
@@ -474,6 +566,13 @@ impl Link<'_> {
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
             Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
+            Message::Media(_) if self.both(features::MEDIA) => self.send(&message).await,
+            Message::Call(_) if self.both(features::CALLS) => self.send(&message).await,
+            Message::TextsChanged if self.both(features::TEXTS) => self.send(&message).await,
+            Message::Offer { .. } if self.can.contains(features::FILES) => self.send(&message).await,
+            Message::OpenLink { .. } if self.can.contains(features::LINKS) => self.send(&message).await,
+            Message::MediaDo { .. } if self.can.contains(features::MEDIA) => self.send(&message).await,
+            Message::Remote(_) | Message::Run { .. } if self.can.contains(features::REMOTE) => self.send(&message).await,
             _ => Ok(()),
         }
     }
@@ -510,8 +609,8 @@ fn service_notice(linked: &[LinkedPc], has_lan: bool, away: Option<&'static str>
         ([], Some(away)) => away,
         ([], None) if has_lan => "Waiting for your PC on Wi-Fi",
         ([], None) => "Waiting for Wi-Fi",
-        (pcs, _) if pcs.iter().all(|pc| pc.remote) => "Connected over the internet",
-        (pcs, _) if pcs.iter().any(|pc| pc.remote) => "Connected on Wi-Fi and over the internet",
+        (pcs, _) if pcs.iter().all(|pc| pc.away) => "Connected over the internet",
+        (pcs, _) if pcs.iter().any(|pc| pc.away) => "Connected on Wi-Fi and over the internet",
         _ => "Connected on Wi-Fi",
     };
     (title, text.into())
@@ -832,7 +931,7 @@ mod tests {
 
     #[test]
     fn service_notice_reflects_links_and_network() {
-        let pc = |name: &str, remote| LinkedPc { link: 1, pc: name.into(), name: name.into(), plays: false, copies: false, pictures: false, joins: false, remote };
+        let pc = |name: &str, away| LinkedPc { link: 1, pc: name.into(), name: name.into(), away, ..LinkedPc::default() };
         let expect = |title: &str, text: &str| (title.to_string(), text.to_string());
         assert_eq!(service_notice(&[], false, None), expect("Ready to link", "Waiting for Wi-Fi"));
         assert_eq!(service_notice(&[], true, None), expect("Ready to link", "Waiting for your PC on Wi-Fi"));

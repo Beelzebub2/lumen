@@ -16,6 +16,7 @@ mod media;
 mod net;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
+mod scene;
 mod shared;
 mod start;
 mod store;
@@ -30,6 +31,7 @@ mod window;
 
 use lumen_kit::{gfx, picture, ui};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,9 +47,12 @@ use shared::Shared;
 use start::message::Act;
 use start::{StartEvent, StartPanel};
 use store::{Settings, Store};
+use sync::files::{Files, FilesEvent};
 use sync::link::{LinkEvent, Links, PhoneLink};
+use sync::remote::Remote;
+use sync::shelf::Shelf;
 use sync::toast::ToastEvent;
-use sync::Hub;
+use sync::{Hub, HubEvent};
 use tray::{Tray, TrayEvent, TrayPhone};
 use update::Updater;
 use viewer::Viewer;
@@ -72,6 +77,14 @@ pub enum UserEvent {
     Toast(ToastEvent),
     /// Something in Lumen's panel in the Start menu.
     Start(StartEvent),
+    /// Files came or went, or what plays here changed.
+    Hub(HubEvent),
+    /// Lumen's own window shows something new.
+    Draw,
+    /// The person chose files to send to this phone.
+    Chosen { phone: String, to: Option<String>, files: Result<Vec<PathBuf>, String> },
+    /// A photo that the person wants to copy is here.
+    Photo(Arc<Vec<u8>>),
 }
 
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
@@ -79,6 +92,9 @@ impl From<egui_winit::accesskit_winit::Event> for UserEvent {
         UserEvent::Access(event)
     }
 }
+
+/// How large a copied photo is, at most: enough for any page or message, and small enough for every program.
+const COPIED_PHOTO: u32 = 2048;
 
 struct App {
     shared: Arc<Shared>,
@@ -90,6 +106,8 @@ struct App {
     start: Option<StartPanel>,
     /// Started at sign-in: Lumen's window waits in the notification area until asked for.
     background: bool,
+    /// Files that are being dropped on a window. They come one by one.
+    dropped: Option<(WindowId, Vec<PathBuf>)>,
 }
 
 impl App {
@@ -108,15 +126,16 @@ impl App {
     fn view(&self) -> View {
         let settings = self.shared.store.get();
         let links = self.saved_links(&settings);
-        let (apps, history) = match &self.hub {
-            Some(hub) => (hub.apps(), hub.history.len()),
+        let (apps, feed, history) = match &self.hub {
+            Some(hub) => (hub.apps(), hub.feed(&settings), hub.history.len()),
             None => Default::default(),
         };
         let update = self.shared.updater.state();
         // For testing a debug build: LUMEN_UPDATE_READY=9.9.9 shows that version as ready to install.
         #[cfg(debug_assertions)]
         let update = std::env::var("LUMEN_UPDATE_READY").map_or(update, |version| update::UpdateState::Ready { version });
-        View { open: self.open_ids(), links, apps, history, update, start: self.start.as_ref().map(StartPanel::status) }
+        let doing = self.hub.as_ref().map(|hub| hub.doing.clone()).unwrap_or_default();
+        View { open: self.open_ids(), links, doing, apps, feed, history, update, start: self.start.as_ref().map(StartPanel::status) }
     }
 
     fn saved_links(&self, settings: &Settings) -> BTreeMap<String, PhoneLink> {
@@ -150,7 +169,12 @@ impl App {
                         viewer.shell.show();
                     }
                 }
-                None => self.show_main(event_loop, Some(Tab::Phones)),
+                None => {
+                    if let Some(main) = &mut self.main {
+                        main.select(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Phones));
+                }
             },
             StartEvent::Act(Act::Ring(phone)) => {
                 if let Some(hub) = &self.hub {
@@ -171,6 +195,10 @@ impl App {
     }
 
     fn draw_main(&mut self, event_loop: &ActiveEventLoop) {
+        // Only a small animation moved on.
+        if self.main.as_mut().is_some_and(|main| main.shell.draw_again(None)) {
+            return;
+        }
         let view = self.view();
         let Some(main) = &mut self.main else { return };
         let requests = main.draw(&view);
@@ -252,7 +280,7 @@ impl App {
 
     fn redraw_main(&self) {
         if let Some(main) = &self.main {
-            main.shell.window.request_redraw();
+            main.shell.redraw();
         }
     }
 
@@ -277,6 +305,12 @@ impl App {
                     }
                     self.refresh();
                 }
+                Request::Dismiss(phone, key) => {
+                    if let Some(hub) = &mut self.hub {
+                        hub.dismiss(phone, key);
+                    }
+                    self.refresh();
+                }
                 Request::ClearNotifications => {
                     if let Some(hub) = &mut self.hub {
                         hub.clear();
@@ -286,8 +320,54 @@ impl App {
                 Request::ForgetEverything => {
                     let _ = system::set_start_at_sign_in(false);
                     self.shared.store.forget_everything();
+                    self.shared.remote.turned(false);
                     if let Some(hub) = &mut self.hub {
                         hub.clear();
+                        hub.apply_settings();
+                    }
+                    self.refresh();
+                }
+                Request::ChooseFiles(phone, to) => {
+                    let proxy = self.shared.proxy.clone();
+                    let name = self.shared.store.get().phones.get(&phone).map(|saved| saved.name.clone()).unwrap_or_default();
+                    let title = if name.is_empty() { "Send files".to_string() } else { format!("Send files to {name}") };
+                    system::choose_files(&title, move |files| {
+                        let _ = proxy.send_event(UserEvent::Chosen { phone, to, files });
+                    });
+                }
+                Request::OpenPage(phone, url) => {
+                    if let Some(hub) = &self.hub {
+                        hub.open_page(&phone, &url);
+                    }
+                }
+                Request::CopyPhoto(phone, id) => {
+                    let (shelf, proxy) = (Arc::clone(&self.shared.shelf), self.shared.proxy.clone());
+                    self.shared.runtime.spawn(async move {
+                        match shelf.picture_file(&phone, &id, COPIED_PHOTO).await {
+                            Ok(file) => drop(proxy.send_event(UserEvent::Photo(file))),
+                            Err(error) => log::warn!("Could not copy a photo: {error}"),
+                        }
+                    });
+                }
+                Request::Media(phone, player, action, at) => {
+                    if let Some(hub) = &self.hub {
+                        hub.media(&phone, &player, action, at);
+                    }
+                }
+                Request::Call(phone, action) => {
+                    if let Some(hub) = &self.hub {
+                        hub.call(&phone, action);
+                    }
+                }
+                Request::Dial(phone, number) => {
+                    if let Some(hub) = &self.hub {
+                        hub.dial(&phone, &number);
+                    }
+                }
+                Request::Remote(on) => {
+                    self.shared.store.update(|settings| settings.remote = on);
+                    self.shared.remote.turned(on);
+                    if let Some(hub) = &self.hub {
                         hub.apply_settings();
                     }
                     self.refresh();
@@ -312,6 +392,27 @@ impl App {
         }
     }
 
+    fn drop_file(&mut self, window: WindowId, path: PathBuf) {
+        self.dropped.get_or_insert_with(|| (window, Vec::new())).1.push(path);
+    }
+
+    /// Sends what was dropped on a window: to the phone that window shows, or the one Lumen's own window is about.
+    fn send_dropped(&mut self, window: WindowId, files: Vec<PathBuf>) {
+        if let Some(viewer) = self.viewers.get_mut(&window) {
+            let phone = viewer.phone_id().to_string();
+            let takes = self.shared.links.linked().iter().any(|(id, link)| *id == phone && link.can(features::FILES));
+            let count = if takes { self.shared.files.send(&phone, &files, None) } else { 0 };
+            viewer.dropped(takes, count);
+            return;
+        }
+        let view = self.view();
+        let Some(main) = &mut self.main else { return };
+        if let Some(phone) = main.drop_to(&view) {
+            self.shared.files.send(&phone, &files, None);
+        }
+        self.redraw_main();
+    }
+
     fn auto_open(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.open_ids();
         let Some(main) = &mut self.main else { return };
@@ -333,7 +434,11 @@ impl ApplicationHandler<UserEvent> for App {
                     let toasts: Arc<dyn Fn(ToastEvent) + Send + Sync> = Arc::new(move |event| {
                         let _ = proxy.send_event(UserEvent::Toast(event));
                     });
-                    self.hub = Some(Hub::new(Arc::clone(&self.shared), Arc::clone(&self.shared.links), tray.window(), toasts));
+                    let proxy = self.shared.proxy.clone();
+                    let events: Arc<dyn Fn(HubEvent) + Send + Sync> = Arc::new(move |event| {
+                        let _ = proxy.send_event(UserEvent::Hub(event));
+                    });
+                    self.hub = Some(Hub::new(Arc::clone(&self.shared), Arc::clone(&self.shared.links), tray.window(), toasts, events));
                     self.tray = Some(tray);
                 }
                 Err(error) => log::warn!("No icon in the {}: {error}", system::TRAY),
@@ -352,7 +457,12 @@ impl ApplicationHandler<UserEvent> for App {
                     // For testing a debug build: LUMEN_PAGE=clipboard opens the window at that page.
                     #[cfg(debug_assertions)]
                     match std::env::var("LUMEN_PAGE").unwrap_or_default().as_str() {
+                        "add" => main.open_tab(Tab::Add),
+                        "messages" => main.open_tab(Tab::Messages),
+                        "photos" => main.open_tab(Tab::Photos),
+                        "files" => main.open_tab(Tab::Files),
                         "notifications" => main.open_tab(Tab::Notifications),
+                        "options" => main.open_notification_options(),
                         "clipboard" => main.open_tab(Tab::Clipboard),
                         "screen" => main.open_tab(Tab::Screen),
                         "settings" => main.open_tab(Tab::Settings),
@@ -386,12 +496,33 @@ impl ApplicationHandler<UserEvent> for App {
                 self.refresh();
             }
             UserEvent::Link(event) => {
-                if let Some(hub) = &mut self.hub {
-                    hub.on_link(event);
+                if matches!(event, LinkEvent::Changed) {
+                    self.viewers.values_mut().for_each(Viewer::link_changed);
                 }
-                self.viewers.values_mut().for_each(Viewer::link_changed);
-                self.update_tray();
-                self.refresh();
+                if self.hub.as_mut().is_none_or(|hub| hub.on_link(event)) {
+                    self.update_tray();
+                    self.refresh();
+                }
+            }
+            UserEvent::Hub(event) => {
+                if self.hub.as_mut().is_some_and(|hub| hub.on_event(event)) {
+                    self.redraw_main();
+                }
+            }
+            UserEvent::Draw => self.redraw_main(),
+            UserEvent::Chosen { phone, to, files } => {
+                match files {
+                    Ok(files) => {
+                        self.shared.files.send(&phone, &files, to.as_deref());
+                    }
+                    Err(error) => log::warn!("{error}"),
+                }
+                self.redraw_main();
+            }
+            UserEvent::Photo(file) => {
+                if let Some(hub) = &mut self.hub {
+                    hub.copy_picture(&file);
+                }
             }
             UserEvent::Tray(event) => match event {
                 TrayEvent::Open => self.show_main(event_loop, None),
@@ -462,6 +593,9 @@ impl ApplicationHandler<UserEvent> for App {
             match event {
                 WindowEvent::CloseRequested => self.close_main(event_loop),
                 WindowEvent::RedrawRequested => self.draw_main(event_loop),
+                WindowEvent::HoveredFile(_) => main.hold(true),
+                WindowEvent::HoveredFileCancelled => main.hold(false),
+                WindowEvent::DroppedFile(path) => self.drop_file(id, path),
                 event => {
                     if main.shell.on_event(&event) {
                         main.shell.window.request_redraw();
@@ -480,6 +614,7 @@ impl ApplicationHandler<UserEvent> for App {
                 viewer.draw();
                 self.update_presenting();
             }
+            WindowEvent::DroppedFile(path) => self.drop_file(id, path),
             event => {
                 if viewer.shell.on_event(&event) {
                     viewer.shell.window.request_redraw();
@@ -489,11 +624,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some((window, files)) = self.dropped.take() {
+            self.send_dropped(window, files);
+        }
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
         for shell in shells {
-            if let Some(at) = shell.repaint_at {
+            if let Some(at) = shell.due() {
                 if at <= now {
                     shell.window.request_redraw();
                 } else {
@@ -557,14 +695,48 @@ fn main() {
     };
     let discovery = Discovery::start(Arc::clone(&store), runtime.handle().clone(), Arc::clone(&notify), on_network_change);
     let pc_name: String = system::computer_name().unwrap_or_else(|| format!("{} PC", system::NAME)).chars().take(48).collect();
-    let links = {
+    let remote = {
         let proxy = proxy.clone();
-        let events: Arc<dyn Fn(LinkEvent) + Send + Sync> = Arc::new(move |event| {
-            let _ = proxy.send_event(UserEvent::Link(event));
+        Arc::new(Remote::new(
+            Arc::clone(&store),
+            Arc::new(move || {
+                let _ = proxy.send_event(UserEvent::Draw);
+            }),
+        ))
+    };
+    let links = {
+        let (proxy, remote) = (proxy.clone(), Arc::clone(&remote));
+        let events: Arc<dyn Fn(LinkEvent) + Send + Sync> = Arc::new(move |event| match event {
+            // Straight to the pointer: a finger moves it many times a second, and the windows have nothing to do with it.
+            LinkEvent::Message { phone, message: lumen_link::Message::Remote(asked) } => remote.ask(&phone, asked),
+            event => {
+                let _ = proxy.send_event(UserEvent::Link(event));
+            }
         });
         Links::start(Arc::clone(&store), Arc::clone(&discovery), runtime.handle(), &pc_name, events)
     };
     let _ = links_ref.set(Arc::downgrade(&links));
+    let draw: Arc<dyn Fn() + Send + Sync> = {
+        let proxy = proxy.clone();
+        Arc::new(move || {
+            let _ = proxy.send_event(UserEvent::Draw);
+        })
+    };
+    let doors: Arc<dyn Fn(&str) -> Option<sync::data::Door> + Send + Sync> = {
+        let links = Arc::clone(&links);
+        Arc::new(move |phone| links.door(phone))
+    };
+    let files = {
+        let (proxy, draw) = (proxy.clone(), Arc::clone(&draw));
+        let events: Arc<dyn Fn(FilesEvent) + Send + Sync> = Arc::new(move |event| match event {
+            FilesEvent::Changed => draw(),
+            FilesEvent::Arrived(arrived) => {
+                let _ = proxy.send_event(UserEvent::Hub(HubEvent::Files(arrived)));
+            }
+        });
+        Files::new(runtime.handle().clone(), Arc::clone(&doors), events)
+    };
+    let shelf = Shelf::new(runtime.handle().clone(), doors, draw);
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();
@@ -586,11 +758,14 @@ fn main() {
         discovery,
         updater,
         links,
+        files,
+        shelf,
+        remote,
         runtime: runtime.handle().clone(),
         proxy,
         pc_name,
     });
-    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, start, background };
+    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, start, background, dropped: None };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("Window loop ended: {error}");
     }

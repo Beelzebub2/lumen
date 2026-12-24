@@ -97,7 +97,7 @@ async fn run_remote(core: &'static Core, pc: &str, device: Device) {
         else {
             return;
         };
-        if core.state().linked.iter().any(|p| p.pc == pc && !p.remote) {
+        if core.state().linked.iter().any(|p| p.pc == pc && !p.away) {
             tokio::select! {_=lan.changed()=>{},_=changes.changed()=>{}}
             continue;
         }
@@ -108,7 +108,7 @@ async fn run_remote(core: &'static Core, pc: &str, device: Device) {
                 result=&mut connect=>break Some(result),
                 _=network.changed()=>break None,
                 _=lan.changed()=>{
-                    if core.state().linked.iter().any(|p|p.pc==pc && !p.remote) {break None}
+                    if core.state().linked.iter().any(|p|p.pc==pc && !p.away) {break None}
                 }
                 _=changes.changed()=>{
                     let current=core.store.get();
@@ -217,13 +217,13 @@ struct Partner {
 
 /// Gives the PC its code, once it is linked on this network. Never through a server.
 pub fn hand_over(core: &Core, pc: &str) {
-    if !core.state().linked.iter().any(|linked| linked.pc == pc && !linked.remote && linked.joins) {
+    if !core.state().linked.iter().any(|linked| linked.pc == pc && !linked.away && linked.joins) {
         return;
     }
     let Some(partner) = PARTNERS.lock().unwrap().get_or_insert_default().remove(pc) else { return };
     // The server takes the code for ten minutes.
     if partner.made.elapsed() < Duration::from_secs(9 * 60) {
-        let message = Message::Remote { server: partner.server, code: partner.code };
+        let message = Message::Away { server: partner.server, code: partner.code };
         let _ = core.link_out.send(Out { to: Some(pc.to_owned()), ..Out::new(message) });
     }
 }

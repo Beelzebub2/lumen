@@ -106,6 +106,37 @@ pub struct Settings {
     pub clipboard_receive: bool,
     /// Never send what a password manager copied.
     pub clipboard_skip_secret: bool,
+
+    /// Take the files phones send.
+    pub files: bool,
+    /// Open the links phones send in the browser.
+    pub open_links: bool,
+    /// Show and control what plays on phones, and let them do the same here.
+    pub media: bool,
+    /// Pause what plays on this PC while a phone rings or someone talks on it.
+    pub pause_on_call: bool,
+    /// Show who calls a phone, with buttons to answer and decline.
+    pub calls: bool,
+    /// Show phones' text messages.
+    pub texts: bool,
+
+    /// Phones may be this PC's mouse and keyboard.
+    pub remote: bool,
+    /// What phones may run here besides that.
+    pub commands: Vec<SavedCommand>,
+    /// What the desktop gave Lumen to move the pointer again without asking (Linux with Wayland).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_token: Option<String>,
+}
+
+/// Something a phone can have this PC do. The phone only learns its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedCommand {
+    pub id: String,
+    pub name: String,
+    /// What is run, as one types it in a terminal.
+    pub run: String,
 }
 
 impl Default for Settings {
@@ -139,6 +170,15 @@ impl Default for Settings {
             clipboard_send: true,
             clipboard_receive: true,
             clipboard_skip_secret: true,
+            files: true,
+            open_links: true,
+            media: true,
+            pause_on_call: true,
+            calls: true,
+            texts: true,
+            remote: false,
+            commands: Vec::new(),
+            remote_token: None,
         }
     }
 }

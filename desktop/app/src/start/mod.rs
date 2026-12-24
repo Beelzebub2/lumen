@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use crate::discovery;
 use crate::store::{SavedPhone, Settings};
 use crate::sync::link::{PhoneLink, State as LinkState};
-use crate::window::looks;
+use crate::scene::looks;
 use message::{Act, Phone, Picture, Recent, Screen, Speaker, State};
 
 /// How the panel is doing, for Lumen's settings.

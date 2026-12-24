@@ -2994,10 +2994,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3019,6 +3021,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -3281,7 +3298,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumen-desktop"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -3296,11 +3313,13 @@ dependencies = [
  "gstreamer-video",
  "if-addrs 0.16.0",
  "image",
+ "jiff",
  "ksni",
  "libc",
  "log",
  "lumen-kit",
  "lumen-link",
+ "lumen-phone",
  "mdns-sd",
  "pipewire",
  "png",
@@ -3327,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-kit"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -3343,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-link"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -3365,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-phone"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -3412,7 +3431,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-setup"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "brotli",
  "egui",
@@ -3428,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-start"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -6,14 +6,20 @@
 //! PC with `cargo test -p lumen-phone`.
 
 pub mod command;
+pub mod data;
+pub mod folders;
 pub mod gate;
 pub mod meter;
 pub mod net;
+pub mod peer;
+#[cfg(not(target_os = "android"))]
+pub mod pretend;
 pub mod privacy;
 pub mod rate;
 pub mod releases;
 pub mod sizing;
 pub mod store;
+pub mod touch;
 pub mod ui;
 
 #[cfg(target_os = "android")]
@@ -34,15 +40,14 @@ mod jvm;
 mod link;
 #[cfg(target_os = "android")]
 mod remote;
-#[cfg(any(target_os = "android", test))]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-mod peer;
 #[cfg(target_os = "android")]
 mod present;
 #[cfg(target_os = "android")]
 mod share;
 #[cfg(target_os = "android")]
 mod server;
+#[cfg(target_os = "android")]
+mod shelf;
 #[cfg(target_os = "android")]
 mod signal;
 #[cfg(target_os = "android")]

@@ -55,7 +55,7 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
     if !core.store.get().speaker {
         return false;
     }
-    let remote = core.state().linked.iter().any(|p| p.link == link && p.remote);
+    let remote = core.state().linked.iter().any(|p| p.link == link && p.away);
     let replaced = {
         let mut playing = PLAYING.lock().unwrap();
         if let Some(playing) = playing.as_mut().filter(|playing| playing.pc == pc) {

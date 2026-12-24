@@ -4,13 +4,14 @@
 //! cargo run -p lumen-phone --example screens -- <folder> [width x height in points, 411x891] [only these screens]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::epaint::{ImageData, Primitive};
-use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
+use egui::{pos2, vec2, Color32, ColorImage, Id, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
 use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
-use lumen_link::message::Look;
+use lumen_link::message::{Look, Player};
 use lumen_link::remote::{Device, Trouble, OUR_SERVER};
 
 /// Pixels a point takes, as on a sharp phone.
@@ -23,14 +24,19 @@ fn main() {
     let (width, height) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).expect("a size such as 411x891");
     std::fs::create_dir_all(folder).expect("the folder");
     lumen_kit::ui::theme::set_animations_on(true);
-    for (name, path, view) in screens() {
-        if args.len() > 2 && !args[2..].iter().any(|only| name.starts_with(only.as_str())) {
-            continue;
+    let wanted = |name: &str| args.len() <= 2 || args[2..].iter().any(|only| name.starts_with(only.as_str()));
+    let screens: Vec<_> = screens().into_iter().filter(|(name, ..)| wanted(name)).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+            threads.spawn(|| {
+                while let Some((name, path, view)) = screens.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    save(&format!("{folder}/{name}.png"), &draw(vec2(width, height), path, view, name.starts_with("pcs-remote")));
+                    println!("{name}");
+                }
+            });
         }
-        let image = draw(vec2(width, height), &path, &view);
-        save(&format!("{folder}/{name}.png"), &image);
-        println!("{name}");
-    }
+    });
 }
 
 /// Every picture: its name, the screens opened to get there, and what they show.
@@ -46,7 +52,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     home.settings.pcs = vec![pc("a", "Desk PC", 0), pc("b", "Living room", 7_200_000), pc("c", "Work laptop with a rather long name", 260_000_000)];
     home.settings.notification_apps = [("a", "Calendar"), ("b", "Mail"), ("c", "Messages"), ("d", "My Bank")].map(|(app, name)| (app.to_string(), name.to_string())).into();
     home.settings.muted_apps = [("d".to_string(), "My Bank".to_string())].into();
-    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, remote: false }];
+    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, away: false, remote: true, player: None }];
 
     let mut live = View { sharing: true, viewers: vec!["Desk PC".into()], ..home.clone() };
     for second in 0..60 {
@@ -54,6 +60,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         live.meter.record(1, Sent { fps, bps: 18_400_000 });
     }
     let waiting = View { sharing: true, viewers: Vec::new(), ..fresh.clone() };
+    let song = Player { title: "Weightless".into(), artist: "Marconi Union".into(), app: "Spotify".into(), playing: true, next: true, previous: true, ..Player::default() };
+    let mut music = home.clone();
+    music.linked[0].player = Some(song);
+    let mut shared = home.clone();
+    (shared.settings.photos, shared.settings.storage, shared.settings.texts, shared.settings.calls) = (true, true, true, true);
+    let asking = View { restricted_settings: true, ..shared.clone() };
+    shared.allowed = [true; 4];
     let playing = View { speaker: Some(Speaker { id: "a".into(), name: "Desk PC".into(), speaking: Speaking::Playing }), ..home.clone() };
     let mut busy = View {
         presenting: Some("Living room".into()),
@@ -71,6 +84,14 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let clipboard_setup = View { control: Control::Setup, restricted_settings: true, ..home.clone() };
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
+    let mut both = home.clone();
+    both.linked.push(Linked { id: "b".into(), name: "Living room".into(), plays: true, away: false, remote: false, player: None });
+    let mut few = home.clone();
+    few.settings.notifications = false;
+    few.settings.clipboard = false;
+    few.settings.hide_screenshot_tip = true;
+    few.control = Control::Off;
+
     let checked = |check| View { check, ..home.clone() };
 
     let mut listing = View { apps: Some(apps().into()), ..home.clone() };
@@ -84,17 +105,21 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut remote = home.clone();
     let device = serde_json::json!({ "server": OUR_SERVER, "mailbox": "", "seed": vec![0; 32], "enabled": true });
     remote.settings.relays = [("a".to_string(), serde_json::from_value::<Device>(device).unwrap())].into();
+    (remote.linked[0].away, remote.linked[0].remote) = (true, false);
     let remotely = |state| View { remote: [("a".to_string(), state)].into(), ..home.clone() };
     let trouble = View { remote: [("a".to_string(), Remote::Trouble(Trouble::Full.text()))].into(), ..remote.clone() };
 
-    use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
+    let away_files = away.clone();
+    use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Texts};
     vec![
         ("home-new", vec![], fresh.clone()),
         ("home", vec![], home.clone()),
+        ("home-both", vec![], both),
+        ("home-few", vec![], few),
         ("home-live", vec![], live),
         ("home-live-waiting", vec![], waiting),
         ("home-playing", vec![], playing),
-        ("home-busy", vec![], busy),
+        ("home-busy", vec![], busy.clone()),
         ("home-offline", vec![], offline),
         ("home-away", vec![], away),
         ("home-updating", vec![], updating.clone()),
@@ -102,13 +127,16 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("sharing", vec![Settings, Sharing], home.clone()),
         ("control", vec![Settings, Screen::Control], home.clone()),
         ("control-setup", vec![Settings, Screen::Control], unlinked.clone()),
-        ("pcs", vec![Settings, Pcs], home.clone()),
-        ("pcs-remote", vec![Settings, Pcs], remote),
-        ("pcs-remote-starting", vec![Settings, Pcs], remotely(Remote::Starting)),
-        ("pcs-remote-code", vec![Settings, Pcs], remotely(Remote::Code("WDJB-MJHT".into()))),
-        ("pcs-remote-failed", vec![Settings, Pcs], remotely(Remote::Failed(lumen_link::relay::SignInFailure::NewAccount.text()))),
-        ("pcs-remote-trouble", vec![Settings, Pcs], trouble),
-        ("pcs-none", vec![Settings, Pcs], fresh),
+        ("pcs", vec![Pcs], home.clone()),
+        ("pcs-busy", vec![Pcs], busy),
+        ("pcs-none", vec![Pcs], fresh),
+        ("home-remote", vec![], remote.clone()),
+        ("pcs-remote", vec![Pcs], remote),
+        ("pcs-remote-off", vec![Pcs], home.clone()),
+        ("pcs-remote-starting", vec![Pcs], remotely(Remote::Starting)),
+        ("pcs-remote-code", vec![Pcs], remotely(Remote::Code("WDJB-MJHT".into()))),
+        ("pcs-remote-failed", vec![Pcs], remotely(Remote::Failed(lumen_link::relay::SignInFailure::NewAccount.text()))),
+        ("pcs-remote-trouble", vec![Pcs], trouble),
         ("link", vec![Settings, Link], home.clone()),
         ("link-off", vec![Settings, Link], unlinked),
         ("notifications", vec![Settings, Notifications], home.clone()),
@@ -117,6 +145,12 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("apps-quiet", vec![Settings, Notifications, Apps], quiet),
         ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
+        ("home-music", vec![], music),
+        ("files", vec![Settings, Files], shared.clone()),
+        ("files-asking", vec![Settings, Files], asking.clone()),
+        ("files-off", vec![Settings, Files], away_files),
+        ("texts", vec![Settings, Texts], shared),
+        ("texts-asking", vec![Settings, Texts], asking),
         ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
@@ -165,8 +199,8 @@ fn apps() -> Vec<App> {
     named.iter().enumerate().map(app).collect()
 }
 
-/// Runs the screen until its animations are over, and draws the last picture.
-fn draw(size: egui::Vec2, path: &[Screen], view: &View) -> ColorImage {
+/// Runs the screen until its animations are over, and draws the last picture. With `options`, those of the first PC are opened on the way.
+fn draw(size: egui::Vec2, path: &[Screen], view: &View, options: bool) -> ColorImage {
     let ctx = egui::Context::default();
     lumen_kit::ui::theme::install(&ctx);
     lumen_kit::ui::brand::install(&ctx);
@@ -178,6 +212,12 @@ fn draw(size: egui::Vec2, path: &[Screen], view: &View) -> ColorImage {
             nav.open(*screen, frame as f64 * 0.1);
         }
         let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(frame as f64 * 0.1), ..Default::default() };
+        if let (true, 6 | 7) = (options, frame) {
+            let more = Id::unique(("pc-more", view.settings.pcs[0].id.as_str()));
+            let pos = ctx.read_response(more).expect("the button for a PC's options").rect.center();
+            let touch = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: frame == 6, modifiers: Default::default() };
+            input.events = vec![egui::Event::PointerMoved(pos), touch];
+        }
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
         let insets = Insets { top: 32.0, bottom: 24.0, left: 0.0, right: 0.0 };
         let mut output = ctx.run_ui(input, |ui| {
@@ -215,12 +255,21 @@ fn paint(picture: &mut ColorImage, mesh: &egui::Mesh, clip: Rect, textures: &Has
     let [width, height] = picture.resolution();
     let clip = Rect::from_min_max((clip.min.to_vec2() * SCALE).to_pos2(), (clip.max.to_vec2() * SCALE).to_pos2());
     for triangle in mesh.indices.chunks_exact(3) {
-        let [a, b, c] = [0, 1, 2].map(|corner| mesh.vertices[triangle[corner] as usize]);
-        let [pa, pb, pc] = [a, b, c].map(|vertex| vertex.pos.to_vec2() * SCALE);
-        let area = (pb - pa).x * (pc - pa).y - (pb - pa).y * (pc - pa).x;
+        let [a, mut b, mut c] = [0, 1, 2].map(|corner| mesh.vertices[triangle[corner] as usize]);
+        let at = |vertex: egui::epaint::Vertex| vertex.pos.to_vec2() * SCALE;
+        let mut area = (at(b) - at(a)).x * (at(c) - at(a)).y - (at(b) - at(a)).y * (at(c) - at(a)).x;
         if area == 0.0 {
             continue;
         }
+        if area < 0.0 {
+            std::mem::swap(&mut b, &mut c);
+            area = -area;
+        }
+        let [pa, pb, pc] = [a, b, c].map(at);
+        // A pixel on an edge belongs to the triangle right of it or below it, so two that share the edge don't both
+        // fill it.
+        let first = |from: egui::Vec2, to: egui::Vec2| (from.y == to.y && to.x > from.x) || to.y < from.y;
+        let firsts = [first(pb, pc), first(pc, pa), first(pa, pb)];
         let bounds = Rect::from_points(&[pa.to_pos2(), pb.to_pos2(), pc.to_pos2()]).intersect(clip);
         for y in bounds.min.y.floor().max(0.0) as usize..(bounds.max.y.ceil().max(0.0) as usize).min(height) {
             for x in bounds.min.x.floor().max(0.0) as usize..(bounds.max.x.ceil().max(0.0) as usize).min(width) {
@@ -230,7 +279,7 @@ fn paint(picture: &mut ColorImage, mesh: &egui::Mesh, clip: Rect, textures: &Has
                 }
                 let edge = |from: egui::Vec2, to: egui::Vec2| ((to - from).x * (at - from).y - (to - from).y * (at - from).x) / area;
                 let (wa, wb, wc) = (edge(pb, pc), edge(pc, pa), edge(pa, pb));
-                if wa < 0.0 || wb < 0.0 || wc < 0.0 {
+                if [wa, wb, wc].iter().zip(firsts).any(|(weight, first)| *weight < 0.0 || (*weight == 0.0 && !first)) {
                     continue;
                 }
                 let uv = a.uv.to_vec2() * wa + b.uv.to_vec2() * wb + c.uv.to_vec2() * wc;
