@@ -111,9 +111,11 @@ or read the file, it leaves the PC clipboard alone. The usual picture size limit
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
 language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. Android 13
-and later announce every copy ("Text copied") in the phone's language, whichever app or keyboard made it; `CopySigns` knows
-that message in every language Android speaks. Samsung's phones leave it out. Lumen then opens
-an empty window for a fraction of a second, which gets the focus and may read the clipboard. The keyboard and the
+and later also show a panel after a copy, whichever app or keyboard made it, and `CopyWatch` looks for that panel coming and
+going. It does not count on the "Text copied" the panel announces: on Android 14 that can come too early for any service to
+hear, and later updates of Android 16 no longer announce it that way. `CopySigns` still knows the message in every language
+Android speaks. Samsung's phones have their own clipboard instead of the panel. Lumen then opens
+an empty window for a moment, which gets the focus and may read the clipboard. The keyboard and the
 selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
 
 On Android 12 and later the system then shows "Lumen pasted from your clipboard"; on older phones Lumen shows "Copied to"
@@ -141,7 +143,7 @@ same packet size and bitrate on every playback path.
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
   should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
-  Before Android 13 the system shows no message of its own, so this happens more often there.
+  Before Android 13, and on Samsung's phones, the system shows no panel of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
 - When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
   service (`LinkService`) and restarts it after reboot or an app update. On Android 12 and later, if the system

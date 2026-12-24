@@ -15,6 +15,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- On Android 13 and later, copies made with a button Lumen does not know reach the PC right away too. Lumen now notices the panel Android shows after a copy. Before, it waited for the message that comes with it, which Android 14 can send too early to hear and later updates of Android 16 send in another way, so such copies waited until you opened Lumen. Samsung's phones have no such panel.
+- A copy is no longer lost when the phone is busy for more than a second just after it.
 - Copies reach the PC right away on phones set to any language Android speaks. In 39 of Android's 86 translations, among them Latin American Spanish, Croatian, Persian, Bengali, Urdu, Tamil and Filipino, Lumen did not understand the message that something was copied, so copies made with an app's own button often waited until you opened Lumen.
 
 ## [1.9.0] - 2026-12-23
