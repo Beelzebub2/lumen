@@ -106,6 +106,16 @@ Turn on **Let your phones control this PC** under **Settings** in the desktop ap
 
 A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let Lumen control windows that run as administrator.
 
+### Widgets and the Quick Settings button
+
+You can use Lumen on the phone without opening it. Add what you like under **Settings > Shortcuts** in the phone app:
+
+- **Lumen button**, in the panel you pull down from the top: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching. Hold it to open Lumen. Android 13 and later add it for you; before that, edit the panel and drag Lumen in.
+- **Your PC**, a widget that shows whether your PC is linked or watching. Its buttons go live, play the PC's sound on the phone, and copy what you copied last, text or a picture, to the PC. **Copy to PC** works with clipboard sync off too.
+- **Go live** and **PC sound**, widgets that are one button each.
+
+Going live still shows Android's own question whether to share the screen; no app can skip it. The widgets change shape when you resize them.
+
 ### Your phone in the Start menu
 
 On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and Lumen's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows Lumen's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
