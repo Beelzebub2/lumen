@@ -34,14 +34,31 @@ final class ControlMath {
         }
     }
 
-    /** The text of a text box after an edit, with the cursor's new place. */
+    /**
+     * The text of a text box after an edit, with the cursor's new place. What lies between the anchor and the cursor is
+     * selected; the cursor is the end that the arrow keys move, and can come before the anchor.
+     */
     static final class TextChange {
         final String text;
+        final int anchor;
         final int cursor;
 
         TextChange(String text, int cursor) {
+            this(text, cursor, cursor);
+        }
+
+        TextChange(String text, int anchor, int cursor) {
             this.text = text;
+            this.anchor = anchor;
             this.cursor = cursor;
+        }
+
+        int start() {
+            return Math.min(anchor, cursor);
+        }
+
+        int end() {
+            return Math.max(anchor, cursor);
         }
     }
 
@@ -94,21 +111,122 @@ final class ControlMath {
     }
 
     /**
-     * What Backspace does: removes the selection, or the character before the cursor. Null when there is nothing
-     * before the cursor.
+     * What Backspace does: removes the selection, or the character before the cursor, or the word with `word`. Null
+     * when there is nothing before the cursor.
      */
-    static TextChange deleteBack(String current, int start, int end) {
+    static TextChange deleteBack(String current, int start, int end, boolean word) {
         int[] selected = selection(current, start, end);
-        int from = selected[0];
-        int to = selected[1];
-        if (from == to) {
-            if (from == 0) return null;
-            BreakIterator characters = BreakIterator.getCharacterInstance();
-            characters.setText(current);
-            int before = characters.preceding(from);
-            from = before == BreakIterator.DONE ? 0 : before;
+        int from = selected[0] == selected[1] ? before(current, selected[0], word) : selected[0];
+        return without(current, from, selected[1]);
+    }
+
+    /** What Delete does: like Backspace, for what comes after the cursor. */
+    static TextChange deleteForward(String current, int start, int end, boolean word) {
+        int[] selected = selection(current, start, end);
+        int to = selected[0] == selected[1] ? after(current, selected[1], word) : selected[1];
+        return without(current, selected[0], to);
+    }
+
+    private static TextChange without(String current, int from, int to) {
+        return from == to ? null : new TextChange(current.substring(0, from) + current.substring(to), from);
+    }
+
+    /**
+     * Moves the cursor as the key does on a PC, or null for other keys. With `extend` (Shift) the anchor stays, which
+     * selects what the cursor passes; with `far` (Ctrl) it goes by words, and to the ends of the text instead of the
+     * line's. Lines are those of the text itself: how the box wraps them is not known here.
+     */
+    static TextChange move(String current, int anchor, int cursor, String key, boolean extend, boolean far) {
+        if (anchor < 0 || cursor < 0) anchor = cursor = current.length();
+        anchor = Math.min(anchor, current.length());
+        cursor = Math.min(cursor, current.length());
+        boolean leaves = anchor != cursor && !extend;
+        int to;
+        switch (key) {
+            // Without Shift, an arrow leaves the selection at its end on that side.
+            case "left": to = leaves && !far ? Math.min(anchor, cursor) : before(current, cursor, far); break;
+            case "right": to = leaves && !far ? Math.max(anchor, cursor) : after(current, cursor, far); break;
+            case "up": to = lineUp(current, cursor); break;
+            case "down": to = lineDown(current, cursor); break;
+            case "line_start": to = far ? 0 : lineStart(current, cursor); break;
+            case "line_end": to = far ? current.length() : lineEnd(current, cursor); break;
+            case "select_all": return new TextChange(current, 0, current.length());
+            default: return null;
         }
-        return new TextChange(current.substring(0, from) + current.substring(to), from);
+        return new TextChange(current, extend ? anchor : to, to);
+    }
+
+    /**
+     * Where the last change left the cursor, when the box still shows that change's text and selection: Android reports
+     * a selection only from its start to its end, and the person may have been selecting backwards.
+     */
+    static TextChange resume(TextChange last, String shown, int start, int end) {
+        if (last != null && last.text.equals(shown) && last.start() == start && last.end() == end) return last;
+        return new TextChange(shown, start, end);
+    }
+
+    private static int before(String text, int at, boolean word) {
+        if (at == 0) return 0;
+        if (!word) {
+            BreakIterator characters = BreakIterator.getCharacterInstance();
+            characters.setText(text);
+            int before = characters.preceding(at);
+            return before == BreakIterator.DONE ? 0 : before;
+        }
+        while (at > 0 && !inWord(text.codePointBefore(at))) at -= Character.charCount(text.codePointBefore(at));
+        while (at > 0 && inWord(text.codePointBefore(at))) at -= Character.charCount(text.codePointBefore(at));
+        return at;
+    }
+
+    private static int after(String text, int at, boolean word) {
+        int length = text.length();
+        if (at >= length) return length;
+        if (!word) {
+            BreakIterator characters = BreakIterator.getCharacterInstance();
+            characters.setText(text);
+            int after = characters.following(at);
+            return after == BreakIterator.DONE ? length : after;
+        }
+        while (at < length && inWord(text.codePointAt(at))) at += Character.charCount(text.codePointAt(at));
+        while (at < length && !inWord(text.codePointAt(at))) at += Character.charCount(text.codePointAt(at));
+        return at;
+    }
+
+    private static boolean inWord(int character) {
+        int type = Character.getType(character);
+        return Character.isLetterOrDigit(character) || character == '_'
+            || type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
+    }
+
+    private static int lineStart(String text, int at) {
+        return text.lastIndexOf('\n', at - 1) + 1;
+    }
+
+    private static int lineEnd(String text, int at) {
+        int end = text.indexOf('\n', at);
+        return end < 0 ? text.length() : end;
+    }
+
+    /** The same place on the line above, or the start of the text on the first line. */
+    private static int lineUp(String text, int at) {
+        int start = lineStart(text, at);
+        if (start == 0) return 0;
+        return within(text, lineStart(text, start - 1), at - start);
+    }
+
+    /** The same place on the line below, or the end of the text on the last line. */
+    private static int lineDown(String text, int at) {
+        int end = lineEnd(text, at);
+        if (end == text.length()) return end;
+        return within(text, end + 1, at - lineStart(text, at));
+    }
+
+    /** `column` places into the line that starts at `start`, never in the middle of a character. */
+    private static int within(String text, int start, int column) {
+        int at = Math.min(start + column, lineEnd(text, start));
+        BreakIterator characters = BreakIterator.getCharacterInstance();
+        characters.setText(text);
+        return at == text.length() || characters.isBoundary(at) ? at : characters.preceding(at);
     }
 
     private static int[] selection(String current, int start, int end) {

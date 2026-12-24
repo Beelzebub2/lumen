@@ -9,8 +9,8 @@ use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::widgets::{self, mix, Corner, Kind, Pressed, Tile, QUIET};
 use lumen_kit::ui::{brand, theme};
 
-use super::settings::apps_summary;
-use super::{change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Screen, Speaking, View, GAP};
+use super::settings::{apps_summary, files_summary, texts_summary};
+use super::{change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
 use crate::meter::HISTORY;
 
 /// The row with Lumen's name.
@@ -209,6 +209,7 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
     }
     share(ui, page, view, action);
     ui.add_space(GAP);
+    there(ui, page, view, action);
     tiles(ui, page, nav, view, now, action);
     tip(ui, page, view, action);
 }
@@ -250,13 +251,31 @@ fn share(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     }
 }
 
+/// What this phone can do on the linked PCs now: pause and skip what plays, and be the mouse and keyboard.
+fn there(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    if !view.linked.iter().any(|pc| pc.remote || pc.player.is_some()) {
+        return;
+    }
+    let mut card = Card::begin(ui, page);
+    for pc in &view.linked {
+        if let Some(player) = &pc.player {
+            pcs::playing(ui, &mut card, "home", &pc.id, player, action);
+        }
+        if pc.remote && card.link(ui, &format!("remote-{}", pc.id), &icons::KEYBOARD, "Remote", &format!("Mouse and keyboard for {}", pc.name)) {
+            *action = Some(Action::Remote(pc.id.clone()));
+        }
+    }
+    card.end(ui);
+    ui.add_space(GAP);
+}
+
 /// The tiles, two in a row.
 fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let height = widgets::tile_height(true);
     let width = (page.width - GAP) / 2.0;
     let top = ui.cursor().min.y;
-    ui.allocate_exact_size(vec2(ui.available_width(), 2.0 * height + GAP), Sense::hover());
+    ui.allocate_exact_size(vec2(ui.available_width(), 3.0 * height + 2.0 * GAP), Sense::hover());
     let place = |index: usize| {
         let at = vec2((width + GAP) * (index % 2) as f32, (height + GAP) * (index / 2) as f32);
         Rect::from_min_size(pos2(page.left, top) + at, vec2(width, height))
@@ -316,6 +335,16 @@ fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action:
         Some(Pressed::Switch) if view.control != Control::Setup => change(action, move |settings| settings.control = !on),
         Some(_) => nav.open(Screen::Control, now),
         None => {}
+    }
+
+    let open = Corner::Mark(&icons::CHEVRON);
+    let on = settings.link && (settings.files || settings.open_links || (settings.photos && view.allows(Need::Photos)) || (settings.storage && view.allows(Need::Storage)));
+    if put(ui, 4, &icons::FOLDER, "Files and photos", &files_summary(view), open, on, settings.link).is_some() {
+        nav.open(Screen::Files, now);
+    }
+    let on = settings.link && ((settings.texts && view.allows(Need::Texts)) || (settings.calls && view.allows(Need::Calls)));
+    if put(ui, 5, &icons::CHAT, "Texts and calls", &texts_summary(view), open, on, settings.link).is_some() {
+        nav.open(Screen::Texts, now);
     }
 }
 
@@ -499,7 +528,7 @@ mod tests {
         let mut view = View { url: Some("http://192.168.1.2:8080".into()), now_ms: 1, ..View::default() };
         let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
         view.settings.pcs = saved.iter().map(pc).collect();
-        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true }).collect();
+        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, remote: false, player: None }).collect();
         view
     }
 
@@ -532,7 +561,7 @@ mod tests {
     fn the_sound_tile_offers_what_can_play() {
         let mut view = view(&["Desk", "Sofa"], &["Desk"]);
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
-        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true });
+        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, remote: false, player: None });
         assert_eq!(Sound::of(&view), Sound::Choose);
         view.linked[1].plays = false;
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });

@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
 
-use super::{feed, Request, View, APART, GAP};
+use super::{feed, parts, Request, View, APART, GAP};
 use crate::shared::Shared;
 use crate::start::Status;
-use crate::store::{self, Settings};
+use crate::store::{self, SavedCommand, Settings};
+use crate::sync::remote::MOST_COMMANDS;
 use crate::system;
 use crate::ui::ago;
 use crate::ui::form::{Card, Page};
@@ -25,16 +26,19 @@ pub struct Pages {
     options: bool,
     /// A setting the system would not take, such as starting at sign-in.
     problem: Option<String>,
+    /// A command that is being added: its name, and what it runs.
+    command: Option<(String, String)>,
 }
 
 impl Pages {
     pub fn new(shared: Arc<Shared>) -> Pages {
-        Pages { shared, confirm_forget: false, options: false, problem: None }
+        Pages { shared, confirm_forget: false, options: false, problem: None, command: None }
     }
 
     /// Another page opens: a question left unanswered here is taken back.
     pub fn leave(&mut self) {
         self.confirm_forget = false;
+        self.command = None;
     }
 
     #[cfg(debug_assertions)]
@@ -123,6 +127,19 @@ impl Pages {
         }
         card.end(ui);
         let on = settings.link && settings.notifications;
+
+        page.space(ui, APART);
+        page.subheading(ui, "Calls and texts");
+        let mut card = Card::begin(ui, page);
+        let detail = "Shows who calls, with buttons to answer, decline and silence. You talk on the phone. It has to allow this, under Texts and calls.";
+        if let Some(on) = card.icon(&icons::CALL, false).switch(ui, "calls", "Say when the phone rings", detail, settings.calls, settings.link) {
+            self.change(requests, |settings| settings.calls = on);
+        }
+        let detail = "On the Messages page. They stay on the phone, and are forgotten here when Lumen quits.";
+        if let Some(on) = card.icon(&icons::CHAT, false).switch(ui, "texts", "Show text messages", detail, settings.texts, settings.link) {
+            self.change(requests, |settings| settings.texts = on);
+        }
+        card.end(ui);
 
         page.space(ui, APART);
         page.subheading(ui, "Privacy");
@@ -268,6 +285,80 @@ impl Pages {
             self.change(requests, |settings| settings.volume = volume);
         }
         card.end(ui);
+
+        page.space(ui, APART);
+        page.subheading(ui, "Music and videos");
+        let mut card = Card::begin(ui, page);
+        let detail = "Play, pause and skip what plays on a linked phone from here, and what plays on this PC from the phone.";
+        if let Some(on) = card.icon(&icons::MUSIC, false).switch(ui, "media", "Control what plays on the other", detail, settings.media, settings.link) {
+            self.change(requests, |settings| settings.media = on);
+        }
+        let detail = "It goes on after the call. The phone has to say when it rings, under Texts and calls.";
+        if let Some(on) = card.icon(&icons::PAUSE, false).switch(ui, "pause-on-call", "Pause what plays here during a call", detail, settings.pause_on_call, settings.link) {
+            self.change(requests, |settings| settings.pause_on_call = on);
+        }
+        card.end(ui);
+    }
+
+    /// Phones as this PC's mouse and keyboard, and the commands they may run.
+    fn remote(&mut self, ui: &mut Ui, page: &Page, settings: &Settings, requests: &mut Vec<Request>) {
+        page.subheading(ui, "Phone remote");
+        let mut card = Card::begin(ui, page);
+        let detail = "Linked phones can move the pointer, click, type and run the commands below. Turn it on only for phones you trust with this PC.";
+        if let Some(on) = card.icon(&icons::POINTER, false).switch(ui, "remote", "Let your phones control this PC", detail, settings.remote, settings.link) {
+            requests.push(Request::Remote(on));
+        }
+        let on = settings.link && settings.remote;
+        if on {
+            let mut gone = None;
+            for command in &settings.commands {
+                if card.button(ui, &format!("command-{}", command.id), &command.name, &command.run, "Remove", true) {
+                    gone = Some(command.id.clone());
+                }
+            }
+            if let Some(gone) = gone {
+                self.change(requests, |settings| settings.commands.retain(|command| command.id != gone));
+            }
+            if self.command.is_some() {
+                self.add_command(ui, &mut card, requests);
+            } else if settings.commands.len() < MOST_COMMANDS {
+                let detail = "The phone shows its name as a button. What it runs stays on this PC.";
+                if card.button(ui, "command-add", "Commands", detail, "Add…", true) {
+                    self.command = Some(Default::default());
+                }
+            }
+        }
+        card.end(ui);
+        if let Some(trouble) = self.shared.remote.trouble().filter(|_| on) {
+            page.note(ui, &trouble, DANGER);
+        }
+    }
+
+    fn add_command(&mut self, ui: &mut Ui, card: &mut Card, requests: &mut Vec<Request>) {
+        let Some((name, run)) = &mut self.command else { return };
+        let row = card.row(ui, 14.0 + 38.0 + 8.0 + 38.0 + 12.0 + 36.0 + 14.0);
+        let line = |index: f32| Rect::from_min_size(row.min + vec2(14.0, 14.0 + 46.0 * index), vec2(row.width() - 28.0, 38.0));
+        let named = parts::field(ui, line(0.0), Id::unique("command-name"), name, "Name, such as Lock this PC");
+        let written = parts::field(ui, line(1.0), Id::unique("command-run"), run, system::COMMAND_HINT);
+        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if enter && named.lost_focus() {
+            written.request_focus();
+        }
+        let ready = !name.trim().is_empty() && !run.trim().is_empty();
+        let (save, cancel) = (Look::small(Kind::Primary), Look::small(Kind::Ghost));
+        let y = row.max.y - 14.0 - 36.0;
+        let add = Rect::from_min_size(pos2(row.max.x - 14.0 - 72.0, y), vec2(72.0, 36.0));
+        let back = Rect::from_min_size(pos2(add.min.x - 8.0 - 80.0, y), vec2(80.0, 36.0));
+        if widgets::button_in(ui, back, "Cancel", &cancel, true).clicked() {
+            self.command = None;
+        } else if widgets::button_in(ui, add, "Add", &save, ready).clicked() || (ready && enter && written.lost_focus()) {
+            let mut id = [0; 8];
+            let _ = getrandom::fill(&mut id);
+            let id = id.map(|byte| format!("{byte:02x}")).concat();
+            let command = SavedCommand { id, name: name.trim().to_string(), run: run.trim().to_string() };
+            self.command = None;
+            self.change(requests, |settings| settings.commands.push(command));
+        }
     }
 
     /// Lumen itself: how it starts, its version, what it keeps, and starting over.
@@ -328,6 +419,9 @@ impl Pages {
         }
 
         page.space(ui, APART);
+        self.remote(ui, page, &settings, requests);
+
+        page.space(ui, APART);
         page.subheading(ui, "Version");
         let mut card = Card::begin(ui, page);
         if version(ui, page, &mut card, &view.update) {
@@ -345,9 +439,13 @@ impl Pages {
         card.icon(&icons::LINK, false).text(
             ui,
             "Encrypted between your devices",
-            "Notifications and copied text travel encrypted with a key only your phone and this PC hold (ChaCha20-Poly1305).",
+            "Everything between linked phones and this PC travels encrypted with a key only the two hold (ChaCha20-Poly1305).",
         );
-        card.icon(&icons::CLIPBOARD, false).text(ui, "Notifications and copied text", "Never written to disk on this PC. The notification list is forgotten when Lumen quits.");
+        card.icon(&icons::CLIPBOARD, false).text(
+            ui,
+            "Notifications, texts and copied text",
+            "Never written to disk on this PC. What Lumen shows of them is forgotten when it quits, and so are the small pictures of your photos.",
+        );
         card.icon(&icons::PHONE, false).text(ui, "Saved phones and these settings", &shown("settings.json"));
         card.icon(&icons::APPS, false).text(ui, "App icons from notifications", &shown("icons"));
         card.end(ui);

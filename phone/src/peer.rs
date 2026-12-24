@@ -16,7 +16,6 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
-use crate::encoder::Frame;
 pub use crate::rate::Rates;
 use crate::rate::{Pacer, RateControl};
 
@@ -24,6 +23,15 @@ use crate::rate::{Pacer, RateControl};
 const DISCONNECT_GRACE: Duration = Duration::from_secs(10);
 /// Control messages bigger than this are ignored.
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
+
+/// One encoded picture: an H.264 access unit with start codes (Annex B).
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub data: Arc<[u8]>,
+    pub keyframe: bool,
+    /// When the screen showed it, in microseconds of the system's monotonic clock.
+    pub time_us: u64,
+}
 
 pub type Packet = (Vec<u8>, SocketAddr, SocketAddr);
 

@@ -12,14 +12,20 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | --- | --- | --- |
 | Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as the PC's own notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
 | Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
-| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's card in Lumen's window and in the notification-area menu |
+| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in Lumen's window and in the notification-area menu |
 | Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
-| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's card, and in the notification-area menu |
+| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's page, and in the notification-area menu |
 | Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
-| Screen | Unchanged: Go live, Show this PC, control | Unchanged |
+| Files | Keeps what a PC sends in `Download/Lumen`; "Send to PC" in the share sheet offers files to a PC | Sends files and folders, chosen or dropped on a window; fetches what a phone offers into a `Lumen` folder in the downloads |
+| Web pages | Opens a page a PC sends, or shows a notification while Android doesn't let it; shares pages with "Send to PC" | Opens a page a phone sends in the default browser |
+| Photos and folders | Lists photos, videos and folders, and sends the files asked for | Shows them on the Photos and Files pages; saves copies |
+| Text messages | Lists conversations and texts, finds contacts, sends new texts with its own number | The Messages page |
+| Calls | Says who calls; answers, declines, silences and starts calls. The sound stays on the phone | A notification with buttons, and the call on the phone's page |
+| Music and videos | Says what plays, and plays, pauses, skips and seeks when asked | The same, for the phone to control; pauses its own while the phone is in a call |
+| Remote | A touchpad, keyboard, slide and media buttons, and the PC's commands | Moves the pointer, presses keys and runs the commands set up on it |
+| Screen | Unchanged: Go live, Show this PC, control | Unchanged; can record what it shows |
 
-Later, on the same connection: files both ways, text messages (SMS), calls, photos. The protocol keeps unknown
-messages harmless so either side can add features first.
+The protocol keeps unknown messages harmless so either side can add features first.
 
 ## Privacy rules
 
@@ -48,6 +54,17 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - The phone keeps the last four pictures from PCs in its cache, because Android's clipboard holds only their address.
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications in
   memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
+
+- Photos, folders, text messages and calls are each off on the phone until the person turns them on, and Lumen asks for
+  Android's permission only then. The phone checks its switch at every request, so turning one off ends it at once, and
+  says in `hello` only what is on. A PC can add files to a folder, but not change or delete what is there: a name that is
+  taken gets a number.
+- What the PC shows of photos and texts is kept in memory only. Files are written when the person saves them.
+- Of the files shared to a PC, only that PC can fetch them, for two hours, each by a random id. Shared while no PC is linked,
+  they go to the first saved one that links within 30 seconds.
+- The PC takes orders from a phone (pointer, keys, commands) only while its own switch is on, which starts off. A command
+  is something the person typed on the PC; the phone gets its name and an id, never what it runs.
+- Only `http` and `https` pages are opened, checked on both sides.
 
 - The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
   saved phone, and forgets it with the phone.
@@ -94,6 +111,26 @@ Both sides keep the most recent outgoing clipboard copy in memory for up to 5 mi
 disconnect are flushed on reconnect. On Android, `CopyWatch` listens for system clipboard overlays, snackbars, and
 toasts (never status-bar notifications) so clipboard sync continues while Lumen's activity is closed.
 
+### The data connection
+
+Files, photos, folders and texts go over a second connection, so that a large file never holds up a notification or the
+sound. The PC opens `ws://<phone>/data` when it needs it and the phone closes it after two idle minutes. It starts with
+the same handshake as the link, but its proofs and keys are made with `"lumen data 1 …"` in place of `"lumen link 1 …"`,
+so nothing recorded on one connection counts on the other.
+
+The PC asks and the phone answers, one thing at a time; for two files at once it connects twice. The first byte in each
+sealed frame tells a JSON message from a piece of a file (256 KB at most). `link/src/data.rs` lists them:
+
+- `photos`, `folder`, `conversations`, `texts` and `people` are answered with lists, a page at a time.
+- `get` names an offered file, a photo, a thumbnail (made on the phone, 2048 pixels at most) or a path. The answer is
+  `file` with its name and size, then its bytes, then `end`.
+- `put` names a file, its size and its place. The phone answers `ready`, takes the bytes and an `end`, and answers `saved`
+  with the name it got. A file that doesn't arrive whole is deleted.
+- `text` sends a text message, answered with `sent`.
+- `failed` says why something did not work: switched off, not allowed by Android, not there, no room, and so on.
+
+A phone sends files the other way round: it says `offer` on the link, and the PC fetches them here.
+
 ### Clipboard
 
 Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists `pictures` in `hello` also takes copied
@@ -134,6 +171,17 @@ It keeps any unwritten samples for the next packet and increases the reserve aft
 surround outputs and routes without fast playback use the audio callback with an adaptive queue. The PC uses the
 same packet size and bitrate on every playback path.
 
+### Music, calls and the remote
+
+These are short messages on the link itself. Both sides send `media` with their players whenever something changes, and
+`media-do` to control the other's. The phone reads its players through notification access; the PC through Windows' media
+controls or, on Linux, MPRIS. The phone sends `call` when it starts to ring, when someone talks and when it is over, and
+takes `call-do` and `dial`.
+
+A phone may use the remote when the PC lists `remote` in `hello`. Pointer moves are gathered and sent as steps, and the PC
+draws nothing of its own: it presses the keys through `SendInput` on Windows, XTEST on X11, and the RemoteDesktop portal
+on Wayland, where the desktop asks the person once. Everything held down is let go when the phone leaves.
+
 ### Known limits
 
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
@@ -154,13 +202,15 @@ Settings. Back goes up a page, and on Home leaves Lumen running behind other app
 
 Home shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and the phone's
 picture on that PC while it watches. Under it are Go live, or what sharing sends with a button that stops it, and a tile
-for each thing the two share: notifications, the clipboard, the PC's sound, and control from the PC. A tile's switch
-turns it on and off; the tile opens its settings. Until a PC is saved, Home shows the address and PIN for a new one. It
-offers notification access once a PC is saved, with "Not now" to hide the offer, and says so when Link is off.
+for each thing the two share: notifications, the clipboard, the PC's sound, control from the PC, files and photos, and
+texts and calls. A tile's switch turns it on and off; the tile opens its settings. Above the tiles is what plays on a
+linked PC, with buttons to pause and skip it, and the remote for a PC that allows one. Until a PC is saved, Home shows
+the address and PIN for a new one. It offers notification access once a PC is saved, with "Not now" to hide the offer,
+and says so when Link is off.
 
-PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, a button that plays its sound here, and
-one that forgets it; Forget all asks first. The address and PIN for another PC, and a new PIN, are below. Forgetting a
-PC, or turning Link off, ends its link at once.
+PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, buttons that play its sound
+here, open the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
+for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, ends its link at once.
 
 Every switch in Settings takes effect at once:
 
@@ -173,24 +223,31 @@ Every switch in Settings takes effect at once:
   first; the picked apps and the turned-off ones are both kept when the switch for all apps changes.
 - Clipboard: sync the clipboard, send copies right away (sets up the accessibility service), and keep sensitive copies
   on the phone.
+- Files and photos: take files, open links, show photos and videos, and show all files.
+- Texts and calls: text messages and calls.
 - About: version and what Lumen does with the data.
 
 ## The window on the PC
 
 Everything but a phone's screen is in one window. Its side lists the saved phones, by name, and the pages:
 
-- A page for each phone, in the light of its wallpaper: its battery and state; open its screen, play this PC's sound
-  on it, ring it; its latest notifications; whether it links, its address, and forgetting it.
+- A page for each phone, in the light of its wallpaper: its battery and state; who calls, with buttons to answer and
+  decline; open its screen, play this PC's sound on it, ring it; what plays on it; its latest notifications; whether it
+  links, its address, and forgetting it.
 - Add phone: the phones on this network that aren't saved, each with a PIN to enter, and adding one by its address.
+- Messages: the phone's conversations, and writing to someone new.
+- Photos: the phone's photos and videos; look at one, copy it, save some.
+- Files: take files and web pages from phones, send files and a web page, what is on its way, and the phone's folders.
 - Notifications: Recent lists what the phones sent, as far as the privacy settings let it show, with a button that
-  dismisses each and one that clears the list. Options: show phone notifications; hide their text; show nothing while
-  presenting or in focus mode, or while showing this PC on the phone; hide text while the PC is locked; play a sound;
-  muted apps.
+  dismisses each and one that clears the list. Options: show phone notifications; say when the phone rings; show texts;
+  hide their text; show nothing while presenting or in focus mode, or while showing this PC on the phone; hide text while
+  the PC is locked; play a sound; muted apps.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
-- Screen and sound: control by default, statistics, the phone's sound and its volume.
+- Screen and sound: control by default, statistics, the phone's sound and its volume; control what plays, and pause it
+  during a call.
 - Settings: link saved phones at all, and open their screens when they go live; start Lumen when you sign in, keep it
-  running in the notification area when its window is closed; the version and licences, what is stored and where, and a
-  button that forgets every phone and setting.
+  running in the notification area when its window is closed; the phone as a remote and its commands; the version and
+  licences, what is stored and where, and a button that forgets every phone and setting.
 
 A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 
@@ -200,6 +257,9 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   Android app (Rust) and the desktop app share it.
 - `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
   feeding the clipboard and notifications modules.
+- `desktop/app/src/sync/files.rs` moves files, `shelf.rs` keeps what the phone's lists say, `remote.rs` and `hands.rs` are
+  the phone's hand on the PC, and `playing.rs` its players.
+- `desktop/app/src/media/recorder.rs`: records a phone's screen; `mp4.rs` writes the file.
 - `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
   the window that receives clipboard and session messages.
 - `desktop/app/src/media/pc_sound.rs`: copies what the PC plays; `loopback.rs` beside it chooses where to listen.
@@ -208,8 +268,11 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
 - `phone/src/link.rs`: the phone side of `/link`, and the Android entry points for notifications, status, the
   clipboard and "Send to PC". `phone/src/privacy.rs`: what of a notification may leave the phone.
   `phone/src/apps.rs`: reads the phone's apps and their icons for Choose apps.
+  `phone/src/data.rs`: the phone side of `/data`. What it serves comes from `shelf.rs` on Android and from `pretend.rs` in
+  the pretend phone.
   `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on
   the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
 - `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.
-- `link/examples/fake_phone.rs`: a pretend phone for testing the PC without a device.
+- `phone/examples/fake_phone.rs`: a pretend phone for testing the PC without a device, with files, photos and texts of its
+  own, and a screen to share.
 - `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the desktop app.

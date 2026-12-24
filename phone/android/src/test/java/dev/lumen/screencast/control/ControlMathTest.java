@@ -87,11 +87,96 @@ public class ControlMathTest {
 
     @Test
     public void backspaceRemovesOneCharacterOrTheSelection() {
-        assertText("helo", 3, ControlMath.deleteBack("hello", 4, 4));
-        assertText("ho", 1, ControlMath.deleteBack("hello", 1, 4));
-        assertNull(ControlMath.deleteBack("hello", 0, 0));
-        assertText("", 0, ControlMath.deleteBack("x", -1, -1));
+        assertText("helo", 3, ControlMath.deleteBack("hello", 4, 4, false));
+        assertText("ho", 1, ControlMath.deleteBack("hello", 1, 4, false));
+        assertNull(ControlMath.deleteBack("hello", 0, 0, false));
+        assertText("", 0, ControlMath.deleteBack("x", -1, -1, false));
         // An emoji is two UTF-16 units but one character.
-        assertText("a", 1, ControlMath.deleteBack("a\uD83D\uDE00", 3, 3));
+        assertText("a", 1, ControlMath.deleteBack("a\uD83D\uDE00", 3, 3, false));
+    }
+
+    private static void assertMoves(int anchor, int cursor, TextChange change) {
+        assertEquals(anchor, change.anchor);
+        assertEquals(cursor, change.cursor);
+    }
+
+    @Test
+    public void deleteRemovesWhatComesAfter() {
+        assertText("hllo", 1, ControlMath.deleteForward("hello", 1, 1, false));
+        assertText("ho", 1, ControlMath.deleteForward("hello", 4, 1, false));
+        assertNull(ControlMath.deleteForward("hello", 5, 5, false));
+        assertText("a", 1, ControlMath.deleteForward("a\uD83D\uDE00", 1, 1, false));
+    }
+
+    @Test
+    public void ctrlDeletesWholeWords() {
+        assertText("one three", 4, ControlMath.deleteBack("one two three", 8, 8, true));
+        assertText("one ", 4, ControlMath.deleteBack("one two, ", 9, 9, true));
+        assertText("two", 0, ControlMath.deleteForward("one two", 0, 0, true));
+        // With a selection, only the selection goes.
+        assertText("one ee", 4, ControlMath.deleteBack("one three", 4, 7, true));
+    }
+
+    @Test
+    public void arrowsMoveTheCursorByCharacters() {
+        assertMoves(1, 1, ControlMath.move("a\uD83D\uDE00b", 3, 3, "left", false, false));
+        assertMoves(3, 3, ControlMath.move("a\uD83D\uDE00b", 1, 1, "right", false, false));
+        assertMoves(0, 0, ControlMath.move("ab", 0, 0, "left", false, false));
+        assertMoves(2, 2, ControlMath.move("ab", 2, 2, "right", false, false));
+        // No reported cursor: it is at the end.
+        assertMoves(1, 1, ControlMath.move("ab", -1, -1, "left", false, false));
+        assertNull(ControlMath.move("ab", 0, 0, "volume_up", false, false));
+    }
+
+    @Test
+    public void ctrlMovesByWordsAndToTheEndsOfTheText() {
+        String text = "It's caf\u00E9 time";
+        assertMoves(10, 10, ControlMath.move(text, 14, 14, "left", false, true));
+        assertMoves(5, 5, ControlMath.move(text, 10, 10, "left", false, true));
+        assertMoves(10, 10, ControlMath.move(text, 5, 5, "right", false, true));
+        assertMoves(0, 0, ControlMath.move("one\ntwo", 6, 6, "line_start", false, true));
+        assertMoves(7, 7, ControlMath.move("one\ntwo", 1, 1, "line_end", false, true));
+    }
+
+    @Test
+    public void shiftSelectsAndAnArrowLeavesTheSelection() {
+        TextChange selected = ControlMath.move("hello", 3, 3, "left", true, false);
+        selected = ControlMath.move("hello", selected.anchor, selected.cursor, "left", true, false);
+        assertMoves(3, 1, selected);
+        assertEquals(1, selected.start());
+        assertEquals(3, selected.end());
+        // Back the other way, past the anchor.
+        for (int i = 0; i < 3; i++) selected = ControlMath.move("hello", selected.anchor, selected.cursor, "right", true, false);
+        assertMoves(3, 4, selected);
+        assertMoves(1, 1, ControlMath.move("hello", 3, 1, "left", false, false));
+        assertMoves(3, 3, ControlMath.move("hello", 3, 1, "right", false, false));
+        assertMoves(0, 5, ControlMath.move("hello", 2, 2, "select_all", false, false));
+        // Typing replaces a selection made backwards too.
+        assertText("hXlo", 2, ControlMath.insert("hello", 3, 1, "X"));
+    }
+
+    @Test
+    public void upAndDownKeepTheColumn() {
+        String text = "first\n2\nthird";
+        assertMoves(7, 7, ControlMath.move(text, 12, 12, "up", false, false));
+        assertMoves(3, 3, ControlMath.move("first\nsecond", 9, 9, "up", false, false));
+        assertMoves(9, 9, ControlMath.move("first\nsecond", 3, 3, "down", false, false));
+        // On the first and last line they go to the text's ends.
+        assertMoves(0, 0, ControlMath.move(text, 3, 3, "up", false, false));
+        assertMoves(13, 13, ControlMath.move(text, 9, 9, "down", false, false));
+        // Never into the middle of an emoji.
+        assertMoves(0, 0, ControlMath.move("\uD83D\uDE00\nab", 4, 4, "up", false, false));
+        assertMoves(6, 6, ControlMath.move(text, 7, 7, "line_start", false, false));
+        assertMoves(5, 5, ControlMath.move(text, 1, 1, "line_end", false, false));
+    }
+
+    @Test
+    public void rememberWhichWayTheSelectionWasMade() {
+        TextChange last = new TextChange("hello", 3, 1);
+        assertMoves(3, 1, ControlMath.resume(last, "hello", 1, 3));
+        // Selected or edited on the phone since.
+        assertMoves(0, 3, ControlMath.resume(last, "hello", 0, 3));
+        assertMoves(1, 3, ControlMath.resume(last, "jello", 1, 3));
+        assertMoves(2, 2, ControlMath.resume(null, "hello", 2, 2));
     }
 }

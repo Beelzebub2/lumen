@@ -4,9 +4,20 @@
 
 #[cfg_attr(target_os = "linux", path = "../linux/clipboard.rs")]
 pub mod clipboard;
+pub mod data;
+pub mod files;
+#[cfg_attr(target_os = "linux", path = "../linux/hands.rs")]
+mod hands;
 pub mod link;
 #[cfg_attr(target_os = "linux", path = "../linux/picture.rs")]
 mod picture;
+pub mod players;
+#[cfg_attr(target_os = "linux", path = "../linux/playing.rs")]
+pub mod playing;
+#[cfg(test)]
+mod real_phone;
+pub mod remote;
+pub mod shelf;
 #[cfg_attr(target_os = "linux", path = "../linux/toast.rs")]
 pub mod toast;
 
@@ -18,20 +29,31 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lumen_link::message::{base64, features, Clip};
+use lumen_link::data::What;
+use lumen_link::message::{base64, features, page, Call, CallAction, CallState, Clip, Media, MediaAction, Offered};
 use lumen_link::{Message, Notification};
 
 use crate::shared::Shared;
 use crate::start::message::{Recent, RECENT};
 use crate::store::{self, Settings};
+use crate::system;
 use clipboard::{Content, ReadResult};
+use files::Arrived;
 use link::{LinkEvent, Links, Wants};
+use players::Heard;
+use playing::Playing;
 use toast::{Shown, ToastEvent, Toaster};
 
 /// How many notifications the list keeps, newest first. In memory only.
 const HISTORY: usize = 100;
 /// How much of a notification goes to the Start menu's panel, which shows two lines of it.
 const RECENT_TEXT: usize = 160;
+/// What Lumen calls its own notifications; a phone's keys never start like this.
+const OWN: &str = "lumen:";
+/// The notification that a phone rings.
+const CALL: &str = "lumen:call";
+/// How many of Lumen's notifications about files can still be clicked.
+const FILE_TOASTS: usize = 20;
 /// How long a copy waits in memory for phones that reconnect.
 const PENDING_CLIP_TTL: Duration = Duration::from_secs(300);
 
@@ -205,6 +227,40 @@ pub fn wants(settings: &Settings) -> Wants {
     }
 }
 
+/// What this PC can do for phones besides the usual, from the settings.
+pub fn offers(settings: &Settings) -> Vec<&'static str> {
+    let all = [
+        (settings.files, features::FILES),
+        (settings.open_links, features::LINKS),
+        (settings.media, features::MEDIA),
+        (settings.calls || settings.pause_on_call, features::CALLS),
+        (settings.texts, features::TEXTS),
+        (settings.remote, features::REMOTE),
+    ];
+    all.into_iter().filter(|(on, _)| settings.link && *on).map(|(_, feature)| feature).collect()
+}
+
+/// What a linked phone does right now, besides its battery.
+#[derive(Clone, Debug, Default)]
+pub struct Doing {
+    pub media: Option<Heard>,
+    /// It rings, or someone talks on it.
+    pub call: Option<Call>,
+}
+
+/// Something in the rest of the app that wants to be heard on the window thread.
+#[derive(Debug)]
+pub enum HubEvent {
+    /// Files that were asked for together have all come or gone.
+    Files(Arrived),
+    /// What plays on this PC changed.
+    Playing(Media),
+    /// These players were paused because of a call.
+    Paused(Vec<String>),
+}
+
+type Events = Arc<dyn Fn(HubEvent) + Send + Sync>;
+
 pub struct Hub {
     shared: Arc<Shared>,
     pub links: Arc<Links>,
@@ -222,10 +278,22 @@ pub struct Hub {
     copies: Arc<AtomicU64>,
     clip_tx: Sender<ClipJob>,
     icons: Option<PathBuf>,
+    pub doing: HashMap<String, Doing>,
+    playing: Playing,
+    /// What plays here, as phones were last told.
+    here: Media,
+    /// What each phone was last told plays here.
+    told: HashMap<String, Media>,
+    /// Players that were paused because of a call, to go on after it.
+    paused: Option<Vec<String>>,
+    /// Lumen's notifications about files, and what they are about.
+    file_toasts: VecDeque<(String, Vec<PathBuf>)>,
+    toasts: u64,
+    events: Events,
 }
 
 impl Hub {
-    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: clipboard::Owner, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>) -> Hub {
+    pub fn new(shared: Arc<Shared>, links: Arc<Links>, window: clipboard::Owner, toast_events: Arc<dyn Fn(ToastEvent) + Send + Sync>, events: Events) -> Hub {
         let toaster = match Toaster::new(toast_events) {
             Ok(toaster) => Some(toaster),
             Err(error) => {
@@ -247,6 +315,10 @@ impl Hub {
                 clipboard_worker(clip_rx, links, clip_state, last_written_seq, copies, window);
             });
         }
+        let playing = {
+            let events = Arc::clone(&events);
+            Playing::new(shared.runtime.clone(), Arc::new(move |media| events(HubEvent::Playing(media))))
+        };
         let hub = Hub {
             shared,
             links,
@@ -260,6 +332,14 @@ impl Hub {
             copies,
             clip_tx,
             icons,
+            doing: HashMap::new(),
+            playing,
+            here: Media::default(),
+            told: HashMap::new(),
+            paused: None,
+            file_toasts: VecDeque::new(),
+            toasts: 0,
+            events,
         };
         hub.apply_settings();
         hub
@@ -269,6 +349,8 @@ impl Hub {
     pub fn apply_settings(&self) {
         let settings = self.shared.store.get();
         self.links.set_wants(wants(&settings));
+        self.links.set_offers(&offers(&settings), remote::names(&settings.commands));
+        self.listen();
         if !settings.notifications || !settings.link {
             if let Some(toaster) = &self.toaster {
                 toaster.clear();
@@ -283,6 +365,7 @@ impl Hub {
     pub fn on_link(&mut self, event: LinkEvent) -> bool {
         let LinkEvent::Message { phone, message } = event else {
             self.prune();
+            self.follow_links();
             self.flush_pending_clips();
             return true;
         };
@@ -311,7 +394,279 @@ impl Hub {
                 }
                 true
             }
+            Message::Offer { files } if settings.files => {
+                self.take_files(&phone, files);
+                true
+            }
+            Message::OpenLink { url } if settings.open_links => {
+                if let Some(url) = page(&url) {
+                    log::info!("Opening a page from phone {phone}");
+                    if let Err(error) = system::open_page(url) {
+                        log::warn!("Could not open a page from the phone: {error}");
+                    }
+                }
+                false
+            }
+            Message::Media(media) if settings.media => {
+                self.doing.entry(phone).or_default().media = Some(media).filter(|media| !media.players.is_empty()).map(Heard::new);
+                true
+            }
+            Message::MediaDo { player, action, at } if settings.media => {
+                self.playing.act(&player, action, at);
+                false
+            }
+            Message::Call(call) => {
+                self.on_call(&settings, &phone, call);
+                true
+            }
+            Message::TextsChanged => {
+                self.shared.shelf.texts_changed(&phone);
+                false
+            }
+            Message::Run { id } => {
+                self.shared.remote.run(&id);
+                false
+            }
             _ => false,
+        }
+    }
+
+    /// Hears from the rest of the app. Returns true when the windows should draw again.
+    pub fn on_event(&mut self, event: HubEvent) -> bool {
+        match event {
+            HubEvent::Files(arrived) => {
+                self.say_files(&arrived);
+                true
+            }
+            HubEvent::Playing(media) => {
+                self.here = media;
+                self.tell_playing(None);
+                false
+            }
+            HubEvent::Paused(players) => {
+                match &mut self.paused {
+                    Some(paused) => paused.extend(players),
+                    // The call was over before they were.
+                    None => self.playing.resume(players),
+                }
+                false
+            }
+        }
+    }
+
+    /// Phones linked or unlinked, or said they can do something else.
+    fn follow_links(&mut self) {
+        let linked = self.links.linked();
+        let phones: Vec<String> = linked.iter().map(|(id, _)| id.clone()).collect();
+        self.shared.shelf.linked(&phones);
+        self.told.retain(|phone, _| phones.contains(phone));
+        self.shared.remote.linked(phones);
+        let can = |phone: &str, feature: &str| linked.iter().any(|(id, link)| id == phone && link.can(feature));
+        let mut calls_over = Vec::new();
+        self.doing.retain(|phone, doing| {
+            if !can(phone, features::MEDIA) {
+                doing.media = None;
+            }
+            if doing.call.is_some() && !can(phone, features::CALLS) {
+                doing.call = None;
+                calls_over.push(phone.clone());
+            }
+            doing.media.is_some() || doing.call.is_some()
+        });
+        for phone in calls_over {
+            self.call_over(&phone);
+        }
+        self.listen();
+        // One that can show what plays here only now has not heard it yet.
+        for (phone, _) in linked.iter().filter(|(_, link)| link.can(features::MEDIA)) {
+            self.tell_playing(Some(phone));
+        }
+    }
+
+    /// Looks at what plays here while a phone shows it, and only then.
+    fn listen(&self) {
+        let settings = self.shared.store.get();
+        let wanted = settings.link && settings.media && self.links.linked().iter().any(|(_, link)| link.can(features::MEDIA));
+        self.playing.listen(wanted);
+    }
+
+    /// Tells one phone, or all of them, what plays here.
+    fn tell_playing(&mut self, only: Option<&str>) {
+        if !self.shared.store.get().media {
+            return;
+        }
+        for (phone, link) in self.links.linked() {
+            let told = self.told.get(&phone) == Some(&self.here);
+            let nothing = self.here.players.is_empty() && !self.told.contains_key(&phone);
+            if !link.can(features::MEDIA) || only.is_some_and(|only| only != phone) || told || nothing {
+                continue;
+            }
+            if self.links.send(&phone, Message::Media(self.here.clone())) {
+                self.told.insert(phone, self.here.clone());
+            }
+        }
+    }
+
+    /// Puts a picture from a phone's photos on this PC's clipboard, as if it was copied here.
+    pub fn copy_picture(&mut self, file: &[u8]) {
+        let Some(clip) = Clip::picture(file, false) else { return };
+        let generation = self.next_copy();
+        let _ = self.clip_tx.send(ClipJob::Write { generation, clip });
+    }
+
+    /// Opens a web page on a phone.
+    pub fn open_page(&self, phone: &str, url: &str) {
+        self.links.send(phone, Message::OpenLink { url: url.into() });
+    }
+
+    /// Does something with what plays on a phone.
+    pub fn media(&self, phone: &str, player: &str, action: MediaAction, at: Option<u64>) {
+        self.links.send(phone, Message::MediaDo { player: player.into(), action, at });
+    }
+
+    // ---------------------------------------------------------------------- calls
+
+    fn on_call(&mut self, settings: &Settings, phone: &str, call: Call) {
+        if call.state == CallState::Idle {
+            if let Some(doing) = self.doing.get_mut(phone) {
+                doing.call = None;
+            }
+            self.call_over(phone);
+            return;
+        }
+        let before = self.doing.entry(phone.to_string()).or_default().call.replace(call.clone());
+        if before.as_ref() == Some(&call) {
+            return;
+        }
+        if settings.pause_on_call && self.paused.is_none() {
+            self.paused = Some(Vec::new());
+            let events = Arc::clone(&self.events);
+            self.playing.pause_all(move |players| events(HubEvent::Paused(players)));
+        }
+        let Some(toaster) = &self.toaster else { return };
+        if call.state == CallState::Active {
+            // Answered: there is nothing more to choose.
+            toaster.remove(phone, CALL);
+            return;
+        }
+        let quiet = (settings.quiet_when_busy && system::busy()) || (settings.quiet_when_presenting && self.presenting);
+        if !settings.calls || quiet {
+            return;
+        }
+        let (title, body) = call_words(&call, !settings.notification_text || (self.locked && settings.hide_when_locked));
+        let phone_name = self.phone_name(settings, phone);
+        let shown = Shown {
+            phone,
+            phone_name: &phone_name,
+            key: CALL,
+            app_name: "Lumen",
+            title: &title,
+            body: &body,
+            icon: None,
+            actions: CALL_ACTS.iter().map(|(title, _)| (*title, false)).collect(),
+            // The phone rings already.
+            sound: false,
+            stays: true,
+        };
+        if let Err(error) = toaster.show(&shown) {
+            log::warn!("Could not show a call: {error}");
+        }
+    }
+
+    /// No more call on this phone.
+    fn call_over(&mut self, phone: &str) {
+        if let Some(toaster) = &self.toaster {
+            toaster.remove(phone, CALL);
+        }
+        if !self.doing.values().any(|doing| doing.call.is_some()) {
+            if let Some(players) = self.paused.take().filter(|players| !players.is_empty()) {
+                self.playing.resume(players);
+            }
+        }
+    }
+
+    pub fn call(&self, phone: &str, action: CallAction) {
+        self.links.send(phone, Message::CallDo { action });
+        if action == CallAction::Silence {
+            if let Some(toaster) = &self.toaster {
+                toaster.remove(phone, CALL);
+            }
+        }
+    }
+
+    pub fn dial(&self, phone: &str, number: &str) {
+        self.links.send(phone, Message::Dial { number: number.into() });
+    }
+
+    // ---------------------------------------------------------------------- files
+
+    /// The person sent files from the phone: this PC gets them.
+    fn take_files(&self, phone: &str, files: Vec<Offered>) {
+        log::info!("Phone {phone} sends {} files", files.len());
+        let files = files.into_iter().map(|file| (file.name, file.size, What::Offered { id: file.id })).collect();
+        self.shared.files.fetch(phone, files, &system::downloads_dir());
+    }
+
+    /// Says that files came, or that some did not get through. Files that went well say so on the phone.
+    fn say_files(&mut self, arrived: &Arrived) {
+        if arrived.files.is_empty() && arrived.failed == 0 || !arrived.incoming && arrived.failed == 0 {
+            return;
+        }
+        if let (true, [file]) = (arrived.open, arrived.files.as_slice()) {
+            if let Err(error) = system::open_file(file) {
+                log::warn!("Could not open {}: {error}", file.display());
+            }
+            return;
+        }
+        let settings = self.shared.store.get();
+        let quiet = (settings.quiet_when_busy && system::busy()) || (settings.quiet_when_presenting && self.presenting);
+        let Some(toaster) = self.toaster.as_ref().filter(|_| !quiet) else { return };
+        let phone_name = self.phone_name(&settings, &arrived.phone);
+        let (title, body) = file_words(arrived, &phone_name);
+        self.toasts += 1;
+        let key = format!("{OWN}files:{}", self.toasts);
+        let actions = match arrived.files.len() {
+            0 => Vec::new(),
+            1 => vec![("Open", false), ("Show in folder", false)],
+            _ => vec![("Show in folder", false)],
+        };
+        let shown = Shown {
+            phone: &arrived.phone,
+            phone_name: &phone_name,
+            key: &key,
+            app_name: "Lumen",
+            title: &title,
+            body: &body,
+            icon: None,
+            actions,
+            sound: settings.notification_sound,
+            stays: false,
+        };
+        if let Err(error) = toaster.show(&shown) {
+            log::warn!("Could not show that files came: {error}");
+        }
+        self.file_toasts.push_back((key, if arrived.incoming { arrived.files.clone() } else { Vec::new() }));
+        while self.file_toasts.len() > FILE_TOASTS {
+            self.file_toasts.pop_front();
+        }
+    }
+
+    /// The person clicked one of Lumen's own notifications. `button` is the one they pressed, if it was one.
+    fn on_own_toast(&mut self, phone: &str, key: &str, button: Option<usize>) {
+        if key == CALL {
+            if let Some((_, action)) = button.and_then(|button| CALL_ACTS.get(button)) {
+                self.call(phone, *action);
+            }
+            return;
+        }
+        let Some((_, files)) = self.file_toasts.iter().find(|(known, _)| known == key) else { return };
+        let Some(first) = files.first() else { return };
+        let opened = match (files.len(), button) {
+            (1, None | Some(0)) => system::open_file(first),
+            _ => system::show_file(first),
+        };
+        if let Err(error) = opened {
+            log::warn!("Could not open {}: {error}", first.display());
         }
     }
 
@@ -343,6 +698,7 @@ impl Hub {
             icon: icon.as_deref(),
             actions,
             sound: settings.notification_sound && !notification.silent,
+            stays: false,
         };
         if let Err(error) = toaster.show(&shown) {
             log::warn!("Could not show a phone notification: {error}");
@@ -449,6 +805,15 @@ impl Hub {
     /// The person acted on one of Lumen's notifications. Returns the phone to show, when they clicked one.
     pub fn on_toast(&mut self, event: ToastEvent) -> Option<String> {
         match event {
+            ToastEvent::Open { phone, key } if key.starts_with(OWN) => {
+                self.on_own_toast(&phone, &key, None);
+                None
+            }
+            ToastEvent::Act { phone, key, index, .. } if key.starts_with(OWN) => {
+                self.on_own_toast(&phone, &key, Some(index));
+                None
+            }
+            ToastEvent::Dismissed { key, .. } if key.starts_with(OWN) => None,
             ToastEvent::Open { phone, key } => {
                 self.links.send(&phone, Message::Open { key });
                 Some(phone)
@@ -534,6 +899,36 @@ impl Hub {
     /// Apps that posted, newest first, for muting: package name and name.
     pub fn apps(&self) -> BTreeMap<String, String> {
         self.history.iter().map(|entry| (entry.notification.app.clone(), entry.notification.app_name.clone())).collect()
+    }
+}
+
+/// The buttons on the notification that a phone rings.
+const CALL_ACTS: [(&str, CallAction); 3] = [("Answer", CallAction::Answer), ("Decline", CallAction::End), ("Silence", CallAction::Silence)];
+
+/// Who calls, for the notification: a title and the line below it.
+fn call_words(call: &Call, hidden: bool) -> (String, String) {
+    if hidden {
+        return ("Your phone rings".into(), "Someone calls. You talk on the phone.".into());
+    }
+    match (&call.name, &call.number) {
+        (Some(name), Some(number)) => (format!("{name} calls"), format!("{number}. You talk on the phone.")),
+        (Some(name), None) => (format!("{name} calls"), "You talk on the phone.".into()),
+        (None, Some(number)) => (format!("{number} calls"), "You talk on the phone.".into()),
+        // Hidden, or not told yet: Android tells of the number a moment after the ringing.
+        (None, None) => ("Your phone rings".into(), "You talk on the phone.".into()),
+    }
+}
+
+/// How files that came, or could not go, are told of.
+fn file_words(arrived: &Arrived, phone: &str) -> (String, String) {
+    let files = |count: usize| if count == 1 { "1 file".to_string() } else { format!("{count} files") };
+    let why = arrived.why.clone().unwrap_or_default();
+    match (arrived.incoming, arrived.files.as_slice(), arrived.failed) {
+        (true, [file], 0) => (file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), format!("From {phone}, in your downloads.")),
+        (true, came, 0) => (format!("{} from {phone}", files(came.len())), "They are in your downloads, in the folder Lumen.".into()),
+        (true, [], failed) => (format!("{} did not come from {phone}", files(failed)), why),
+        (true, came, failed) => (format!("{} from {phone}", files(came.len())), format!("{} did not come. {why}", files(failed))),
+        (false, _, failed) => (format!("{} did not get to {phone}", files(failed)), why),
     }
 }
 
@@ -756,6 +1151,38 @@ mod tests {
         settings.notification_sensitive = true;
         let sensitive = Notification { sensitive: true, ..notification() };
         assert_eq!(showing(&settings, &sensitive, true, true, true), Showing::Full);
+    }
+
+    #[test]
+    fn what_this_pc_offers_follows_the_settings() {
+        let mut settings = Settings::default();
+        let usual = [features::FILES, features::LINKS, features::MEDIA, features::CALLS, features::TEXTS];
+        assert_eq!(offers(&settings), usual, "a phone is no mouse until the person says so");
+        settings.remote = true;
+        assert!(offers(&settings).contains(&features::REMOTE));
+        (settings.calls, settings.pause_on_call) = (false, true);
+        assert!(offers(&settings).contains(&features::CALLS), "needed to pause");
+        settings.link = false;
+        assert!(offers(&settings).is_empty());
+    }
+
+    #[test]
+    fn calls_and_files_are_told_in_words() {
+        let call = Call { state: CallState::Ringing, number: Some("+351 912".into()), name: Some("Ana".into()) };
+        assert_eq!(call_words(&call, false).0, "Ana calls");
+        assert!(!format!("{:?}", call_words(&call, true)).contains("Ana"));
+        let arrived = |incoming, files: &[&str], failed| Arrived {
+            phone: "a".into(),
+            incoming,
+            files: files.iter().map(PathBuf::from).collect(),
+            failed,
+            why: (failed > 0).then(|| "The phone has no room for it.".into()),
+            open: false,
+        };
+        assert_eq!(file_words(&arrived(true, &["/d/a.pdf"], 0), "A7").0, "a.pdf");
+        assert_eq!(file_words(&arrived(true, &["/d/a.pdf", "/d/b.pdf"], 0), "A7").0, "2 files from A7");
+        assert_eq!(file_words(&arrived(false, &[], 3), "A7"), ("3 files did not get to A7".into(), "The phone has no room for it.".into()));
+        assert_eq!(file_words(&arrived(true, &["/d/a"], 1), "A7").1, "1 file did not come. The phone has no room for it.");
     }
 
     #[test]

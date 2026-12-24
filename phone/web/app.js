@@ -1466,6 +1466,13 @@
     if (text && control.typing) sendControl({ type: 'text', text: text.slice(0, 2000) });
   }
 
+  // The keys that edit rather than type, by what the phone calls them. With Shift they select, with Ctrl they go by words.
+  const EDIT_KEYS = {
+    Backspace: 'backspace', Delete: 'delete', Tab: 'tab', Home: 'line_start', End: 'line_end',
+    ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+  };
+  const CTRL_KEYS = { a: 'select_all', c: 'copy', x: 'cut' };
+
   typeSink.addEventListener('keydown', (event) => {
     if (!control.typing || event.isComposing || event.keyCode === 229) return;
     switch (event.key) {
@@ -1473,20 +1480,23 @@
         event.preventDefault();
         setTyping(false);
         break;
-      case 'Backspace':
-        event.preventDefault();
-        pressKey('backspace');
-        break;
       case 'Enter':
         event.preventDefault();
         if (event.shiftKey) sendControl({ type: 'text', text: '\n' });
         else pressKey('enter');
         break;
-      case 'Tab':
+      default: {
+        if (event.altKey) break;
+        const ctrl = event.ctrlKey || event.metaKey;
+        const key = EDIT_KEYS[event.key] || (ctrl && CTRL_KEYS[event.key.toLowerCase()]);
+        if (!key) break;
         event.preventDefault();
+        const message = { type: 'key', key };
+        if (event.shiftKey) message.shift = true;
+        if (ctrl) message.ctrl = true;
+        sendControl(message);
         break;
-      default:
-        break;
+      }
     }
   });
   typeSink.addEventListener('input', (event) => {

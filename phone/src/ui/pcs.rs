@@ -5,6 +5,7 @@ use lumen_kit::ui::form::{Card, Page};
 use lumen_kit::ui::icons;
 use lumen_kit::ui::theme;
 use lumen_kit::ui::widgets::{self, IconLook, Kind};
+use lumen_link::message::{MediaAction, Player};
 
 use super::{ago, change, entry_when, spaced_pin, Action, Nav, Speaker, Speaking, View, GAP};
 use crate::store;
@@ -25,6 +26,10 @@ struct Pc<'a> {
     speaking: Option<Speaking>,
     /// It can play its sound here.
     plays: bool,
+    /// It lets this phone be its mouse and keyboard.
+    remote: bool,
+    /// What plays on it.
+    player: Option<&'a Player>,
 }
 
 /// The notification's sentence as a status, without its full stop.
@@ -54,17 +59,19 @@ fn listed(view: &View) -> Vec<Pc<'_>> {
         };
         let active = presenting || speaking.is_some() || watching || linked.is_some();
         let plays = view.settings.speaker && linked.is_some_and(|linked| linked.plays);
-        pcs.push(Pc { id: &saved.id, name: &saved.name, status, saved: true, active, presenting, speaking, plays });
+        let remote = linked.is_some_and(|linked| linked.remote);
+        let player = linked.and_then(|linked| linked.player.as_ref());
+        pcs.push(Pc { id: &saved.id, name: &saved.name, status, saved: true, active, presenting, speaking, plays, remote, player });
     }
     // A PC that was not saved can show its screen too.
     if let Some(name) = view.presenting.as_deref().filter(|name| !pcs.iter().any(|pc| pc.name == *name)) {
         let status = "Wants to show its screen here".to_string();
-        pcs.push(Pc { id: "presenting", name, status, saved: false, active: true, presenting: true, speaking: None, plays: false });
+        pcs.push(Pc { id: "presenting", name, status, saved: false, active: true, presenting: true, speaking: None, plays: false, remote: false, player: None });
     }
     // One that was forgotten may still be playing.
     if let Some(Speaker { id, name, speaking }) = view.speaker.as_ref().filter(|speaker| !pcs.iter().any(|pc| pc.id == speaker.id)) {
         let status = speaker_status(*speaking, name);
-        pcs.push(Pc { id, name, status, saved: false, active: true, presenting: false, speaking: Some(*speaking), plays: false });
+        pcs.push(Pc { id, name, status, saved: false, active: true, presenting: false, speaking: Some(*speaking), plays: false, remote: false, player: None });
     }
     pcs.sort_by_key(|pc| (!pc.presenting, pc.speaking.is_none(), !pc.active));
     pcs
@@ -122,16 +129,23 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
             picked.push(Action::StopPlaying);
         }
         None if pc.plays && view.speaker.is_none() => {
-            buttons.push((Some(&icons::SPEAKER), "Play its sound here", Kind::Ghost));
+            buttons.push((Some(&icons::SPEAKER), "Play its sound", Kind::Ghost));
             picked.push(Action::Play(pc.id.to_string()));
         }
         None => {}
+    }
+    if pc.remote {
+        buttons.push((Some(&icons::POINTER), "Remote", Kind::Ghost));
+        picked.push(Action::Remote(pc.id.to_string()));
     }
     let mut card = Card::begin(ui, page);
     let room = if pc.saved { 52.0 } else { 0.0 };
     let (said, pressed) = entry_when(ui, &mut card, pc.id, (&icons::DESKTOP, pc.active), pc.name, &pc.status, &buttons, true, room);
     if let Some(index) = pressed {
         *action = Some(picked.swap_remove(index));
+    }
+    if let Some(player) = pc.player {
+        playing(ui, &mut card, "pcs", pc.id, player, action);
     }
     if pc.saved {
         let open = nav.opened_pc.as_deref() == Some(pc.id);
@@ -149,6 +163,39 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
         });
     }
     card.end(ui);
+}
+
+/// What plays on a PC, with buttons to pause and skip it. `place` tells apart the pages that show it.
+pub fn playing(ui: &mut Ui, card: &mut Card, place: &str, pc: &str, player: &Player, action: &mut Option<Action>) {
+    const SIDE: f32 = 44.0;
+    let title = if player.title.is_empty() { &player.app } else { &player.title };
+    let detail = match (player.artist.is_empty(), player.playing) {
+        (false, _) => player.artist.clone(),
+        (true, true) => format!("Playing in {}", player.app),
+        (true, false) => format!("Paused in {}", player.app),
+    };
+    let play = if player.playing { (&icons::PAUSE, "Pause", MediaAction::Pause) } else { (&icons::PLAY, "Play", MediaAction::Play) };
+    let mut all = Vec::new();
+    if player.previous {
+        all.push((&icons::PREVIOUS, "Previous", MediaAction::Previous));
+    }
+    all.push(play);
+    if player.next {
+        all.push((&icons::NEXT, "Next", MediaAction::Next));
+    }
+    card.icon(&icons::MUSIC, player.playing);
+    let room = (SIDE + 4.0) * all.len() as f32;
+    let (title, detail, height) = card.texts(ui, title, &detail, room, true);
+    let row = card.row(ui, (height + 32.0).max(76.0));
+    card.paint_texts(ui, row, title, detail, height);
+    let look = IconLook { icon: 21.0, radius: 22, ..IconLook::toolbar(SIDE) };
+    for (index, (icon, tip, what)) in all.iter().enumerate() {
+        let middle = pos2(row.max.x - 12.0 - room + (SIDE + 4.0) * (index as f32 + 0.5), row.center().y);
+        let button = Rect::from_center_size(middle, vec2(SIDE, SIDE));
+        if widgets::icon_button(ui, Id::unique(("player", place, pc, *tip == "Next", *tip == "Previous")), button, icon, look, tip).clicked() {
+            *action = Some(Action::Media { pc: pc.into(), player: player.id.clone(), action: *what });
+        }
+    }
 }
 
 /// What a PC that isn't saved needs: the PIN, and the phone's address.
@@ -238,12 +285,12 @@ mod tests {
         let mut view = View { now_ms: 1, ..View::default() };
         let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
         view.settings.pcs = ["A", "B", "C", "D", "E"].map(pc).into();
-        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true }];
+        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, remote: true, player: None }];
         view.presenting = Some("Guest".into());
         view.speaker = Some(Speaker { id: "e".into(), name: "E".into(), speaking: Speaking::Waiting });
         let pcs = listed(&view);
         let names: Vec<&str> = pcs.iter().map(|pc| pc.name).collect();
         assert_eq!(names, ["Guest", "E", "D", "A", "B", "C"]);
-        assert!(!pcs[0].saved && pcs[2].plays && pcs[2].active && !pcs[3].active);
+        assert!(!pcs[0].saved && !pcs[1].remote && pcs[2].remote && pcs[2].plays && pcs[2].active && !pcs[3].active);
     }
 }

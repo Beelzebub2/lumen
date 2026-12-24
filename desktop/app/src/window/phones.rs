@@ -115,11 +115,12 @@ pub struct Phones {
     forgetting: bool,
     /// The phone that was asked to ring, and when.
     rang: Option<(String, Instant)>,
+    covers: super::playing::Covers,
 }
 
 impl Phones {
     pub fn new(shared: Arc<Shared>) -> Phones {
-        Phones { shared, previous: HashSet::new(), first_list: true, auto_opened: HashSet::new(), selected: None, forgetting: false, rang: None }
+        Phones { shared, previous: HashSet::new(), first_list: true, auto_opened: HashSet::new(), selected: None, forgetting: false, rang: None, covers: Default::default() }
     }
 
     /// Another page opens: a question left unanswered here is taken back.
@@ -186,7 +187,20 @@ impl Phones {
         hero(ui, page, within, row, view, settings, requests);
 
         self.trouble(ui, page, row, link, settings, add, requests);
+        let doing = view.doing.get(&row.id);
+        if let Some(call) = doing.and_then(|doing| doing.call.as_ref()) {
+            let mut card = Card::begin(ui, page);
+            super::playing::call(ui, &mut card, &row.id, call, requests);
+            card.end(ui);
+            page.space(ui, GAP);
+        }
         self.tiles(ui, page, row, link, settings, is_open, requests);
+        if let Some(heard) = doing.and_then(|doing| doing.media.as_ref()).filter(|heard| !heard.media.players.is_empty()) {
+            page.space(ui, GAP);
+            let mut card = Card::begin(ui, page);
+            super::playing::players(ui, &mut card, &row.id, heard, &mut self.covers, requests);
+            card.end(ui);
+        }
 
         let latest: Vec<_> = view.feed.iter().filter(|item| item.phone == row.id).collect();
         let linked = link.is_some_and(|link| link.state == LinkState::Linked);

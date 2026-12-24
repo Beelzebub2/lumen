@@ -19,6 +19,7 @@ use winit::window::{Fullscreen, Window, WindowLevel};
 use crate::discovery::Phone;
 use crate::gfx::video::Frame;
 use crate::media::h264;
+use crate::media::recorder::{Recorded, Recorder};
 use crate::media::sound::{Layout, Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
@@ -47,6 +48,10 @@ const SPEAKERS_EVERY: Duration = Duration::from_millis(250);
 /// After the phone says hello, the picture should follow within this long.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const TOAST_FOR: Duration = Duration::from_millis(1800);
+/// Longer words stay a little longer.
+fn toast_for(message: &str) -> Duration {
+    TOAST_FOR + Duration::from_millis(45) * message.chars().count().saturating_sub(30).min(100) as u32
+}
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 
@@ -76,23 +81,32 @@ enum Message {
     Event(Event),
     Ended(End),
     Saved(Result<std::path::PathBuf, String>),
+    /// The recording with this number is written.
+    Recorded(u64, Recorded),
     /// What the system's picker returned: a screen or window to show on the phone, or `None` when it was closed.
     Picked(Option<capture::Item>),
 }
 
-/// Hands the session's video to the decoder thread.
+/// Hands the session's video to the decoder thread, and to the recorder while there is one.
 struct Sink {
     video: std::sync::mpsc::SyncSender<VideoFrame>,
     sound: Arc<Player>,
+    recorder: Arc<Mutex<Option<Recorder>>>,
 }
 
 impl Media for Sink {
     fn video(&self, frame: VideoFrame) {
+        if let Some(recorder) = self.recorder.lock().unwrap().as_ref() {
+            recorder.picture(&frame);
+        }
         // A full queue means the decoder fell far behind; dropping here asks for a keyframe further on.
         let _ = self.video.try_send(frame);
     }
 
     fn audio(&self, packet: AudioPacket) {
+        if let Some(recorder) = self.recorder.lock().unwrap().as_ref() {
+            recorder.sound(&packet);
+        }
         self.sound.push(Layout::Stereo, &packet.data);
     }
 }
@@ -156,6 +170,10 @@ struct State {
     shape: Option<f32>,
     shown: u64,
     toast: Option<(String, Instant)>,
+    recorder: Arc<Mutex<Option<Recorder>>>,
+    /// The recording that goes on: its number, and when it began.
+    recording: Option<(u64, Instant)>,
+    recordings: u64,
     stats_open: bool,
     stats: Stats,
     meter: Meter,
@@ -244,6 +262,9 @@ impl Viewer {
             shape: None,
             shown: 0,
             toast: None,
+            recorder: Arc::default(),
+            recording: None,
+            recordings: 0,
             stats_open: false,
             stats: Stats::default(),
             meter: Meter::default(),
@@ -287,6 +308,19 @@ impl Viewer {
         &self.state.phone_id
     }
 
+    /// Files were dropped on the phone's screen, and this many of them go to it.
+    pub fn dropped(&mut self, takes: bool, count: usize) {
+        let name = &self.state.name;
+        let words = match (takes, count) {
+            (false, _) => format!("{name} has to be linked and take files from your PCs, in its Lumen settings"),
+            (true, 0) => "There was no file in that".to_string(),
+            (true, 1) => format!("Sending 1 file to {name}"),
+            (true, count) => format!("Sending {count} files to {name}"),
+        };
+        self.state.toast(&words);
+        self.shell.redraw();
+    }
+
     /// The phone moved to another address (found again after a restart of its server).
     pub fn set_address(&mut self, address: &str) {
         self.state.address = address.to_string();
@@ -312,6 +346,8 @@ impl Viewer {
 
 impl Drop for Viewer {
     fn drop(&mut self) {
+        // Lumen may be about to quit, and the recording is only a film once its end is written.
+        self.state.stop_recording(true);
         self.state.teardown();
     }
 }
@@ -357,7 +393,7 @@ impl State {
         let (video, frames) = std::sync::mpsc::sync_channel(240);
         self.sound.clear();
         self.sound_on = false;
-        let sound = Arc::clone(&self.sound);
+        let (sound, recorder) = (Arc::clone(&self.sound), Arc::clone(&self.recorder));
         *self.latest.lock().unwrap() = None;
         self.counters = Arc::new(Counters::default());
         self.meter = Meter::default();
@@ -381,7 +417,7 @@ impl State {
         let events_proxy = proxy.clone();
         let address = self.address.clone();
         self.shared.runtime.spawn(async move {
-            let media: Arc<dyn Media> = Arc::new(Sink { video, sound });
+            let media: Arc<dyn Media> = Arc::new(Sink { video, sound, recorder });
             let end = session::run(
                 address,
                 credential,
@@ -401,6 +437,7 @@ impl State {
 
     /// Drops the current connection; its end is not reported.
     fn teardown(&mut self) {
+        self.stop_recording(false);
         self.generation += 1;
         self.live_deadline = None;
         self.control_phone = None;
@@ -431,6 +468,13 @@ impl State {
                     Ok(_) => self.toast("Screenshot saved"),
                     Err(error) => self.toast(&format!("Could not save the screenshot: {error}")),
                 },
+                Message::Recorded(number, recorded) => {
+                    if self.recording.is_some_and(|(current, _)| current == number) {
+                        // It ended by itself, such as when the disk is full.
+                        self.stop_recording(false);
+                    }
+                    self.toast(&recorded_words(&recorded));
+                }
                 Message::Picked(item) => {
                     self.picking = false;
                     if generation == self.generation {
@@ -467,7 +511,7 @@ impl State {
             self.output_retry = None;
             self.open_output();
         }
-        if self.toast.as_ref().is_some_and(|(_, at)| now >= *at + TOAST_FOR + Duration::from_millis(400)) {
+        if self.toast.as_ref().is_some_and(|(message, at)| now >= *at + toast_for(message) + Duration::from_millis(400)) {
             changed = true;
             self.toast = None;
         }
@@ -810,6 +854,7 @@ impl State {
     }
 
     fn on_end(&mut self, end: End, window: &Window) {
+        self.stop_recording(false);
         self.commands = None;
         self.presenter = None;
         self.present_ready = false;
@@ -986,7 +1031,7 @@ impl State {
             }
         }
         if seen {
-            consider(self.toast.as_ref().map(|(_, at)| *at + TOAST_FOR));
+            consider(self.toast.as_ref().map(|(message, at)| *at + toast_for(message)));
             consider(self.pointer.deadline());
         }
         if seen && live {
@@ -1074,6 +1119,44 @@ impl State {
         });
     }
 
+    /// Starts or ends a recording of the phone's screen and sound.
+    fn toggle_recording(&mut self) {
+        if self.recording.is_some() {
+            self.stop_recording(false);
+            return;
+        }
+        let folder = system::recordings_dir();
+        let path = folder.join(format!("{} {}", file_safe(&self.name), timestamp()));
+        self.recordings += 1;
+        let number = self.recordings;
+        let (sender, proxy) = (self.messages.0.clone(), self.shared.proxy.clone());
+        let (window, generation) = (self.window_id, self.generation);
+        let started = std::fs::create_dir_all(&folder).and_then(|()| {
+            Recorder::start(path, move |recorded| {
+                let _ = sender.send((generation, Message::Recorded(number, recorded)));
+                let _ = proxy.send_event(UserEvent::Wake(window));
+            })
+        });
+        match started {
+            Ok(recorder) => {
+                *self.recorder.lock().unwrap() = Some(recorder);
+                self.recording = Some((number, Instant::now()));
+                // A film can only begin with a whole picture.
+                self.send(Command::Keyframe);
+            }
+            Err(error) => self.toast(&format!("Could not record: {error}")),
+        }
+    }
+
+    /// Ends the recording, if there is one. With `wait`, only once the file is whole.
+    fn stop_recording(&mut self, wait: bool) {
+        self.recording = None;
+        let recorder = self.recorder.lock().unwrap().take();
+        if let Some(recorder) = recorder {
+            recorder.stop(wait);
+        }
+    }
+
     // ------------------------------------------------------------------ user interface
 
     fn ui(&mut self, ui: &mut Ui, window: &Window) {
@@ -1122,6 +1205,9 @@ impl State {
                 }
                 if pressed(Key::C) {
                     self.screenshot();
+                }
+                if pressed(Key::R) {
+                    self.toggle_recording();
                 }
                 if pressed(Key::M) && self.sound_on {
                     self.toggle_mute();
@@ -1383,6 +1469,12 @@ impl State {
             self.pointer.events(&events, hover, picture_response.hovered(), pic, Instant::now(), &mut out);
             self.send_control(out);
             if self.typing {
+                // The picture has the keyboard: Tab and the arrows are for the phone, not for going round the buttons.
+                ui.memory_mut(|memory| {
+                    memory.request_focus(picture_response.id);
+                    let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+                    memory.set_focus_lock_filter(picture_response.id, filter);
+                });
                 // Lets the input method (for accents, Chinese, Japanese…) open its window over the picture.
                 let cursor = Rect::from_center_size(pos2(pic.center().x, pic.max.y - 40.0), vec2(2.0, 20.0));
                 ui.ctx().output_mut(|output| {
@@ -1394,7 +1486,11 @@ impl State {
                     })
                 });
             }
-        } else if picture_response.double_clicked() {
+        }
+        if !self.typing && picture_response.has_focus() {
+            picture_response.surrender_focus();
+        }
+        if !controlling && picture_response.double_clicked() {
             self.toggle_fullscreen(window);
         }
 
@@ -1446,6 +1542,7 @@ impl State {
             self.display_hz = monitor.and_then(|monitor| monitor.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
             self.stats_panel(ui, full, fullscreen, &frame);
         }
+        self.recording_ui(ui, pic, if fullscreen { full.min.y } else { full.min.y + TITLE });
         self.hide_at = (dock.is_none() && !idle && !self.over_controls).then(|| self.last_activity + IDLE_AFTER);
         // Measure once a second for the statistics panel.
         self.measure();
@@ -1549,6 +1646,11 @@ impl State {
         buttons.extend([
             (&icons::STATS, "Statistics (S)", Tool::Stats, self.stats_open),
             (&icons::CAMERA, "Save screenshot (C)", Tool::Screenshot, false),
+            if self.recording.is_some() {
+                (&icons::STOP, "Stop recording (R)", Tool::Record, true)
+            } else {
+                (&icons::RECORD, "Record the screen (R)", Tool::Record, false)
+            },
             (&icons::FULLSCREEN, "Full screen (F)", Tool::Fullscreen, false),
         ]);
         buttons
@@ -1612,6 +1714,7 @@ impl State {
             Tool::Control => self.toggle_control(),
             Tool::Present => self.toggle_present(window),
             Tool::Screenshot => self.screenshot(),
+            Tool::Record => self.toggle_recording(),
             Tool::Fullscreen => self.toggle_fullscreen(window),
             Tool::Disconnect => self.disconnect(window),
         }
@@ -1830,10 +1933,29 @@ impl State {
         self.meter.bytes = self.stats.bytes;
     }
 
+    /// A red dot and how long the recording is, in the picture's corner. It is not in the recording itself.
+    fn recording_ui(&self, ui: &mut Ui, pic: Rect, top: f32) {
+        let Some((_, since)) = self.recording else { return };
+        let elapsed = since.elapsed();
+        let words = crate::window::length(elapsed.as_millis() as u64);
+        let galley = ui.painter().layout_no_wrap(words.clone(), theme::semibold(12.5), TEXT);
+        let size = vec2(galley.size().x + 34.0, 26.0);
+        // The statistics have the upper corner.
+        let y = if self.stats_open { pic.max.y - 10.0 - size.y } else { pic.min.y.max(top) + 10.0 };
+        let rect = Rect::from_min_size(pos2(pic.min.x + 10.0, y), size);
+        let response = ui.interact(rect, Id::unique("recording"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Status, true, format!("Recording, {words}")));
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(13), Color32::from_rgba_unmultiplied(9, 8, 7, 200));
+        painter.circle_filled(pos2(rect.min.x + 14.0, rect.center().y), 4.0, DANGER);
+        painter.galley(pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+        ui.ctx().request_repaint_after(Duration::from_millis(1_000 - u64::from(elapsed.subsec_millis())));
+    }
+
     fn toast_ui(&mut self, ui: &mut Ui, full: Rect, fullscreen: bool) {
         let Some((message, at)) = &self.toast else { return };
         let elapsed = at.elapsed();
-        let showing = elapsed < TOAST_FOR;
+        let showing = elapsed < toast_for(message);
         let t = ui.ctx().animate_bool_with_time(Id::unique("toast").with(at), showing, theme::motion(0.3));
         if t <= 0.0 && !showing {
             return;
@@ -1870,12 +1992,27 @@ fn amber_dot(ui: &Ui, center: egui::Pos2, radius: f32) {
     pulse::circle(ui, center, radius, AMBER, |time| 1.0 - 0.35 * pulse::wave(time, 1.6));
 }
 
+fn recorded_words(recorded: &Recorded) -> String {
+    let place = recorded.files.first().and_then(|file| file.parent()).map(|folder| {
+        // "Videos/Lumen": enough to find it by.
+        let names: Vec<_> = folder.iter().rev().take(2).map(|name| name.to_string_lossy()).collect();
+        names.into_iter().rev().collect::<Vec<_>>().join(std::path::MAIN_SEPARATOR_STR)
+    });
+    match (place, &recorded.problem) {
+        (Some(place), None) if recorded.files.len() == 1 => format!("Recording saved in {place}"),
+        (Some(place), None) => format!("Saved as {} recordings in {place}, one for each way the phone was turned", recorded.files.len()),
+        (Some(place), Some(problem)) => format!("The recording ended early ({problem}). What there was is in {place}"),
+        (None, problem) => format!("Could not record: {}", problem.as_deref().unwrap_or("nothing came")),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
     Control,
     Present,
     Stats,
     Screenshot,
+    Record,
     Fullscreen,
     Disconnect,
 }

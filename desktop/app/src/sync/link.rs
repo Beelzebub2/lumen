@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use lumen_link::message::features;
+use lumen_link::message::{features, Command};
 use lumen_link::secure::PairError as WirePairError;
 use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Session, Status};
 use tokio::net::TcpStream;
@@ -18,6 +18,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
 use crate::store::Store;
+use crate::sync::data::Door;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -115,9 +116,29 @@ pub struct Links {
     wake: Arc<Notify>,
     events: Arc<dyn Fn(LinkEvent) + Send + Sync>,
     pc_id: String,
-    hello: Hello,
+    offers: Mutex<Offers>,
     sound: Arc<PcSound>,
 }
+
+/// What this PC says about itself and what it can do for phones.
+#[derive(Clone, PartialEq)]
+struct Offers {
+    hello: Hello,
+    commands: Vec<Command>,
+}
+
+impl Offers {
+    fn messages(&self) -> Vec<Message> {
+        let mut messages = vec![Message::Hello(self.hello.clone())];
+        if self.hello.can(features::REMOTE) {
+            messages.push(Message::Commands { commands: self.commands.clone() });
+        }
+        messages
+    }
+}
+
+/// What every PC with this Lumen can do, whatever the settings.
+const ALWAYS: [&str; 6] = [features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::RING, features::SPEAKER];
 
 impl Links {
     pub fn start(
@@ -132,9 +153,7 @@ impl Links {
             model: String::new(),
             system: crate::system::NAME.into(),
             app: env!("CARGO_PKG_VERSION").into(),
-            features: [features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::RING, features::SPEAKER]
-                .map(String::from)
-                .to_vec(),
+            features: ALWAYS.map(String::from).to_vec(),
             look: None,
         };
         let links = Arc::new(Links {
@@ -144,7 +163,7 @@ impl Links {
             events,
             pc_id: store.get().pc_id,
             store,
-            hello,
+            offers: Mutex::new(Offers { hello, commands: Vec::new() }),
             sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
@@ -339,7 +358,8 @@ impl Links {
 
     /// Pairs this PC with a phone over `/link` using the 6-digit PIN without screen sharing.
     pub async fn pair(&self, phone_id: &str, address: &str, pin: &str) -> Result<String, PairError> {
-        pair_with(phone_id, address, pin, &self.pc_id, &self.hello.name).await
+        let name = self.offers.lock().unwrap().hello.name.clone();
+        pair_with(phone_id, address, pin, &self.pc_id, &name).await
     }
 
     fn update(&self, phone: &str, change: impl FnOnce(&mut PhoneLink)) {
@@ -385,8 +405,9 @@ impl Links {
         self.update(phone, |link| {
             link.state = State::Linked;
         });
-        let wants = *self.wants.lock().unwrap();
-        for message in [Message::Hello(self.hello.clone()), Message::Wants(wants)] {
+        let mut first = self.offers.lock().unwrap().messages();
+        first.push(Message::Wants(*self.wants.lock().unwrap()));
+        for message in first {
             send(&mut ws, &mut session, &message).await?;
         }
         // This PC's sound, while the phone is its speaker.
@@ -510,6 +531,21 @@ impl Links {
             .count()
     }
 
+    /// Tells every phone what this PC can do for it besides the usual, and what the phone may run here, when that
+    /// changed.
+    pub fn set_offers(&self, features: &[&str], commands: Vec<Command>) {
+        let mut current = self.offers.lock().unwrap();
+        let features = ALWAYS.iter().chain(features).map(|feature| feature.to_string()).collect();
+        let offers = Offers { hello: Hello { features, ..current.hello.clone() }, commands };
+        if *current != offers {
+            *current = offers.clone();
+            drop(current);
+            for message in offers.messages() {
+                self.broadcast(&message);
+            }
+        }
+    }
+
     /// Tells every phone what this PC wants sent, when that changed.
     pub fn set_wants(&self, wants: Wants) {
         let mut current = self.wants.lock().unwrap();
@@ -518,6 +554,13 @@ impl Links {
             drop(current);
             self.broadcast(&Message::Wants(wants));
         }
+    }
+
+    /// How to open a data connection to `phone`, while it is linked.
+    pub fn door(&self, phone: &str) -> Option<Door> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.get(phone).filter(|slot| slot.link.state == State::Linked)?;
+        Some(Door { phone: phone.into(), address: slot.address.clone()?, key: lumen_link::link_key(&slot.key)?, pc: self.pc_id.clone() })
     }
 
     pub fn get(&self, phone: &str) -> Option<PhoneLink> {
@@ -544,7 +587,7 @@ async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut
     }
 }
 
-fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
+pub(super) fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
     match frame {
         Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|_| "the phone sent an unreadable handshake".to_string()),
         Some(Ok(_)) => Err("the phone sent an unexpected handshake frame".into()),
@@ -660,7 +703,7 @@ mod tests {
             wake: Arc::new(Notify::new()),
             events: Arc::new(|_| {}),
             pc_id: "pc-1234567890123456".into(),
-            hello: Hello::default(),
+            offers: Mutex::new(Offers { hello: Hello::default(), commands: Vec::new() }),
             sound: PcSound::new(),
         });
         let (tx, rx) = unbounded_channel();

@@ -16,7 +16,7 @@ use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::theme;
 use lumen_kit::ui::widgets::{self, mix, IconLook, Kind, Look};
-use lumen_link::message::Look as Shape;
+use lumen_link::message::{Look as Shape, MediaAction, Player};
 use lumen_link::Status;
 
 use crate::meter::Meter;
@@ -42,6 +42,8 @@ pub enum Screen {
     Notifications,
     Apps,
     Clipboard,
+    Files,
+    Texts,
     About,
 }
 
@@ -57,6 +59,8 @@ impl Screen {
             Screen::Notifications => "Notifications",
             Screen::Apps => "Choose apps",
             Screen::Clipboard => "Clipboard",
+            Screen::Files => "Files and photos",
+            Screen::Texts => "Texts and calls",
             Screen::About => "About",
         }
     }
@@ -224,6 +228,33 @@ pub struct Linked {
     pub name: String,
     /// It can play its sound here.
     pub plays: bool,
+    /// It lets this phone be its mouse and keyboard.
+    pub remote: bool,
+    /// What plays on it, and can be controlled from here.
+    pub player: Option<Player>,
+}
+
+/// What Android has to allow before a PC may see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    Photos,
+    Storage,
+    Texts,
+    Calls,
+}
+
+impl Need {
+    pub const ALL: [Need; 4] = [Need::Photos, Need::Storage, Need::Texts, Need::Calls];
+
+    /// Its name on the Java side.
+    pub fn id(self) -> &'static str {
+        match self {
+            Need::Photos => "photos",
+            Need::Storage => "storage",
+            Need::Texts => "texts",
+            Need::Calls => "calls",
+        }
+    }
 }
 
 /// An app on this phone.
@@ -263,6 +294,8 @@ pub struct View {
     pub notification_access: bool,
     /// Read access to the chosen Screenshots folder.
     pub screenshot_access: bool,
+    /// Whether Android allows each of `Need::ALL`.
+    pub allowed: [bool; Need::ALL.len()],
     /// Whether Android's battery optimization may pause Lumen in the background.
     pub battery_restricted: bool,
     /// The apps on this phone, once they are read; only while the page that lists them is open.
@@ -271,6 +304,12 @@ pub struct View {
     pub max_fps: u32,
     /// Milliseconds since the epoch.
     pub now_ms: u64,
+}
+
+impl View {
+    pub fn allows(&self, need: Need) -> bool {
+        self.allowed[need as usize]
+    }
 }
 
 pub type Change = Box<dyn FnOnce(&mut Settings) + Send>;
@@ -296,6 +335,12 @@ pub enum Action {
     Present,
     CheckForUpdates,
     Update,
+    /// Ask Android to allow this.
+    Allow(Need),
+    /// Be the mouse and keyboard of this PC, by its ID.
+    Remote(String),
+    /// Do this to a PC's player.
+    Media { pc: String, player: String, action: MediaAction },
     /// Open Android's Accessibility settings, or its page about Lumen.
     Accessibility,
     AppInfo,

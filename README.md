@@ -1,6 +1,6 @@
 # Lumen
 
-Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, the clipboard, and the PC's sound on the phone.
+Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, texts and calls, files and photos, the clipboard, music, and the PC's sound on the phone.
 
 ## Use it
 
@@ -29,7 +29,7 @@ They ask GitHub only for the latest release, with no identifiers beyond the app'
 
 Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
-The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, and its latest notifications. Below them are the notifications of all your phones, the clipboard, screen and sound, and Lumen's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
+The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, what plays on it, who calls, and its latest notifications. Below them are the phones' messages, photos and files, the notifications of all your phones, the clipboard, screen and sound, and Lumen's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
 Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. The wallpaper itself stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
 
@@ -56,6 +56,8 @@ It works like the app for Windows, described above, and this is different:
 - KDE shows a reply box in the phone's notifications. GNOME has none, so there the notification comes without its **Reply** button.
 - On Wayland, programs can't keep their own windows on top of others. Phone windows have no pin button there; use the window menu of your desktop, if it has one (**Alt+Space**).
 - Playing the PC's sound on the phone needs PipeWire, which these systems come with.
+- On Wayland, files can't be dropped on Lumen's windows. Use **Choose…** on the **Files** page.
+- To use the phone as a remote on Wayland, your desktop asks once whether Lumen may control the pointer and keyboard. That goes through its remote desktop portal, which GNOME and KDE have.
 - To show the PC on the phone, your desktop asks what to share. This goes through its screen sharing portal, the same one browsers use for video calls.
 
 Video is decoded and encoded through GStreamer, on the graphics card when its driver can. Fedora leaves H.264 out of its graphics drivers; there, `sudo dnf install gstreamer1-plugin-openh264` gives Lumen a decoder that runs on the processor. If a firewall is on, allow mDNS (UDP port 5353) so phones are found quickly.
@@ -76,6 +78,34 @@ Notifications need Android's notification access, which the phone app offers to 
 
 New screenshots can go to the PC by themselves, ready to paste. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. This works on phones that show a notification for each screenshot, such as Samsung's; phones with plain Android 11 or later may show none.
 
+### Files, photos and web pages
+
+- **To the phone:** press **Choose…** on the **Files** page of the desktop app, or drop files and folders on Lumen's window or on the phone's screen. They land in **Download/Lumen** on the phone.
+- **To the PC:** share files from any app on the phone and pick **Send to PC**. They land in a **Lumen** folder in the PC's downloads.
+- **Web pages:** share a page with **Send to PC** and it opens on the PC. To open one on the phone, type or paste its address on the **Files** page. A locked phone shows a notification instead.
+- **Photos:** the **Photos** page shows the phone's photos and videos, the newest first. Click one to see it large, copy it or save it, or pick several and save them together.
+- **Folders:** the lower half of the **Files** page opens the phone's folders. You can save files from them and send files to them; Lumen never changes or deletes what is there.
+
+Files go in both directions as soon as the phone and the PC are linked; each side has a switch to refuse them. Photos and folders are off until you turn them on under **Settings > Files and photos** on the phone, and Android asks for its own permission.
+
+### Texts and calls
+
+Turn these on under **Settings > Texts and calls** on the phone. Android asks for its permissions, and may first call them restricted, because Lumen was installed from a file: open **App info**, tap the menu at the top, choose **Allow restricted settings**, and try again.
+
+The **Messages** page then shows the phone's text messages. Write to someone by name or number; the phone sends it with its own number, at your operator's prices. Pictures in messages stay on the phone, and groups can be read but not answered from the PC. Only text messages are here: chats from apps such as WhatsApp come as notifications, which you can answer.
+
+When the phone rings, the PC says who calls, and you can answer, decline or silence it. The phone button in a conversation starts a call. The sound of the call stays on the phone.
+
+### Music and videos
+
+A linked phone and PC show what plays on the other, with play, pause and skip: on the phone's page in the desktop app, and on **Home** and under the PC's name on **PCs** on the phone. On the phone this needs notification access, which is how Android tells what plays. What plays on the PC pauses while the phone rings or you talk on it, and goes on afterwards; both have a switch under **Screen and sound**.
+
+### The phone as a remote for the PC
+
+Turn on **Let your phones control this PC** under **Settings** in the desktop app, then tap **Remote** on Lumen's home screen on the phone, or under the PC's name on **PCs**. It has a touchpad and keyboard, buttons for slides (the phone's volume buttons turn them too), media keys, and commands.
+
+A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let Lumen control windows that run as administrator.
+
 ### Your phone in the Start menu
 
 On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and Lumen's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows Lumen's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
@@ -87,7 +117,7 @@ Windows offers no official way to do this. Lumen loads a small module of its own
 A linked phone can play what the PC plays. Start it from either side:
 
 - On the PC: click **PC sound** on the phone's page in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
-- On the phone: tap **PC sound** on Lumen's home screen, or **Play its sound here** under a PC on the **PCs** page.
+- On the phone: tap **PC sound** on Lumen's home screen, or **Play its sound** under a PC on the **PCs** page.
 
 The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
@@ -119,10 +149,14 @@ In the viewer (the desktop app or a browser), the pointer button in the toolbar 
 - The mouse wheel scrolls what is under the pointer. Hold **Shift** to scroll sideways.
 - Right-click (or the mouse's back button) is **Back**, and middle-click is **Home**.
 - A panel on the right has volume up and down, Back, Home, Recents and a keyboard button.
-- Press **K** or the keyboard button to type into the text box selected on the phone. Accents, other keyboard layouts and pasting work too. **Backspace** deletes and **Esc** stops typing. **Enter** presses the phone keyboard's action key (search, send, next) on Android 11 and later, and starts a new line in boxes that take several lines; **Shift+Enter** always starts a new line. Passwords must be typed on the phone, because Android hides password boxes from accessibility services.
+- Press **K** or the keyboard button to type into the text box selected on the phone. Accents, other keyboard layouts and pasting work too. **Backspace** deletes and **Esc** stops typing. The arrow keys, **Home**, **End** and **Delete** work as on a PC: with **Shift** they select, with **Ctrl** they go by words. **Ctrl+A**, **C** and **X** select all, copy and cut on the phone, and **Tab** goes to the next text box. Where there is no text box, Android 13 and later takes the arrows and **Enter** to move through menus and lists. **Enter** presses the phone keyboard's action key (search, send, next) on Android 11 and later, and starts a new line in boxes that take several lines; **Shift+Enter** always starts a new line. Passwords must be typed on the phone, because Android hides password boxes from accessibility services.
 - As with the phone's own buttons, the first volume press may only show Android's volume panel.
 
 Lumen's accessibility service reads only the text box you type into, and only while you type from the PC. It keeps nothing.
+
+### Record the phone's screen
+
+Press the record button in the phone's window, or **R**, and again to stop. The recording goes to a **Lumen** folder in your videos as an MP4 with the phone's sound. It is the picture the phone sent, not encoded again, so it costs the PC next to nothing and looks the same. When the phone turns, a new file starts, because a film has one shape. The phone's sound is only in it while **Phone sound** is on. It is kept as Opus, which VLC and browsers play; some older players and video editors show the picture without sound.
 
 ### Quality
 
