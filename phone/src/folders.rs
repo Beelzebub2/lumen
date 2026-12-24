@@ -24,9 +24,10 @@ fn millis(time: std::io::Result<SystemTime>) -> u64 {
 }
 
 impl Folders {
-    /// Where `path` really is, links followed, when that is in one of the places.
+    /// Where `path` really is, links followed, when that is in one of the places. What is missing and what is elsewhere
+    /// get the same answer, so that a PC can't find out what else is on the phone.
     fn inside(&self, path: &str) -> Result<PathBuf> {
-        let real = Path::new(path).canonicalize()?;
+        let real = Path::new(path).canonicalize().map_err(|_| Failure::new(Why::Gone))?;
         let allowed = self.places.iter().filter_map(|(_, place)| place.canonicalize().ok()).any(|place| real.starts_with(place));
         if allowed { Ok(real) } else { Err(Failure::new(Why::Gone)) }
     }
@@ -216,11 +217,18 @@ mod tests {
         let names: Vec<&str> = inside.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!((names, more), (vec!["DCIM", "notes.txt"], false));
         assert_eq!(inside[1].size, 4);
-        let outside = [scratch.0.display().to_string(), place.join("../secret.txt").display().to_string(), "/etc".into(), "relative".into()];
+        let outside = [
+            scratch.0.display().to_string(),
+            place.join("../secret.txt").display().to_string(),
+            place.join("../missing.txt").display().to_string(),
+            "/etc".into(),
+            "relative".into(),
+        ];
+        // The same words for all of them: a PC can't find out what else is on the phone.
         for path in &outside {
-            assert_eq!(folders.list(path).unwrap_err().why, Why::Gone, "{path}");
-            assert_eq!(folders.open(path).err().unwrap().why, Why::Gone, "{path}");
-            assert_eq!(folders.create(path, "a", None).err().unwrap().why, Why::Gone, "{path}");
+            assert_eq!(folders.list(path).unwrap_err(), Failure::new(Why::Gone), "{path}");
+            assert_eq!(folders.open(path).err().unwrap(), Failure::new(Why::Gone), "{path}");
+            assert_eq!(folders.create(path, "a", None).err().unwrap(), Failure::new(Why::Gone), "{path}");
         }
         #[cfg(unix)]
         {
