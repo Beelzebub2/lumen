@@ -2,10 +2,14 @@ package dev.lumen.screencast;
 
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.widget.Toast;
+import dev.lumen.screencast.remote.RemoteActivity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -19,6 +23,7 @@ import android.window.OnBackInvokedDispatcher;
 public class LumenActivity extends NativeActivity {
 
     private static final int SCREENSHOTS = 3;
+    private static final int ACCESS = 4;
 
     private static volatile LumenActivity shown;
 
@@ -65,7 +70,56 @@ public class LumenActivity extends NativeActivity {
         shown = this;
         LinkService.syncIfNeeded(this);
         PhoneLink.reportStatus();
+        // The person may come from Android's settings.
+        Bridge.accessChanged();
         confirmUpdate();
+    }
+
+    static boolean inFront() {
+        return shown != null;
+    }
+
+    static void openRemote(String pc) {
+        LumenActivity activity = shown;
+        if (activity != null) activity.runOnUiThread(() -> activity.startActivity(RemoteActivity.open(activity, pc)));
+    }
+
+    /** Asks Android for what a PC may see: "photos", "storage", "texts" or "calls". */
+    static void allow(String what) {
+        LumenActivity activity = shown;
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (what.equals("storage") && Build.VERSION.SDK_INT >= 30) {
+                activity.openStorageAccess();
+                return;
+            }
+            activity.requestPermissions(PhoneFiles.permissions(what), ACCESS);
+        });
+    }
+
+    /** Android's page with the switch for all files. */
+    private void openStorageAccess() {
+        Uri lumen = Uri.fromParts("package", getPackageName(), null);
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, lumen));
+        } catch (RuntimeException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (RuntimeException none) {
+                Bridge.openAppInfo();
+            }
+        }
+    }
+
+    /** After two refusals Android no longer asks, and only its page about Lumen is left. */
+    private void answered(String[] permissions, int[] results) {
+        Bridge.accessChanged();
+        boolean refused = false;
+        for (int index = 0; index < results.length; index++) {
+            if (results[index] == PackageManager.PERMISSION_GRANTED) return;
+            refused |= !shouldShowRequestPermissionRationale(permissions[index]);
+        }
+        if (refused) Bridge.openAppInfo();
     }
 
     /** Opens Android's confirmation for an update Lumen downloaded, once Lumen is in front. */
@@ -114,6 +168,12 @@ public class LumenActivity extends NativeActivity {
         if (activity == null) return false;
         activity.runOnUiThread(() -> activity.startActivity(new Intent(activity, TapActivity.class).setAction(TapActivity.SHARE)));
         return true;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == ACCESS) answered(permissions, results);
     }
 
     static void chooseScreenshots() {

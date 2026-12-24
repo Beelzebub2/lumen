@@ -126,7 +126,7 @@ mod tests {
     }
 
     fn linked(name: &str, plays: bool) -> Linked {
-        Linked { id: name.into(), name: name.into(), plays }
+        Linked { id: name.into(), name: name.into(), plays, remote: false, player: None }
     }
 
     fn at_home() -> View {

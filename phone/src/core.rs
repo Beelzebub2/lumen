@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use lumen_link::message::{Call, Command, Media, Offered};
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::encoder::Frame;
+use crate::peer::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;
@@ -87,7 +88,7 @@ pub struct SpeakerPc {
     pub speaking: Speaking,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LinkedPc {
     /// This link's own number.
     pub link: u64,
@@ -100,6 +101,16 @@ pub struct LinkedPc {
     pub copies: bool,
     /// It takes copied pictures, not only text.
     pub pictures: bool,
+    /// It takes files sent from this phone.
+    pub files: bool,
+    /// It opens web pages sent from this phone.
+    pub links: bool,
+    /// It lets this phone be its mouse and keyboard.
+    pub remote: bool,
+    /// What the person set up there for this phone to run.
+    pub commands: Vec<Command>,
+    /// What plays there.
+    pub media: Media,
 }
 
 /// Something for linked PCs.
@@ -134,6 +145,12 @@ pub struct LinkState {
     pub service_notice: Option<(bool, String, String)>,
     /// Port currently announced over mDNS, or `None` when not announced.
     pub announced: Option<u16>,
+    /// What plays on this phone, and when Android said so.
+    pub media: Option<(Instant, Media)>,
+    /// The call this phone is in, or that rings.
+    pub call: Call,
+    /// Files sent to "Send to PC" while no PC was linked, and when: the next PC to link gets them, for a while.
+    pub shared_files: Option<(Instant, Vec<Offered>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,7 +186,7 @@ pub fn start(files: PathBuf, name: String) {
         sound: broadcast::channel(50).0,
         control: watch::channel(Control::Setup).0,
         to_viewer: broadcast::channel(32).0,
-        link_out: broadcast::channel(64).0,
+        link_out: broadcast::channel(256).0,
         link_cancels: Mutex::new(HashMap::new()),
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
@@ -182,6 +199,7 @@ pub fn start(files: PathBuf, name: String) {
     }
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
+    crate::shelf::watch(&core.store.get());
     crate::link::sync_service(core);
     core.on_change(move || crate::widgets::refresh(core));
     crate::widgets::refresh(core);
@@ -258,6 +276,7 @@ impl Core {
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
         crate::link::sync_service(self);
+        crate::shelf::watch(&settings);
         self.sync_announcement(false);
         self.notify();
     }
