@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Galley, Painter, Stroke, Style, Visuals};
+use egui::{Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Galley, Painter, Stroke, Style, Visuals};
 
 pub const BG: Color32 = Color32::from_rgb(0x0e, 0x0d, 0x0b);
 pub const WELL: Color32 = Color32::from_rgb(0x09, 0x08, 0x07);
@@ -48,9 +48,10 @@ pub fn headline(painter: &Painter, text: &str, size: f32, color: Color32, width:
     painter.layout_job(job)
 }
 
-/// A heading that goes on to as many lines as it takes.
-pub fn headlines(painter: &Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+/// A heading that goes on to as many lines as it takes. One that is `Align::Center` goes around the place it is drawn at.
+pub fn headlines(painter: &Painter, text: &str, size: f32, color: Color32, width: f32, align: Align) -> Arc<Galley> {
     let mut job = heading(text, size, color);
+    job.halign = align;
     job.wrap.max_width = width;
     painter.layout_job(job)
 }

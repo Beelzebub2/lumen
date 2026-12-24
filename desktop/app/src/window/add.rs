@@ -5,11 +5,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Margin, Rect, Sense, Stroke, Ui, UiBuilder};
+use egui::{pos2, vec2, Color32, CornerRadius, Id, Margin, Rect, Sense, Stroke, Ui, UiBuilder};
 
-use super::phones::{looks, standing, List, HERO};
+use super::phones::{List, HERO};
 use super::{Request, View, APART};
 use crate::discovery::Phone;
+use crate::scene::{self, calls, looks, standing};
 use crate::shared::Shared;
 use crate::sync::link::PairError;
 use crate::ui::form::{self, Card, Page};
@@ -269,15 +270,8 @@ impl Add {
         let focused = response.has_focus();
         let typed: Vec<char> = self.pin.chars().collect();
         for index in 0..DIGITS {
-            let place = digit(index);
             let next = focused && index == typed.len().min(DIGITS - 1);
-            ui.painter().rect_filled(place, CornerRadius::same(14), if index < typed.len() { WARM } else { RAISED });
-            if next {
-                ui.painter().rect_stroke(place, CornerRadius::same(14), Stroke::new(2.0, AMBER), egui::StrokeKind::Inside);
-            }
-            if let Some(digit) = typed.get(index) {
-                ui.painter().text(place.center(), Align2::CENTER_CENTER, digit, theme::semibold(24.0), AMBER);
-            }
+            scene::digit(ui.painter(), digit(index), typed.get(index).map(|digit| (*digit, 1.0)), if next { 1.0 } else { 0.0 });
         }
 
         let link = Rect::from_min_size(pos2(field.max.x + 12.0, top), vec2(button, TALL));
@@ -382,35 +376,13 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, title: &str, searching: bool) {
     standing(ui, within, slot, &looks(None, ""), 1.0, 0.0);
 
     let width = slot.min.x - 24.0 - hero.min.x;
-    let title = theme::headlines(ui.painter(), title, if width < 320.0 { 30.0 } else { 42.0 }, TEXT, width);
+    let title = theme::headlines(ui.painter(), title, if width < 320.0 { 30.0 } else { 42.0 }, TEXT, width, egui::Align::Min);
     let detail = "Open Lumen on it, on the same Wi-Fi as this PC.";
     let detail = ui.painter().layout(detail.to_string(), theme::regular(14.5), TEXT.gamma_multiply(QUIET), width);
     let top = hero.max.y - detail.size().y - 6.0 - title.size().y;
     let under = top + title.size().y + 6.0;
     ui.painter().galley(pos2(hero.min.x, top), title, TEXT);
     ui.painter().galley(pos2(hero.min.x, under), detail, TEXT);
-}
-
-/// Rings that go out from the phone in `slot`, brighter while Lumen searches. They rest without animations.
-fn calls(ui: &Ui, within: Rect, slot: Rect, searching: bool) {
-    let light = widgets::light(ui, slot.min.y, within);
-    let ring = |out: f32, strength: f32| {
-        let color = AMBER.gamma_multiply(strength);
-        let (center, tall) = (slot.center(), slot.height());
-        widgets::ring(&light, center, tall * (0.42 + 0.62 * out), |at| color.gamma_multiply((1.0 - ((at.y - center.y) / (tall * 0.7)).powi(2)).clamp(0.0, 1.0)));
-    };
-    if theme::motion(1.0) == 0.0 {
-        ring(0.2, 0.3);
-        ring(0.55, 0.15);
-        return;
-    }
-    let strength = if searching { 0.6 } else { 0.4 };
-    let time = ui.input(|input| input.time);
-    for index in 0..3 {
-        let out = ((time / 4.2 + index as f64 / 3.0) % 1.0) as f32;
-        ring(theme::ease_out(out), strength * (1.0 - out) * (out * 8.0).min(1.0));
-    }
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
 }
 
 #[cfg(test)]

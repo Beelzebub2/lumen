@@ -163,7 +163,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("icon.png");
         std::fs::write(&path, crate::ui::brand::BRAND_PNG).unwrap();
-        assert_eq!(read_icon(&path).unwrap().size(), [128, 128]);
+        assert_eq!(read_icon(&path).unwrap().resolution(), [128, 128]);
         let mut huge = crate::ui::brand::BRAND_PNG.to_vec();
         huge[16..20].copy_from_slice(&60_000u32.to_be_bytes());
         std::fs::write(&path, huge).unwrap();

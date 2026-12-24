@@ -16,6 +16,7 @@ mod media;
 mod net;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
+mod scene;
 mod shared;
 mod start;
 mod store;

@@ -4,6 +4,17 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- The **Notifications** page of the desktop app lists your phones' notifications, and each phone's page its latest ones. Dismiss one there, or clear them all. They follow the same privacy settings as the ones that pop up, and are still kept in memory only.
+
+### Changed
+
+- The phone app has a new look and a new layout. **Home** shows everything the phone and the PC share: notifications, clipboard, the PC's sound and control each have a tile with a switch or a button, next to **Go live**. Saved PCs and the PIN for a new one are on the new **PCs** page, and a bar at the bottom switches between **Home**, **PCs** and **Settings**.
+- The desktop app has a new look too. Your phones are at the side of its window, each with a page of its own, in the colours of its wallpaper: open its screen, play this PC's sound on it, ring it and read its latest notifications.
+- **Add phone** is a page of its own in the desktop app, and the first thing you see there until a phone is saved. **Open saved phones when they go live** and **Link saved phones** moved to **Settings**.
+- The PIN page of a phone's window, and Lumen Setup, match the rest.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

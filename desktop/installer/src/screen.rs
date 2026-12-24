@@ -6,9 +6,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use egui::epaint::Shadow;
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use lumen_kit::ui::icons;
 use lumen_kit::ui::shell::{self, TitleAction, TitleBar};
+use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::theme::{self, *};
 use lumen_kit::ui::widgets::{self, mix, Kind, Look};
 use winit::window::Window;
@@ -18,9 +19,7 @@ use crate::setup::{self, Failure, Mode, Overview, Plan, Progress};
 const TITLE: f32 = 42.0;
 const FOOTER: f32 = 66.0;
 const KEEP: &str = "Your saved phones are kept.";
-const SURFACE_HOVER: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x16);
 const NOTICE_TEXT: Color32 = Color32::from_rgb(0xf6, 0xb9, 0xb1);
-
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
@@ -144,7 +143,7 @@ impl Screen {
         match self.info.installed.as_deref() {
             None => Words {
                 title: "Install Lumen".into(),
-                lede: "See and hear your phone on this PC, and show this PC on your phone.".into(),
+                lede: "Your phone on this PC: its notifications, clipboard, sound and screen.".into(),
                 action: "Install".into(),
                 working: "Installing Lumen".into(),
                 busy: "Installing…",
@@ -315,7 +314,7 @@ impl Screen {
             Stage::Done if self.installing() && self.info.update => {
                 (format!("Lumen {} is installed", self.info.version), "Lumen opens again in a moment.".into())
             }
-            Stage::Done if self.installing() => ("Lumen is ready".into(), "Next, open Lumen on your phone and tap Go live.".into()),
+            Stage::Done if self.installing() => ("Lumen is ready".into(), "Next, open Lumen on your phone, on the same Wi-Fi as this PC.".into()),
             Stage::Done => (
                 "Lumen is uninstalled".into(),
                 if self.choice { "Nothing of Lumen is left on this PC." } else { "Your saved phones stay, in case you install Lumen again." }.into(),
@@ -342,25 +341,20 @@ impl Screen {
         self.footer(ui, Rect::from_min_max(pos2(full.min.x, full.max.y - FOOTER), full.max));
     }
 
-    /// A soft amber light behind the app mark; it quickens while files are being changed.
+    /// The evening light behind the app mark, as in Lumen itself; it breathes, and quickens while files are being changed.
     fn glow(&self, ui: &Ui) {
         let full = ui.max_rect();
-        let (mut alpha, mut scale) = (1.0f32, 1.0f32);
+        let mut strength = 1.0f32;
         if theme::motion(1.0) > 0.0 {
             let period = if self.stage == Stage::Working { 2.0 } else { 7.0 };
             let phase = (ui.input(|input| input.time) % period) / period;
-            let wave = (0.5 - 0.5 * (phase * std::f64::consts::TAU).cos()) as f32;
-            alpha = 1.0 - 0.45 * wave;
-            scale = 1.0 - 0.1 * wave;
+            strength -= 0.2 * (0.5 - 0.5 * (phase * std::f64::consts::TAU).cos()) as f32;
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         if !self.installing() {
-            alpha *= 0.6;
+            strength *= 0.45;
         }
-        let center = pos2(full.min.x + 80.0, full.min.y + 60.0);
-        let radius = 230.0 * scale;
-        let amber = |a: f32| Color32::from_rgba_unmultiplied(237, 184, 111, (a * alpha * 255.0) as u8);
-        radial(ui, center, radius, &[(0.0, amber(0.15)), (0.55, amber(0.05)), (1.0, amber(0.0))]);
+        Sky::default().paint(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), 250.0)), strength);
     }
 
     fn hero(&mut self, ui: &mut Ui, stage: Rect) {
@@ -371,8 +365,8 @@ impl Screen {
         let text_x = stage.min.x + 68.0 + 22.0;
         let width = stage.max.x - text_x;
         let painter = ui.painter().clone();
-        let title_galley = painter.layout(title, theme::semibold(27.0), TEXT, width);
-        let lede_galley = painter.layout(lede, theme::regular(13.5), MUTED, width.min(300.0));
+        let title_galley = theme::headlines(&painter, &title, 30.0, TEXT, width, egui::Align::Min);
+        let lede_galley = painter.layout(lede, theme::regular(14.0), TEXT.gamma_multiply(widgets::QUIET), width.min(330.0));
         let text_height = title_galley.size().y + 7.0 + lede_galley.size().y;
         let height = text_height.max(68.0);
         let mark = Rect::from_min_size(pos2(stage.min.x, stage.min.y + (height - 68.0) / 2.0), vec2(68.0, 68.0));
@@ -432,7 +426,7 @@ impl Screen {
         let top = stage.min.y + (height - text_height) / 2.0;
         let title_height = title_galley.size().y;
         painter.galley(pos2(text_x, top + 8.0 * (1.0 - t1)), title_galley, TEXT.gamma_multiply(t1));
-        painter.galley(pos2(text_x, top + title_height + 7.0 + 8.0 * (1.0 - t2)), lede_galley, MUTED.gamma_multiply(t2));
+        painter.galley(pos2(text_x, top + title_height + 7.0 + 8.0 * (1.0 - t2)), lede_galley, TEXT.gamma_multiply(t2));
     }
 
     /// The switch, the progress, the summary and any problem, stacked at the bottom of the stage.
@@ -444,7 +438,6 @@ impl Screen {
             let rect = Rect::from_min_max(pos2(stage.min.x, bottom - galley.size().y - 20.0), pos2(stage.max.x, bottom));
             let painter = ui.painter();
             painter.rect_filled(rect, CornerRadius::same(12), Color32::from_rgba_unmultiplied(240, 124, 112, 23));
-            painter.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 124, 112, 77)), StrokeKind::Inside);
             painter.galley(rect.min + vec2(14.0, 10.0), galley, NOTICE_TEXT);
             bottom = rect.min.y - 10.0;
         }
@@ -486,20 +479,18 @@ impl Screen {
         let hover = ui.ctx().animate_bool_with_time(Id::unique("option-hover"), response.hovered(), theme::motion(0.2));
         let t = theme::ease(ui.ctx().animate_bool_with_time(Id::unique("option-on"), on, theme::motion(0.4)));
         let accent = if desktop { AMBER } else { DANGER };
-        let border = mix(HAIRLINE, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), if desktop { 82 } else { 89 }), t);
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(16), mix(SURFACE, SURFACE_HOVER, hover));
-        painter.rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.rect_filled(rect, CornerRadius::same(20), mix(SURFACE, RAISED, 0.5 * hover));
         let well = Rect::from_min_size(pos2(rect.min.x + 12.0, rect.center().y - 20.0), vec2(40.0, 40.0));
         painter.rect_filled(well, CornerRadius::same(12), RAISED);
         icons::paint(painter, Rect::from_center_size(well.center(), vec2(21.0, 21.0)), icon, if desktop { AMBER } else { MUTED }, 1.7);
         let text_x = well.max.x + 14.0;
         let title_galley = painter.layout_no_wrap(title.to_string(), theme::semibold(14.5), TEXT);
-        let sub_galley = painter.layout_no_wrap(sub.to_string(), theme::regular(12.5), FAINT);
+        let sub_galley = painter.layout_no_wrap(sub.to_string(), theme::regular(13.0), MUTED);
         let top = rect.center().y - (title_galley.size().y + 3.0 + sub_galley.size().y) / 2.0;
         let title_height = title_galley.size().y;
         painter.galley(pos2(text_x, top), title_galley, TEXT);
-        painter.galley(pos2(text_x, top + title_height + 3.0), sub_galley, FAINT);
+        painter.galley(pos2(text_x, top + title_height + 3.0), sub_galley, MUTED);
         let track = Rect::from_min_size(pos2(rect.max.x - 16.0 - 36.0, rect.center().y - 10.0), vec2(36.0, 20.0));
         painter.rect_filled(track, CornerRadius::same(10), mix(HIGH, accent, t));
         painter.circle_filled(pos2(track.min.x + 10.0 + 16.0 * t, track.center().y), 7.0, mix(MUTED, if desktop { ON_AMBER } else { ON_DANGER }, t));
@@ -509,8 +500,7 @@ impl Screen {
 
     fn progress(&self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(16), SURFACE);
-        painter.rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+        painter.rect_filled(rect, CornerRadius::same(20), SURFACE);
         let step = self.marks.iter().filter(|(at, _)| *at <= self.shown + 0.001).last().map(|(_, name)| *name).unwrap_or("");
         let percent = (self.shown * 100.0).round() as u32;
         let head = rect.min.y + 15.0;
@@ -570,8 +560,7 @@ impl Screen {
         let t = rise(0.0);
         let box_rect = rect.translate(vec2(0.0, 8.0 * (1.0 - t)));
         let painter = ui.painter();
-        painter.rect_filled(box_rect, CornerRadius::same(16), SURFACE.gamma_multiply(t));
-        painter.rect_stroke(box_rect, CornerRadius::same(16), Stroke::new(1.0, HAIRLINE.gamma_multiply(t)), StrokeKind::Inside);
+        painter.rect_filled(box_rect, CornerRadius::same(20), SURFACE.gamma_multiply(t));
         let tick_color = if self.installing() { AMBER } else { MUTED };
         for (index, (before, strong, after)) in lines.iter().enumerate() {
             let t = rise(0.07 * index as f32);
@@ -592,10 +581,6 @@ impl Screen {
     }
 
     fn footer(&mut self, ui: &mut Ui, rect: Rect) {
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::ZERO, WELL);
-        painter.hline(rect.x_range(), rect.min.y + 0.5, Stroke::new(1.0, HAIRLINE));
-
         let words = self.words();
         let installed = self.info.installed.is_some();
         let installing = self.installing();
@@ -666,31 +651,6 @@ impl Screen {
             }
         }
     }
-}
-
-/// A circle filled with colours that change from the centre out: `stops` are (share of the radius, colour).
-fn radial(ui: &Ui, center: Pos2, radius: f32, stops: &[(f32, Color32)]) {
-    const SEGMENTS: usize = 64;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, stops[0].1);
-    for (ring, (share, color)) in stops.iter().enumerate().skip(1) {
-        for segment in 0..SEGMENTS {
-            let angle = segment as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-            mesh.colored_vertex(center + vec2(angle.cos(), angle.sin()) * radius * *share, *color);
-        }
-        let start = 1 + (ring as u32 - 1) * SEGMENTS as u32;
-        for segment in 0..SEGMENTS as u32 {
-            let next = (segment + 1) % SEGMENTS as u32;
-            if ring == 1 {
-                mesh.add_triangle(0, start + segment, start + next);
-            } else {
-                let inner = start - SEGMENTS as u32;
-                mesh.add_triangle(inner + segment, start + segment, start + next);
-                mesh.add_triangle(inner + segment, start + next, inner + next);
-            }
-        }
-    }
-    ui.painter().add(mesh);
 }
 
 /// An overshooting ease, like the page's spring curve.

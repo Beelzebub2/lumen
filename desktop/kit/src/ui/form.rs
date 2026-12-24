@@ -99,7 +99,7 @@ impl Page {
     pub fn heading(&self, ui: &mut Ui, title: &str, lede: &str) {
         let painter = ui.painter();
         let top = ui.cursor().min.y;
-        let title_galley = theme::headlines(painter, title, self.sizes.heading, TEXT, self.width);
+        let title_galley = theme::headlines(painter, title, self.sizes.heading, TEXT, self.width, egui::Align::Min);
         let lede_galley = painter.layout(lede.to_string(), theme::regular(self.sizes.lede), MUTED, self.width);
         let height = title_galley.size().y + if lede.is_empty() { 0.0 } else { 6.0 + lede_galley.size().y };
         let title_height = title_galley.size().y;
@@ -314,13 +314,19 @@ impl Card {
         ui.push_id(id, |ui| widgets::button_in(ui, button, label, &look, enabled)).inner.clicked()
     }
 
-    /// A question with Cancel and a red button labelled `yes`. Some(true) when confirmed, Some(false) when cancelled.
+    /// A question with Cancel and a red button labelled `yes`. Some(true) when confirmed, Some(false) when cancelled. The
+    /// page moves to show all of it when it comes up.
     pub fn confirm(&mut self, ui: &mut Ui, title: &str, detail: &str, yes: &str) -> Option<bool> {
         let (title_galley, detail_galley, height) = self.texts(ui, title, detail, 0.0, true);
         let danger = self.sizes.small(Kind::Danger);
         let ghost = self.sizes.small(Kind::Ghost);
         let tall = danger.height;
         let rect = self.row(ui, height + self.sizes.above_below + tall + 14.0);
+        let (id, now) = (Id::unique(("confirm", title)), ui.ctx().cumulative_pass_nr());
+        let before = ui.data_mut(|data| std::mem::replace(data.get_temp_mut_or(id, 0u64), now));
+        if before + 1 < now {
+            ui.scroll_to_rect(rect.expand(20.0), None);
+        }
         let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + self.sizes.above_below));
         self.paint_texts(ui, text, title_galley, detail_galley, height);
         let no = "Cancel";

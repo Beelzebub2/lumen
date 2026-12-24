@@ -6,17 +6,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Color32, CornerRadius, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
 use lumen_link::message::features;
 
 use super::add::Add;
 use super::{feed, ground, Request, Tab, View, APART, GAP};
 use crate::discovery::{Phone, Via};
+use crate::scene::{looks, standing};
 use crate::shared::Shared;
-use crate::store::{SavedPhone, Settings};
+use crate::store::Settings;
 use crate::sync::link::{PhoneLink, State as LinkState};
-use crate::ui::device::{Device, Seen};
 use crate::ui::form::{Card, Page};
 use crate::ui::icons;
 use crate::ui::theme::{self, *};
@@ -427,26 +427,6 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, view: &View, settings
     }
 }
 
-/// A phone standing in `slot`, its screen as bright as `lit`. While it `shares`, light and rings go out from it as far
-/// as `within`.
-pub fn standing(ui: &Ui, within: Rect, slot: Rect, device: &Device, lit: f32, shares: f32) {
-    let light = widgets::light(ui, slot.min.y, within);
-    if shares > 0.0 {
-        let (center, tall) = (slot.center(), slot.height());
-        for ring in 0..4 {
-            let radius = tall * (0.46 + 0.17 * ring as f32 * (0.7 + 0.3 * shares));
-            let color = AMBER.gamma_multiply((0.46 - 0.1 * ring as f32) * shares);
-            widgets::ring(&light, center, radius, |at| color.gamma_multiply((1.0 - ((at.y - center.y) / (tall * 0.62)).powi(2)).clamp(0.0, 1.0)));
-        }
-    }
-    let tall = slot.height().min(slot.width() * device.aspect());
-    let ground = Rect::from_center_size(pos2(slot.center().x, slot.center().y + tall / 2.0), vec2(tall / device.aspect() * 0.94, 5.0));
-    let shadow = egui::Shadow { offset: [0, 3], blur: 18, spread: 1, color: Color32::from_black_alpha(150) };
-    light.add(shadow.as_shape(ground, CornerRadius::same(3)));
-    device.shine(&light, slot, 0.75 * shares);
-    device.draw(ui.painter(), slot, lit);
-}
-
 /// A saved phone's place in the list on the left. Returns true when it was picked.
 #[allow(clippy::too_many_arguments)]
 pub fn listed(ui: &mut Ui, id: Id, rect: Rect, row: &Row, view: &View, list: &List, selected: bool, narrow: bool) -> bool {
@@ -479,13 +459,6 @@ pub fn listed(ui: &mut Ui, id: Id, rect: Rect, row: &Row, view: &View, list: &Li
     ui.painter().galley(pos2(left, top), name, TEXT);
     ui.painter().galley(pos2(left, under), state, color);
     response.clicked()
-}
-
-/// The phone as it said it looks when it last linked, or as its name suggests.
-pub fn looks(saved: Option<&SavedPhone>, name: &str) -> Device {
-    let look = saved.and_then(|saved| saved.look.as_ref());
-    let seen = look.map(|look| Seen { width: look.width, height: look.height, corner: look.corner, cutouts: &look.cutouts, colors: &look.colors });
-    Device::new(seen, saved.map_or("", |saved| &saved.model), name)
 }
 
 /// Whether this PC tries to keep in touch with a phone.
@@ -532,6 +505,7 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::SavedPhone;
     use lumen_link::Status;
 
     fn phone(id: &str, name: &str, address: &str, via: Via, live: bool, link: bool, pair: bool) -> Phone {

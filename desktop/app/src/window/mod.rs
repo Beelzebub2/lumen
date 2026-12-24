@@ -6,8 +6,6 @@ mod feed;
 mod phones;
 mod settings;
 
-pub use phones::looks;
-
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +15,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 use crate::discovery::Phone;
+use crate::scene::looks;
 use crate::shared::Shared;
 use crate::start::Status;
 use crate::sync::link::PhoneLink;
