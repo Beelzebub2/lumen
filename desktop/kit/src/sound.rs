@@ -59,6 +59,19 @@ pub struct Player {
     broken: AtomicBool,
 }
 
+#[derive(Clone, Copy)]
+struct Reserve {
+    floor_ms: usize,
+    ceiling_ms: usize,
+    step_ms: usize,
+    /// Use half the current reserve when playing without video.
+    repeat_below_ms: Option<usize>,
+}
+
+// Keep the viewer close to the picture even when Wi-Fi is uneven.
+const VIEWER: Reserve = Reserve { floor_ms: START_MS, ceiling_ms: 2 * START_MS, step_ms: BLOCK_FRAMES / PER_MS, repeat_below_ms: Some(5) };
+const SPEAKER: Reserve = Reserve { floor_ms: SPEAKER_START_MS, ceiling_ms: LONGEST_START_MS, step_ms: PATIENCE_MS, repeat_below_ms: None };
+
 struct Queue {
     frames: VecDeque<Frame>,
     limiter: Limiter,
@@ -67,8 +80,9 @@ struct Queue {
     /// Frames played since the last skipped or repeated one.
     since_skip: usize,
     start_ms: usize,
-    /// Learns from late packets how much sound to keep back.
-    patient: bool,
+    reserve: Reserve,
+    /// Frames to release gradually as the target drops after a calm period.
+    release: usize,
     /// When the queue ran dry.
     dry: Option<Instant>,
     /// When the start was last changed.
@@ -83,15 +97,13 @@ impl Queue {
     /// A packet arrived: if the queue ran dry waiting for it, keep more back from now on.
     fn learn(&mut self, now: Instant) {
         let dry = self.dry.take();
-        // Keep a tighter limit alongside video. A late burst should not put the next
-        // part of a screen share hundreds of milliseconds behind the picture.
-        let (floor, ceiling, step) =
-            if self.patient { (SPEAKER_START_MS, LONGEST_START_MS, PATIENCE_MS) } else { (START_MS, 2 * START_MS, BLOCK_FRAMES / PER_MS) };
         if dry.is_some_and(|dry| now.duration_since(dry) < LATE) {
-            self.start_ms = (self.start_ms + step).min(ceiling);
+            self.start_ms = (self.start_ms + self.reserve.step_ms).min(self.reserve.ceiling_ms);
             self.changed = now;
-        } else if self.start_ms > floor && now.duration_since(self.changed) > CALM {
-            self.start_ms = self.start_ms.saturating_sub(step / 2).max(floor);
+        } else if self.start_ms > self.reserve.floor_ms && now.duration_since(self.changed) > CALM {
+            let previous = self.start_ms;
+            self.start_ms = previous.saturating_sub(self.reserve.step_ms / 2).max(self.reserve.floor_ms);
+            self.release += (previous - self.start_ms) * PER_MS;
             self.changed = now;
         }
     }
@@ -100,16 +112,16 @@ impl Queue {
 impl Player {
     /// A queue that keeps the sound as close to the picture as it can.
     pub fn new() -> Arc<Player> {
-        Player::with(false)
+        Player::with(VIEWER)
     }
 
     /// A queue for sound with no picture beside it: it keeps more back on Wi-Fi that delivers late, so the sound
     /// does not break up.
     pub fn patient() -> Arc<Player> {
-        Player::with(true)
+        Player::with(SPEAKER)
     }
 
-    fn with(patient: bool) -> Arc<Player> {
+    fn with(reserve: Reserve) -> Arc<Player> {
         // One more packet can arrive before push trims the queue.
         let room = (LONGEST_START_MS + MOST_MS) * PER_MS + codec::LONGEST_PACKET;
         Arc::new(Player {
@@ -119,8 +131,9 @@ impl Player {
                 limiter: Limiter::new(),
                 priming: true,
                 since_skip: 0,
-                start_ms: if patient { SPEAKER_START_MS } else { START_MS },
-                patient,
+                start_ms: reserve.floor_ms,
+                reserve,
+                release: 0,
                 dry: None,
                 changed: Instant::now(),
             }),
@@ -203,7 +216,8 @@ impl Player {
         *decoder = Decoder::new(decoder.layout());
         let mut queue = self.queue.lock().unwrap();
         queue.frames.clear();
-        queue.start_ms = if queue.patient { SPEAKER_START_MS } else { START_MS };
+        queue.start_ms = queue.reserve.floor_ms;
+        queue.release = 0;
         queue.since_skip = 0;
         queue.priming = true;
         queue.dry = None;
@@ -254,7 +268,7 @@ impl Player {
         // An exact fill is on time. Re-prime only if a callback actually missed samples.
         let short = queue.frames.len() < out.len() / channels.max(1);
         let catch_up = (queue.start_ms + CATCH_UP_MS) * PER_MS;
-        let fall_back = if queue.patient { queue.start_ms / 2 } else { 5 } * PER_MS;
+        let fall_back = queue.reserve.repeat_below_ms.unwrap_or(queue.start_ms / 2) * PER_MS;
         for slot in out.chunks_exact_mut(channels.max(1)) {
             let frame = if queue.priming || queue.frames.is_empty() {
                 [0.0; WIDEST]
@@ -262,8 +276,9 @@ impl Player {
                 queue.since_skip += 1;
                 let mut repeat = false;
                 if queue.since_skip >= SKIP_EVERY {
-                    if queue.frames.len() > catch_up {
+                    if queue.frames.len() > catch_up || (queue.release > 0 && queue.frames.len() > queue.start_ms * PER_MS) {
                         queue.since_skip = 0;
+                        queue.release = queue.release.saturating_sub(1);
                         queue.frames.pop_front();
                     } else if queue.frames.len() < fall_back {
                         // This side's clock runs ahead: play one frame twice now and then rather than run dry.
@@ -282,6 +297,7 @@ impl Player {
         if !queue.priming && short && queue.frames.is_empty() {
             // Ran dry: wait for a little sound again rather than stutter packet by packet.
             queue.priming = true;
+            queue.release = 0;
             queue.dry = Some(Instant::now());
         }
     }
@@ -397,6 +413,32 @@ mod tests {
         assert!(player.queue.lock().unwrap().start_ms > START_MS);
         player.clear();
         assert_eq!(player.queue.lock().unwrap().start_ms, START_MS);
+    }
+
+    #[test]
+    fn viewer_releases_extra_delay_after_the_network_recovers() {
+        let player = Player::new();
+        let now = Instant::now();
+        {
+            let mut queue = player.queue.lock().unwrap();
+            for _ in 0..2 {
+                queue.dry = Some(now);
+                queue.learn(now);
+            }
+            assert_eq!(queue.start_ms, 80);
+        }
+        queue_up(&player, 0.25, 80);
+        let mut ramp = 1.0;
+        let mut out = [0.0; BLOCK_FRAMES * CHANNELS];
+        for minute in 1..=4 {
+            player.queue.lock().unwrap().learn(now + (CALM + Duration::from_secs(1)) * minute);
+            for _ in 0..180 {
+                player.fill(&mut out, CHANNELS, &mut ramp);
+                assert!(!out.contains(&0.0));
+                queue_up(&player, 0.25, 20);
+            }
+        }
+        assert!((START_MS..=START_MS + 2).contains(&player.queued_ms()), "{} ms still queued", player.queued_ms());
     }
 
     #[test]
