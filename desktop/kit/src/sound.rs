@@ -37,13 +37,13 @@ const MOST_MS: usize = 210;
 const TRIM_TO_MS: usize = 20;
 /// While catching up, one frame in this many is skipped; while falling behind, one is played twice.
 const SKIP_EVERY: usize = 64;
-/// A patient queue's start never grows past this.
+/// The phone speaker's start never grows past this.
 const LONGEST_START_MS: usize = 200;
 /// How much a patient queue adds to its start each time it runs dry.
 const PATIENCE_MS: usize = 30;
 /// Running dry less than this before the next packet means the packet was late; longer, that the sender paused.
 const LATE: Duration = Duration::from_millis(600);
-/// Without running dry for this long, a patient queue tries a shorter start again.
+/// Without running dry for this long, the queue tries a shorter start again.
 const CALM: Duration = Duration::from_secs(60);
 
 /// Sound arriving from the other side: packets are decoded as they come and queued for the speakers, which take
@@ -80,17 +80,18 @@ impl Queue {
         self.frames.len() >= ms * PER_MS
     }
 
-    /// A packet arrived: if the queue ran dry waiting for it, a patient queue keeps more back from now on.
+    /// A packet arrived: if the queue ran dry waiting for it, keep more back from now on.
     fn learn(&mut self, now: Instant) {
         let dry = self.dry.take();
-        if !self.patient {
-            return;
-        }
+        // Keep a tighter limit alongside video. A late burst should not put the next
+        // part of a screen share hundreds of milliseconds behind the picture.
+        let (floor, ceiling, step) =
+            if self.patient { (SPEAKER_START_MS, LONGEST_START_MS, PATIENCE_MS) } else { (START_MS, 2 * START_MS, BLOCK_FRAMES / PER_MS) };
         if dry.is_some_and(|dry| now.duration_since(dry) < LATE) {
-            self.start_ms = (self.start_ms + PATIENCE_MS).min(LONGEST_START_MS);
+            self.start_ms = (self.start_ms + step).min(ceiling);
             self.changed = now;
-        } else if self.start_ms > SPEAKER_START_MS && now.duration_since(self.changed) > CALM {
-            self.start_ms = self.start_ms.saturating_sub(PATIENCE_MS / 2).max(SPEAKER_START_MS);
+        } else if self.start_ms > floor && now.duration_since(self.changed) > CALM {
+            self.start_ms = self.start_ms.saturating_sub(step / 2).max(floor);
             self.changed = now;
         }
     }
@@ -131,13 +132,52 @@ impl Player {
 
     /// Decodes one Opus packet with the channels of `layout` and queues its sound.
     pub fn push(&self, layout: Layout, packet: &[u8]) {
+        self.receive(layout, packet, None);
+    }
+
+    /// The phone's WebRTC audio has a media clock. A short gap in that clock means lost
+    /// packets, even if the remaining packets arrived together.
+    pub fn push_timed(&self, packet: &[u8], time_100ns: i64) {
+        self.receive(Layout::Stereo, packet, Some(time_100ns));
+    }
+
+    fn receive(&self, layout: Layout, packet: &[u8], time_100ns: Option<i64>) {
+        if packet.is_empty() {
+            return;
+        }
         let mut decoder = self.decoder.lock().unwrap();
         if decoder.layout() != layout {
             // The other side starts a new encoder too. What is queued already plays on.
             *decoder = Decoder::new(layout);
             self.channels.store(layout.channels() as u32, Ordering::Relaxed);
         }
+        if let (Some(last), Some(time)) = (decoder.last_time_100ns, time_100ns) {
+            const STEP: i64 = 10_000_000 * BLOCK_FRAMES as i64 / RATE as i64;
+            let gap = time.saturating_sub(last);
+            if (-3 * STEP..=0).contains(&gap) {
+                return; // A duplicate or a late packet we have already played past.
+            }
+            // Repair at most two losses. Allow rounding in the conversion from RTP time.
+            // Longer gaps or a reset clock start fresh without synthesizing a backlog.
+            let missing = if gap.abs_diff(2 * STEP) <= 2 {
+                1
+            } else if gap.abs_diff(3 * STEP) <= 2 {
+                2
+            } else {
+                0
+            };
+            for i in 1..=missing {
+                let Some(frames) = decoder.conceal() else { break };
+                self.enqueue(frames);
+                decoder.last_time_100ns = Some(last + i * STEP);
+            }
+        }
         let Some(frames) = decoder.decode(packet) else { return };
+        self.enqueue(frames);
+        decoder.last_time_100ns = time_100ns;
+    }
+
+    fn enqueue(&self, frames: impl Iterator<Item = Frame>) {
         let mut queue = self.queue.lock().unwrap();
         queue.learn(Instant::now());
         queue.frames.extend(frames);
@@ -159,13 +199,14 @@ impl Player {
 
     /// Empties the queue, for a new connection.
     pub fn clear(&self) {
-        let mut queue = self.queue.lock().unwrap();
-        queue.frames.clear();
-        queue.priming = true;
-        queue.dry = None;
-        drop(queue);
         let mut decoder = self.decoder.lock().unwrap();
         *decoder = Decoder::new(decoder.layout());
+        let mut queue = self.queue.lock().unwrap();
+        queue.frames.clear();
+        queue.start_ms = if queue.patient { SPEAKER_START_MS } else { START_MS };
+        queue.since_skip = 0;
+        queue.priming = true;
+        queue.dry = None;
     }
 
     /// How much sound waits to be played, in milliseconds.
@@ -210,9 +251,10 @@ impl Player {
         if queue.priming && queue.has_ms(queue.start_ms) {
             queue.priming = false;
         }
-        // Android asks for exactly one packet. Using the last frame is fine if it filled the request.
-        let short = !queue.patient || queue.frames.len() < out.len() / channels.max(1);
-        let (catch_up, fall_back) = ((queue.start_ms + CATCH_UP_MS) * PER_MS, queue.start_ms / 2 * PER_MS);
+        // An exact fill is on time. Re-prime only if a callback actually missed samples.
+        let short = queue.frames.len() < out.len() / channels.max(1);
+        let catch_up = (queue.start_ms + CATCH_UP_MS) * PER_MS;
+        let fall_back = if queue.patient { queue.start_ms / 2 } else { 5 } * PER_MS;
         for slot in out.chunks_exact_mut(channels.max(1)) {
             let frame = if queue.priming || queue.frames.is_empty() {
                 [0.0; WIDEST]
@@ -223,7 +265,7 @@ impl Player {
                     if queue.frames.len() > catch_up {
                         queue.since_skip = 0;
                         queue.frames.pop_front();
-                    } else if queue.patient && queue.frames.len() < fall_back {
+                    } else if queue.frames.len() < fall_back {
                         // This side's clock runs ahead: play one frame twice now and then rather than run dry.
                         queue.since_skip = 0;
                         repeat = true;
@@ -312,6 +354,75 @@ mod tests {
         assert!(player.queue.lock().unwrap().dry.is_some());
         player.push(Layout::Stereo, &[0xf8, 0xff, 0xfe]);
         assert_eq!(player.queue.lock().unwrap().start_ms, SPEAKER_START_MS + PATIENCE_MS);
+    }
+
+    #[test]
+    fn viewer_does_not_restart_when_a_packet_arrives_just_in_time() {
+        let player = Player::new();
+        let mut ramp = 1.0;
+        let mut out = [0.0; BLOCK_FRAMES * CHANNELS];
+        queue_up(&player, 0.25, 40);
+        for _ in 0..2 {
+            player.fill(&mut out, CHANNELS, &mut ramp);
+        }
+        queue_up(&player, 0.25, 20);
+        player.fill(&mut out, CHANNELS, &mut ramp);
+        assert!(out.iter().all(|v| *v == 0.25));
+    }
+
+    #[test]
+    fn viewer_learns_from_repeating_bursts_without_growing_unbounded() {
+        let player = Player::new();
+        let mut ramp = 1.0;
+        let mut out = [0.0; 10 * PER_MS * CHANNELS];
+        let mut empty = 0;
+        // Two packets on time, then three in a burst, once per 100 ms.
+        let frame = [0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for tick in 0..600 {
+            let packets = match tick % 10 {
+                0 | 2 => 1,
+                8 => 3,
+                _ => 0,
+            };
+            for _ in 0..packets {
+                player.enqueue(std::iter::repeat_n(frame, BLOCK_FRAMES));
+            }
+            player.fill(&mut out, CHANNELS, &mut ramp);
+            if tick > 100 && out.contains(&0.0) {
+                empty += 1;
+            }
+            assert!(player.queued_ms() <= 120);
+        }
+        assert_eq!(empty, 0);
+        assert!(player.queue.lock().unwrap().start_ms > START_MS);
+        player.clear();
+        assert_eq!(player.queue.lock().unwrap().start_ms, START_MS);
+    }
+
+    #[test]
+    fn viewer_conceals_single_packet_loss_without_replaying_late_packets() {
+        let player = Player::new();
+        let mut encoder = Encoder::new(Layout::Stereo, 128_000).unwrap();
+        for block in 0..6 {
+            let packet = encoder.encode_frames(&tone(block, 0..2)).unwrap();
+            if block != 4 {
+                player.push_timed(&packet, block as i64 * 200_000);
+            }
+        }
+        assert_eq!(player.queued_ms(), 120);
+        player.push_timed(&[0xf8, 0xff, 0xfe], 800_000);
+        assert_eq!(player.queued_ms(), 120, "late packet was already concealed");
+        let mut out = vec![0.0; 110 * PER_MS * CHANNELS];
+        player.fill(&mut out, CHANNELS, &mut 1.0);
+        assert!(loudness(&out[82 * PER_MS * CHANNELS..96 * PER_MS * CHANNELS]) > 0.02);
+        player.clear();
+        player.push_timed(&[0xf8, 0xff, 0xfe], 0);
+        player.push_timed(&[0xf8, 0xff, 0xfe], 15_000_000);
+        assert_eq!(player.queued_ms(), 40, "a pause must not create a backlog");
+        player.push_timed(&[0xf8, 0xff, 0xfe], 15_600_001);
+        assert_eq!(player.queued_ms(), 100, "two packets lost, plus one timestamp rounding tick");
+        player.push_timed(&[0xf8, 0xff, 0xfe], 15_600_001);
+        assert_eq!(player.queued_ms(), 100, "duplicate");
     }
 
     #[test]
