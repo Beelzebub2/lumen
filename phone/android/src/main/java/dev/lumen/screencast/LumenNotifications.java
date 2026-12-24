@@ -11,9 +11,13 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
+import android.media.MediaMetadata;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -25,6 +29,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Reads the phone's notifications for linked PCs, once the person allows it in Android's settings, and acts
@@ -33,9 +39,12 @@ import java.util.Set;
 public class LumenNotifications extends NotificationListenerService {
 
     private static final String TAG = "LumenNotifications";
-    private static final int ICON_SIZE = 64;
+    private static final int ICON_SIZE = 96;
     /** The most chat messages or inbox lines one notification carries to the PC. */
     private static final int MAX_LINES = 5;
+    /** How often a player and anything else that goes on, such as a download, tells of itself at most, in milliseconds. */
+    private static final int PLAYER_PACE = 250;
+    private static final int LIVE_PACE = 1000;
 
     private static volatile LumenNotifications connected;
     /** Apps whose icon Rust already has. */
@@ -45,6 +54,20 @@ public class LumenNotifications extends NotificationListenerService {
      * already passed on (0 when it isn't a chat).
      */
     private final Map<String, Long> shown = new HashMap<>();
+    /** What goes on for a while now, by its key. */
+    private final Map<String, Going> going = new HashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    /** Reads the pictures and hands notifications to Rust, one after the other and in order. */
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(work -> new Thread(work, "notifications"));
+
+    /** Something that goes on: a call, a player, a download. */
+    private static final class Going {
+        /** What Rust last heard of it, and when. */
+        String kind;
+        long toldAt;
+        /** The newest of it, while it is too early to tell. */
+        StatusBarNotification waiting;
+    }
 
     static boolean isConnected() {
         return connected != null;
@@ -63,11 +86,98 @@ public class LumenNotifications extends NotificationListenerService {
     }
 
     @Override
+    public void onDestroy() {
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    @Override
     public void onNotificationPosted(StatusBarNotification posted) {
         Notification notification = posted.getNotification();
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
-        Bundle extras = notification.extras;
+        String kind = kindOf(posted);
         String key = posted.getKey();
+        Going known = going.get(key);
+        if (kind.equals(NotificationKind.LIVE) || kind.equals(NotificationKind.PLAYER)) {
+            // Some change many times a second. The last change always goes out.
+            int pace = kind.equals(NotificationKind.PLAYER) ? PLAYER_PACE : LIVE_PACE;
+            long early = known == null || !kind.equals(known.kind) ? 0 : known.toldAt + pace - SystemClock.uptimeMillis();
+            if (early > 0) {
+                if (known.waiting == null) main.postDelayed(() -> tellLast(key), early);
+                known.waiting = posted;
+                return;
+            }
+        }
+        take(posted, kind);
+    }
+
+    private void tellLast(String key) {
+        Going known = going.get(key);
+        StatusBarNotification last = known == null ? null : known.waiting;
+        if (last != null) take(last, kindOf(last));
+    }
+
+    /** Tells of everything that goes on again, for a PC that just asked. */
+    static void tellWhatGoesOn() {
+        LumenNotifications service = connected;
+        if (service == null) return;
+        try {
+            StatusBarNotification[] all = service.getActiveNotifications();
+            if (all == null) return;
+            for (StatusBarNotification posted : all) {
+                String kind = kindOf(posted);
+                if ((posted.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0 && !kind.equals(NotificationKind.PLAIN)) service.take(posted, kind);
+            }
+        } catch (RuntimeException e) {
+            Log.i(TAG, "Android does not say what goes on");
+        }
+    }
+
+    private static String kindOf(StatusBarNotification posted) {
+        Notification notification = posted.getNotification();
+        Bundle extras = notification.extras;
+        boolean ongoing = posted.isOngoing() || !posted.isClearable();
+        int percent = percentOf(extras);
+        return NotificationKind.of(notification.category, extras.getString(Notification.EXTRA_TEMPLATE), extras.getInt("android.callType"), ongoing,
+            notification.fullScreenIntent != null, extras.containsKey(Notification.EXTRA_MEDIA_SESSION), percent >= -1 && (ongoing || percent < 100),
+            extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER));
+    }
+
+    private static int percentOf(Bundle extras) {
+        return NotificationKind.percent(extras.getInt(Notification.EXTRA_PROGRESS), extras.getInt(Notification.EXTRA_PROGRESS_MAX),
+            extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE));
+    }
+
+    private void take(StatusBarNotification posted, String kind) {
+        Notification notification = posted.getNotification();
+        Bundle extras = notification.extras;
+        String app = posted.getPackageName();
+        String appName = labelOf(app);
+        int wanted = Bridge.notificationWanted(app, appName);
+        String key = posted.getKey();
+        boolean plain = kind.equals(NotificationKind.PLAIN);
+        boolean ongoing = posted.isOngoing() || !posted.isClearable();
+        Going known = going.get(key);
+        // Nobody gets this kind. One that was of another kind before has to end there, so Rust hears of it.
+        int bit = kind.equals(NotificationKind.RINGING) ? Bridge.WANTS_CALLS : Bridge.WANTS_LIVE;
+        if (!plain && (wanted & bit) == 0 && (known == null || kind.equals(known.kind))) {
+            shown.putIfAbsent(key, 0L);
+            return;
+        }
+        if (plain) {
+            going.remove(key);
+        } else {
+            Going now = new Going();
+            now.kind = kind;
+            now.toldAt = SystemClock.uptimeMillis();
+            going.put(key, now);
+        }
+        // It only says that something runs, which goes to no PC. What went on before is over.
+        if (plain && ongoing) {
+            shown.putIfAbsent(key, 0L);
+            if (known != null) worker.execute(() -> Bridge.notificationRemoved(key));
+            return;
+        }
         Long passedOn = shown.get(key);
         boolean update = passedOn != null;
         CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
@@ -85,31 +195,101 @@ public class LumenNotifications extends NotificationListenerService {
         } else {
             shown.put(key, 0L);
         }
-        boolean ongoing = posted.isOngoing() || !posted.isClearable();
+        if (kind.equals(NotificationKind.PLAYER) && title == null) {
+            MediaMetadata playing = NotificationPictures.playing(this, extras);
+            if (playing != null) {
+                title = playing.getText(MediaMetadata.METADATA_KEY_TITLE);
+                if (text == null) text = playing.getText(MediaMetadata.METADATA_KEY_ARTIST);
+            }
+        }
         Ranking ranking = rankingOf(key);
         boolean isPrivate = isPrivate(notification, ranking);
         // A chat updated with no new message from someone else (say, the person's own reply) makes no sound.
         boolean silent = nothingNew || isSilent(notification, ranking, update);
-        Notification.Action[] actions = notification.actions == null ? new Notification.Action[0] : notification.actions;
-        String[] titles = new String[actions.length];
-        boolean[] replies = new boolean[actions.length];
-        for (int i = 0; i < actions.length; i++) {
-            titles[i] = actions[i].title == null ? "" : actions[i].title.toString();
-            RemoteInput[] inputs = actions[i].getRemoteInputs();
-            replies[i] = inputs != null && inputs.length > 0;
+        List<Button> buttons = buttonsOf(notification);
+        String[] titles = new String[buttons.size()];
+        boolean[] replies = new boolean[buttons.size()];
+        String[] roles = new String[buttons.size()];
+        for (int i = 0; i < buttons.size(); i++) {
+            titles[i] = str(buttons.get(i).title);
+            replies[i] = buttons.get(i).takesText();
+            roles[i] = buttons.get(i).role;
         }
-        String app = posted.getPackageName();
         maybeSendScreenshot(posted, notification, extras, ranking, app);
-        byte[] icon = null;
-        if (iconsGiven.add(app)) icon = iconOf(app);
-        Bridge.notificationPosted(key, app, labelOf(app), str(title), str(text), posted.getPostTime(),
-            isPrivate, silent, ongoing, titles, replies, icon);
+        // What counts the time, such as a call, says since when. A timer counts towards a time that is yet to come.
+        boolean since = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && notification.when > 0 && notification.when < posted.getPostTime();
+        long time = since ? notification.when : posted.getPostTime();
+        String named = str(title);
+        String said = str(text);
+        String about = str(extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+        int percent = percentOf(extras);
+        boolean newApp = iconsGiven.add(app);
+        boolean pictures = (wanted & Bridge.WANTS_PICTURES) != 0;
+        worker.execute(() -> {
+            byte[] icon = newApp ? iconOf(app) : null;
+            byte[][] signs = new byte[buttons.size()][];
+            if (pictures && kind.equals(NotificationKind.PLAYER)) {
+                for (int i = 0; i < signs.length; i++) signs[i] = NotificationPictures.button(this, buttons.get(i).icon);
+            }
+            byte[] avatar = pictures ? NotificationPictures.avatar(this, notification, kind) : null;
+            byte[] picture = pictures && plain ? NotificationPictures.shown(this, notification) : null;
+            Bridge.notificationPosted(key, app, appName, named, said, time, isPrivate, silent, ongoing, titles, replies, icon,
+                kind, about, percent, roles, signs, avatar, picture);
+        });
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification removed) {
-        shown.remove(removed.getKey());
-        Bridge.notificationRemoved(removed.getKey());
+        String key = removed.getKey();
+        shown.remove(key);
+        going.remove(key);
+        // After what is still on its way there.
+        worker.execute(() -> Bridge.notificationRemoved(key));
+    }
+
+    /** A button of a notification: one of its own, or one that Android adds to a call. */
+    private static final class Button {
+        final CharSequence title;
+        final PendingIntent intent;
+        final String role;
+        final Icon icon;
+        final RemoteInput[] inputs;
+
+        Button(CharSequence title, PendingIntent intent, String role, Icon icon, RemoteInput[] inputs) {
+            this.title = title;
+            this.intent = intent;
+            this.role = role;
+            this.icon = icon;
+            this.inputs = inputs;
+        }
+
+        boolean takesText() {
+            return inputs != null && inputs.length > 0;
+        }
+    }
+
+    /** The buttons, in an order that stays the same: a PC tells which one was pressed by its place. */
+    private static List<Button> buttonsOf(Notification notification) {
+        List<Button> buttons = new ArrayList<>();
+        // CallStyle keeps its own buttons apart. They may be among the others too.
+        PendingIntent decline = NotificationPictures.parcelable(notification.extras, "android.declineIntent", PendingIntent.class);
+        PendingIntent hangUp = NotificationPictures.parcelable(notification.extras, "android.hangUpIntent", PendingIntent.class);
+        PendingIntent answer = NotificationPictures.parcelable(notification.extras, "android.answerIntent", PendingIntent.class);
+        Set<PendingIntent> known = new HashSet<>();
+        for (Notification.Action action : notification.actions == null ? new Notification.Action[0] : notification.actions) {
+            PendingIntent intent = action.actionIntent;
+            String role = "";
+            if (intent != null) {
+                known.add(intent);
+                if (intent.equals(answer) || action.getSemanticAction() == Notification.Action.SEMANTIC_ACTION_CALL) role = "answer";
+                if (intent.equals(decline) || intent.equals(hangUp)) role = "end";
+            }
+            buttons.add(new Button(action.title, intent, role, action.getIcon(), action.getRemoteInputs()));
+        }
+        if (decline != null && known.add(decline)) buttons.add(new Button("Decline", decline, "end", null, null));
+        if (hangUp != null && known.add(hangUp)) buttons.add(new Button("Hang up", hangUp, "end", null, null));
+        if (answer != null && known.add(answer)) buttons.add(new Button("Answer", answer, "answer", null, null));
+        return buttons;
     }
 
     /** Forwards screenshots from system screenshot notifications when clipboard sync is enabled. */
@@ -138,23 +318,11 @@ public class LumenNotifications extends NotificationListenerService {
 
     private static Icon pictureIconOf(Bundle extras) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
-        }
-        return legacyParcelable(extras, Notification.EXTRA_PICTURE_ICON, Icon.class);
+        return NotificationPictures.parcelable(extras, Notification.EXTRA_PICTURE_ICON, Icon.class);
     }
 
     private static Bitmap pictureBitmapOf(Bundle extras) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
-        }
-        return legacyParcelable(extras, Notification.EXTRA_PICTURE, Bitmap.class);
-    }
-
-    @SuppressWarnings("deprecation")
-    private static <T extends Parcelable> T legacyParcelable(Bundle extras, String key, Class<T> type) {
-        Parcelable value = extras.getParcelable(key);
-        return type.isInstance(value) ? type.cast(value) : null;
+        return NotificationPictures.parcelable(extras, Notification.EXTRA_PICTURE, Bitmap.class);
     }
 
     static void dismiss(String key) {
@@ -167,19 +335,18 @@ public class LumenNotifications extends NotificationListenerService {
         if (service == null) return;
         StatusBarNotification posted = service.find(key);
         if (posted == null) return;
-        Notification.Action[] actions = posted.getNotification().actions;
-        if (actions == null || index < 0 || index >= actions.length) return;
-        Notification.Action action = actions[index];
+        List<Button> buttons = buttonsOf(posted.getNotification());
+        if (index < 0 || index >= buttons.size() || buttons.get(index).intent == null) return;
+        Button button = buttons.get(index);
         try {
-            RemoteInput[] inputs = action.getRemoteInputs();
-            if (hasReply && inputs != null && inputs.length > 0) {
+            if (hasReply && button.takesText()) {
                 Intent intent = new Intent();
                 Bundle results = new Bundle();
-                for (RemoteInput input : inputs) results.putCharSequence(input.getResultKey(), reply);
-                RemoteInput.addResultsToIntent(inputs, intent, results);
-                action.actionIntent.send(service, 0, intent);
+                for (RemoteInput input : button.inputs) results.putCharSequence(input.getResultKey(), reply);
+                RemoteInput.addResultsToIntent(button.inputs, intent, results);
+                button.intent.send(service, 0, intent);
             } else {
-                action.actionIntent.send();
+                button.intent.send();
             }
         } catch (PendingIntent.CanceledException e) {
             Log.i(TAG, "The notification's button is gone");

@@ -313,11 +313,15 @@ fn notifications(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64,
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Show private content", detail, settings.notification_sensitive, enabled) {
         change(action, move |settings| settings.notification_sensitive = on);
     }
+    let detail = "Also send what goes on for a while: calls and alarms as they ring, music, downloads and timers, with their buttons.";
+    if let Some(on) = card.icon(&icons::PHONE, false).switch(ui, "live", "Calls, music and downloads", detail, settings.notification_live, enabled) {
+        change(action, move |settings| settings.notification_live = on);
+    }
     card.end(ui);
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
-    page.note(ui, "Ongoing notifications, such as a music player's, and Lumen's own are never sent.", theme::FAINT);
+    page.note(ui, "Lumen's own notifications and those of apps that only say they are running are never sent.", theme::FAINT);
 }
 
 fn apps(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {

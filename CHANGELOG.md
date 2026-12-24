@@ -4,8 +4,17 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Lumen draws the phone's notifications itself, on cards in its own style in a corner of the screen: with who a message is from, the photo it shows, its buttons and a reply box. They don't take the keyboard from what you are doing. Under **Notifications** in the desktop app you choose the corner and how long they stay, or go back to Windows' own. While the PC is locked, Do not disturb is on or a screen reader runs, Windows' own are used by themselves. On Linux your desktop's own notifications stay the usual ones; under X11 you can switch to Lumen's.
+- Calls and alarms show on the PC while they ring, to take or stop from there.
+- What goes on on the phone, such as music, a download, a timer or a call, shows in the menu at Lumen's icon, with its buttons and how far along it is.
+- The menu at Lumen's icon is new: each phone with its battery and buttons for its screen, the PC's sound and ringing it, what goes on on it, and its notifications, to answer, close or clear. Its bell keeps notifications from popping up until you press it again or Lumen quits. On Linux, the desktop's own menu has the same things in it; under X11 the middle button opens Lumen's.
+- **Calls, music and downloads** under **Settings > Notifications** on the phone, to keep all of those on the phone. The desktop app has switches for pictures, for calls, and for the rest.
+
 ### Changed
 
+- Apps' icons in notifications are sharper.
 - The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.
 - The setup window, the list of phones while one shares its screen, and a window that waits for its phone need less of the processor too.
 

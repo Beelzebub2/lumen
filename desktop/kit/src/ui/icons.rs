@@ -66,6 +66,7 @@ pub const ARROW_BACK: Icon = Icon(&[Path("M19.5 12h-15M10.5 6l-6 6 6 6")], 24.0)
 pub const CHECK: Icon = Icon(&[Path("M5.4 12.6l4.35 4.35 8.85-9.6")], 24.0);
 pub const SETTINGS: Icon = Icon(&[Path("M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"), Circle { x: 16.0, y: 7.5, r: 2.5 }, Circle { x: 10.0, y: 16.5, r: 2.5 }], 24.0);
 pub const BELL: Icon = Icon(&[Path("M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"), Path("M10 21h4")], 24.0);
+pub const BELL_OFF: Icon = Icon(&[Path("M8 6.6a6 6 0 0 1 10 4.4v4M15.5 18.5h-11l1.5-2V11"), Path("M10 21h4"), Path("M4 4l16 16")], 24.0);
 pub const APPS: Icon = Icon(&[
     Round { x: 4.5, y: 4.5, w: 6.0, h: 6.0, r: 1.8 },
     Round { x: 13.5, y: 4.5, w: 6.0, h: 6.0, r: 1.8 },

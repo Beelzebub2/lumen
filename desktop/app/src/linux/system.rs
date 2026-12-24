@@ -15,6 +15,9 @@ pub const TRAY: &str = "system tray";
 /// What happens to text a phone sends, besides being copied.
 pub const RECEIVED_TEXT: &str = "Text the phone marks as sensitive is kept out of clipboard histories.";
 
+/// What Lumen's own notifications are, next to the system's.
+pub const CARDS: &str = "With pictures, calls and replies. Off leaves them to your desktop. On, they also show while the desktop is set to not disturb you.";
+
 /// Gets the desktop's own wishes ready before the first window opens.
 pub fn prepare() {
     // The portal answers for every desktop; one that does not know the setting wants animations.
@@ -144,6 +147,39 @@ fn full_screen() -> Result<bool, Box<dyn std::error::Error>> {
         Some(&window) if window != 0 => Ok(property(window, state, AtomEnum::ATOM)?.contains(&covers)),
         _ => Ok(false),
     }
+}
+
+/// Whether the person wants no notifications now. Desktops each have their own way to say so; Lumen's cards, which are
+/// off here until the person turns them on, do not follow it, and the settings say that.
+pub fn do_not_disturb() -> bool {
+    false
+}
+
+/// Whether a screen reader runs, which reads the desktop's own notifications out loud. Cards are off here until the
+/// person turns them on, so that is their choice.
+pub fn reads_aloud() -> bool {
+    false
+}
+
+/// Plays the desktop's sound for a new message, when it has one.
+pub fn chime() {
+    use gstreamer::prelude::*;
+    const NAME: &str = "sounds/freedesktop/stereo/message-new-instant.oga";
+    let shared = xdg("XDG_DATA_HOME", ".local/share").into_iter().chain(["/usr/local/share".into(), "/usr/share".into()]);
+    let Some(sound) = shared.map(|dir: PathBuf| dir.join(NAME)).find(|file| file.is_file()) else { return };
+    let play = move || -> Result<(), Box<dyn std::error::Error>> {
+        let player = gstreamer::ElementFactory::make("playbin").property("uri", url::Url::from_file_path(&sound).map_err(|()| "no address")?.as_str()).build()?;
+        player.set_state(gstreamer::State::Playing)?;
+        let over = [gstreamer::MessageType::Eos, gstreamer::MessageType::Error];
+        player.bus().ok_or("no bus")?.timed_pop_filtered(gstreamer::ClockTime::from_seconds(5), &over);
+        player.set_state(gstreamer::State::Null)?;
+        Ok(())
+    };
+    std::thread::spawn(move || {
+        if let Err(error) = play() {
+            log::debug!("No sound for a notification: {error}");
+        }
+    });
 }
 
 /// Whether windows can be kept on top of others here.

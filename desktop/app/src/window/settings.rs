@@ -8,7 +8,7 @@ use egui::{pos2, vec2, Color32, Rect, Ui};
 use super::{Request, View};
 use crate::shared::Shared;
 use crate::start::Status;
-use crate::store::{self, Settings};
+use crate::store::{self, Corner, Settings};
 use crate::system;
 use crate::ui::ago;
 use crate::ui::form::{Card, Page};
@@ -69,6 +69,28 @@ impl Pages {
         }
         card.end(ui);
         let on = settings.link && settings.notifications;
+
+        if view.floats {
+            page.space(ui, 22.0);
+            page.subheading(ui, "How they look");
+            self.cards(ui, page, &settings, on, requests);
+        }
+
+        page.space(ui, 22.0);
+        page.subheading(ui, "What comes over");
+        let mut card = Card::begin(ui, page);
+        let pictures = "Who a message is from, and photos sent to you.";
+        if let Some(value) = card.switch(ui, "pictures", "Pictures", pictures, settings.notification_pictures && settings.notification_text, on && settings.notification_text) {
+            self.change(requests, |settings| settings.notification_pictures = value);
+        }
+        if let Some(value) = card.switch(ui, "calls", "Calls and alarms", "While they ring, to take or stop them from here.", settings.notification_calls, on) {
+            self.change(requests, |settings| settings.notification_calls = value);
+        }
+        let live = format!("Listed at Lumen's icon in the {}, with their buttons and how far along they are.", system::TRAY);
+        if let Some(value) = card.switch(ui, "live", "Music, downloads, timers and calls under way", &live, settings.notification_live, on) {
+            self.change(requests, |settings| settings.notification_live = value);
+        }
+        card.end(ui);
 
         page.space(ui, 22.0);
         page.subheading(ui, "Privacy");
@@ -150,6 +172,27 @@ impl Pages {
         };
         if card.button(ui, "clear", &count, "Kept in memory only, and forgotten when Lumen quits.", "Clear", view.history > 0) {
             requests.push(Request::ClearNotifications);
+        }
+        card.end(ui);
+    }
+
+    /// Who draws notifications, and where and how long Lumen's own show.
+    fn cards(&self, ui: &mut Ui, page: &Page, settings: &Settings, on: bool, requests: &mut Vec<Request>) {
+        let mut card = Card::begin(ui, page);
+        if let Some(value) = card.switch(ui, "cards", "Lumen's own notifications", system::CARDS, settings.cards, on) {
+            self.change(requests, |settings| settings.cards = value);
+        }
+        let on = on && settings.cards;
+        let corners = ["Top left", "Top right", "Bottom left", "Bottom right"];
+        let corner = Corner::ALL.iter().position(|corner| *corner == settings.card_corner).unwrap_or_default();
+        if let Some(picked) = card.choice(ui, "corner", "Where they show", "", &corners, corner, on) {
+            self.change(requests, |settings| settings.card_corner = Corner::ALL[picked]);
+        }
+        const STAY: [(u16, &str); 4] = [(4, "4 seconds"), (7, "7 seconds"), (15, "15 seconds"), (0, "Until closed")];
+        let stay = STAY.iter().position(|(seconds, _)| *seconds == settings.card_seconds).unwrap_or(1);
+        let detail = "They wait while the pointer is on them. Calls stay for as long as they ring.";
+        if let Some(picked) = card.choice(ui, "stay", "How long they stay", detail, &STAY.map(|(_, label)| label), stay, on) {
+            self.change(requests, |settings| settings.card_seconds = STAY[picked].0);
         }
         card.end(ui);
     }
