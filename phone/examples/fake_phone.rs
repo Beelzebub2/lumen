@@ -9,7 +9,9 @@
 //! file in its Download folder.
 //!
 //! With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it says it shares
-//! its screen, though there is no picture to open. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it copies that
+//! its screen, though there is no picture to open. With FAKE_PHONE_SCREEN set to H.264 files, it shares those, one after
+//! the other and again, at 30 pictures a second and with a tone. Give them a delimiter before each picture:
+//! `ffmpeg -i in.mp4 -an -c:v libx264 -bf 0 -g 30 -bsf:v h264_metadata=aud=insert screen.h264`. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it copies that
 //! picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc". FAKE_PHONE_FOLDER
 //! is the folder that stands in for its storage, a new one unless set. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
 //! `Look`) say what it looks like.
@@ -22,13 +24,17 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use lumen::data;
+use lumen::peer::{Frame as Encoded, Happening, Peer, Rates};
 use lumen::pretend::Pretend;
+use lumen_kit::sound::{Encoder, Layout};
 use lumen_link::message::{features, Action, Call, CallAction, CallState, Clip, Hello, Media, MediaAction, Notification, Player, Status};
 use lumen_link::{link_key, Hand, Message, PhoneHandshake};
+use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as Frame;
+use tokio_tungstenite::WebSocketStream;
 
 #[tokio::main]
 async fn main() {
@@ -106,6 +112,71 @@ impl Song {
     }
 }
 
+/// Shares the pictures in the files, separated by commas, with a viewer.
+async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: &str) -> Result<(), String> {
+    let text = |error: tokio_tungstenite::tungstenite::Error| error.to_string();
+    let hello = ws.next().await.ok_or("the viewer left")?.map_err(text)?;
+    println!("a viewer: {}", hello.to_text().unwrap_or_default().split(',').next().unwrap_or_default());
+    let mut pictures: Vec<Arc<[u8]>> = Vec::new();
+    for file in files.split(',') {
+        let data = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
+        let mut starts: Vec<usize> = (0..data.len().saturating_sub(4)).filter(|&at| data[at..at + 4] == [0, 0, 0, 1] && data[at + 4] & 0x1f == 9).collect();
+        starts.push(data.len());
+        pictures.extend(starts.windows(2).map(|range| Arc::from(&data[range[0]..range[1]])));
+    }
+    let welcome = json!({ "type": "welcome", "device": name, "id": id, "codec": "H.264", "sound": true, "saved": true });
+    ws.send(Frame::text(welcome.to_string())).await.map_err(text)?;
+    let rates = Rates { min: 4_000_000, start: 20_000_000, max: 40_000_000 };
+    let (mut peer, offer) = Peer::new(&[std::net::Ipv4Addr::LOCALHOST.into()], true, rates).await?;
+    ws.send(Frame::text(offer.to_string())).await.map_err(text)?;
+    let mut encoder = Encoder::new(Layout::Stereo, 128_000).ok_or("no Opus encoder")?;
+    let (start, mut shown, mut heard) = (tokio::time::Instant::now(), 0u64, 0u64);
+    while !peer.ended {
+        let wake = peer.drive(&mut |happening| match happening {
+            Happening::Connected => println!("the viewer watches"),
+            Happening::Keyframe => println!("the viewer asks for a key frame"),
+            Happening::Control(message) => println!("from the viewer: {message}"),
+            _ => {}
+        });
+        let picture_at = start + Duration::from_micros(shown * 1_000_000 / 30);
+        let sound_at = start + Duration::from_millis(heard * 20);
+        tokio::select! {
+            packet = peer.packets.recv() => peer.receive(packet.ok_or("no network")?),
+            message = ws.next() => match message {
+                Some(Ok(Frame::Text(message))) => {
+                    let message: serde_json::Value = serde_json::from_str(message.as_str()).map_err(|error| error.to_string())?;
+                    match message["type"].as_str() {
+                        Some("answer") => peer.accept_answer(&message)?,
+                        Some("ice") => peer.add_candidate(&message),
+                        Some("bye") => return Ok(()),
+                        _ => {}
+                    }
+                }
+                Some(Ok(Frame::Close(_))) | None => return Ok(()),
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(error.to_string()),
+            },
+            _ = tokio::time::sleep_until(picture_at) => {
+                let data = Arc::clone(&pictures[shown as usize % pictures.len()]);
+                let keyframe = (0..data.len().saturating_sub(3)).any(|at| data[at..at + 3] == [0, 0, 1] && data[at + 3] & 0x1f == 5);
+                peer.send_frame(&Encoded { data, keyframe, time_us: shown * 1_000_000 / 30 });
+                shown += 1;
+            }
+            _ = tokio::time::sleep_until(sound_at) => {
+                // Half a second of tone, and half a second of quiet.
+                let loud = if heard / 25 % 2 == 0 { 6_000.0 } else { 0.0 };
+                let samples: Vec<i16> = (0..1_920).map(|sample| (((heard * 960 + sample / 2) as f32 * 0.0576).sin() * loud) as i16).collect();
+                if let Some(packet) = encoder.encode(&samples) {
+                    peer.send_sound(&packet, heard * 960);
+                }
+                heard += 1;
+            }
+            _ = tokio::time::sleep_until(wake.into()) => peer.tick(),
+        }
+    }
+    Ok(())
+}
+
 async fn serve(
     mut stream: TcpStream,
     id: &str,
@@ -121,11 +192,15 @@ async fn serve(
     if line.starts_with("GET /info") {
         let mut buffer = vec![0u8; 4096];
         let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
-        let live = std::env::var_os("FAKE_PHONE_LIVE").is_some();
+        let live = std::env::var_os("FAKE_PHONE_LIVE").is_some() || std::env::var_os("FAKE_PHONE_SCREEN").is_some();
         let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":{live},"link":1}}"#);
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
         return Ok(());
+    }
+    if let (true, Ok(files)) = (line.starts_with("GET /signal"), std::env::var("FAKE_PHONE_SCREEN")) {
+        let ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
+        return share(ws, id, name, &files).await;
     }
     if line.starts_with("GET /data") {
         let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;

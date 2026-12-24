@@ -12,7 +12,7 @@ use lumen_link::message::{Call, Command, Media, Offered};
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::encoder::Frame;
+use crate::peer::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;

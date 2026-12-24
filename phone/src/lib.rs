@@ -11,6 +11,7 @@ pub mod folders;
 pub mod gate;
 pub mod meter;
 pub mod net;
+pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;
 pub mod privacy;
@@ -37,8 +38,6 @@ mod encoder;
 mod jvm;
 #[cfg(target_os = "android")]
 mod link;
-#[cfg(target_os = "android")]
-mod peer;
 #[cfg(target_os = "android")]
 mod present;
 #[cfg(target_os = "android")]
