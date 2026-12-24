@@ -3,15 +3,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{pos2, vec2, Color32, Rect, Ui};
+use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
 
-use super::{Request, View};
+use super::{feed, Request, View, APART, GAP};
 use crate::shared::Shared;
 use crate::start::Status;
 use crate::store::{self, Settings};
 use crate::system;
 use crate::ui::ago;
 use crate::ui::form::{Card, Page};
+use crate::ui::icons::{self, Icon};
 use crate::ui::shell;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, Kind, Look};
@@ -20,18 +21,25 @@ use crate::update::{self, UpdateState};
 pub struct Pages {
     shared: Arc<Shared>,
     confirm_forget: bool,
+    /// The notifications page shows its options rather than the notifications.
+    options: bool,
     /// A setting the system would not take, such as starting at sign-in.
     problem: Option<String>,
 }
 
 impl Pages {
     pub fn new(shared: Arc<Shared>) -> Pages {
-        Pages { shared, confirm_forget: false, problem: None }
+        Pages { shared, confirm_forget: false, options: false, problem: None }
     }
 
     /// Another page opens: a question left unanswered here is taken back.
     pub fn leave(&mut self) {
         self.confirm_forget = false;
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn show_options(&mut self) {
+        self.options = true;
     }
 
     fn change(&self, requests: &mut Vec<Request>, change: impl FnOnce(&mut Settings)) {
@@ -45,45 +53,93 @@ impl Pages {
             return;
         }
         let mut card = Card::begin(ui, page);
-        if card.button(ui, "link-on", "Link is off", why, "Turn on", true) {
+        if card.icon(&icons::LINK, false).button(ui, "link-on", "Link is off", why, "Turn on", true) {
             self.change(requests, |settings| settings.link = true);
         }
         card.end(ui);
-        page.space(ui, 14.0);
+        page.space(ui, GAP);
     }
 
     pub fn notifications(&mut self, ui: &mut Ui, page: &Page, view: &View, requests: &mut Vec<Request>) {
+        const TALL: f32 = 38.0;
         let settings = self.shared.store.get();
-        page.heading(ui, "Notifications", "Your phone's notifications, on this PC. Reply, act on them or dismiss them from here.");
+        page.heading(ui, "Notifications", "Your phones' notifications, on this PC.");
+        let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
+        let bar = Rect::from_min_size(pos2(page.left, space.min.y), vec2(220.0, TALL));
+        if let Some(picked) = widgets::segments(ui, Id::unique("notifications-part"), bar, &["Recent", "Options"], self.options as usize, 13.5, true) {
+            self.options = picked == 1;
+        }
+        // Also those that must not show now are forgotten.
+        if !self.options && view.history > 0 {
+            let look = Look { height: TALL, ..Look::small(Kind::Ghost) };
+            let width = widgets::button_width(ui, "Clear all", &look);
+            let button = Rect::from_min_size(pos2(page.left + page.width - width, space.min.y), vec2(width, TALL));
+            if widgets::button_in(ui, button, "Clear all", &look, true).clicked() {
+                requests.push(Request::ClearNotifications);
+            }
+        }
+        page.space(ui, 16.0);
         self.link_off(ui, page, &settings, "Notifications come from linked phones.", requests);
+        if self.options {
+            self.notification_options(ui, page, view, &settings, requests);
+        } else {
+            self.recent(ui, page, view, &settings, requests);
+        }
+    }
+
+    /// The notifications themselves.
+    fn recent(&self, ui: &mut Ui, page: &Page, view: &View, settings: &Settings, requests: &mut Vec<Request>) {
+        if settings.link && !settings.notifications {
+            let mut card = Card::begin(ui, page);
+            if card.icon(&icons::BELL, false).button(ui, "notifications-on", "Notifications are off", "Your phones send none to this PC.", "Turn on", true) {
+                self.change(requests, |settings| settings.notifications = true);
+            }
+            card.end(ui);
+            return;
+        }
+        if view.feed.is_empty() {
+            let detail = match (view.history, settings.phones.is_empty()) {
+                (1.., _) => "The ones Lumen has must not show now: you muted their apps, or this PC is shown on a phone.",
+                (_, true) => "Add a phone, and its notifications show up here.",
+                _ => "Your phones' notifications show up here.",
+            };
+            feed::nothing(ui, page, "Nothing new", detail);
+        } else {
+            let several = settings.phones.len() > 1;
+            let name = |phone: &str| {
+                let linked = view.links.get(phone).and_then(|link| link.hello.as_ref()).map(|hello| hello.name.clone());
+                linked.or_else(|| settings.phones.get(phone).map(|saved| saved.name.clone())).filter(|name| several && !name.is_empty())
+            };
+            feed::list(ui, page, view.feed.iter(), name, requests);
+        }
+        page.note(ui, "Kept in memory only, and forgotten when Lumen quits.", FAINT);
+    }
+
+    fn notification_options(&self, ui: &mut Ui, page: &Page, view: &View, settings: &Settings, requests: &mut Vec<Request>) {
         let mut card = Card::begin(ui, page);
-        if let Some(on) = card.switch(
-            ui,
-            "notifications",
-            "Show phone notifications",
-            "The phone sends them only while this is on, and only for apps it allows in its own Lumen settings.",
-            settings.notifications,
-            settings.link,
-        ) {
+        let detail = "The phone sends them only while this is on, and only for apps it allows in its own Lumen settings.";
+        if let Some(on) = card.icon(&icons::BELL, settings.notifications).switch(ui, "notifications", "Show phone notifications", detail, settings.notifications, settings.link) {
             self.change(requests, |settings| settings.notifications = on);
         }
         card.end(ui);
         let on = settings.link && settings.notifications;
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "Privacy");
         let mut card = Card::begin(ui, page);
-        let rows: [(&str, &str, &str, bool, fn(&mut Settings, bool)); 7] = [
-            ("text", "Show what they say", "Off shows only which app a notification is from.", settings.notification_text, |s, v| s.notification_text = v),
+        let rows: [(&'static Icon, &str, &str, &str, bool, fn(&mut Settings, bool)); 7] = [
+            (&icons::KEYBOARD, "text", "Show what they say", "Off shows only which app a notification is from.", settings.notification_text, |s, v| s.notification_text = v),
             (
+                &icons::SHIELD,
                 "sensitive",
                 "Show sensitive notifications",
                 "Private messages and one-time codes, when the phone allows sending them.",
                 settings.notification_sensitive,
                 |s, v| s.notification_sensitive = v,
             ),
-            ("locked", "Hide what they say while this PC is locked", "The lock screen shows only the app's name.", settings.hide_when_locked, |s, v| s.hide_when_locked = v),
+            (&icons::DESKTOP, "locked", "Hide what they say while this PC is locked", "The lock screen shows only the app's name.", settings.hide_when_locked, |s, v| s.hide_when_locked = v),
             (
+                &icons::FULLSCREEN,
                 "busy",
                 "Stay quiet while presenting or in full screen",
                 "Nothing pops up during a presentation, a game or a full-screen video.",
@@ -91,14 +147,16 @@ impl Pages {
                 |s, v| s.quiet_when_busy = v,
             ),
             (
+                &icons::PRESENT,
                 "presenting",
                 "Stay quiet while this PC is shown on a phone",
                 "So nothing private appears on the phone's screen.",
                 settings.quiet_when_presenting,
                 |s, v| s.quiet_when_presenting = v,
             ),
-            ("sound", "Play a sound", "Silent phone notifications stay silent.", settings.notification_sound, |s, v| s.notification_sound = v),
+            (&icons::SPEAKER, "sound", "Play a sound", "Silent phone notifications stay silent.", settings.notification_sound, |s, v| s.notification_sound = v),
             (
+                &icons::PHONE,
                 "mirror",
                 "Dismiss on the phone too",
                 "Closing a notification here closes it on the phone.",
@@ -106,14 +164,14 @@ impl Pages {
                 |s, v| s.mirror_dismissals = v,
             ),
         ];
-        for (id, title, detail, value, set) in rows {
-            if let Some(value) = card.switch(ui, id, title, detail, value, on) {
+        for (icon, id, title, detail, value, set) in rows {
+            if let Some(value) = card.icon(icon, false).switch(ui, id, title, detail, value, on) {
                 self.change(requests, |settings| set(settings, value));
             }
         }
         card.end(ui);
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "Apps");
         let mut apps = view.apps.clone();
         for (app, name) in &settings.muted_apps {
@@ -139,19 +197,6 @@ impl Pages {
             }
             card.end(ui);
         }
-
-        page.space(ui, 22.0);
-        page.subheading(ui, "This session");
-        let mut card = Card::begin(ui, page);
-        let count = match view.history {
-            0 => "No notifications yet".to_string(),
-            1 => "1 notification".to_string(),
-            count => format!("{count} notifications"),
-        };
-        if card.button(ui, "clear", &count, "Kept in memory only, and forgotten when Lumen quits.", "Clear", view.history > 0) {
-            requests.push(Request::ClearNotifications);
-        }
-        card.end(ui);
     }
 
     pub fn clipboard(&mut self, ui: &mut Ui, page: &Page, requests: &mut Vec<Request>) {
@@ -159,17 +204,17 @@ impl Pages {
         page.heading(ui, "Clipboard", "Copy on one, paste on the other.");
         self.link_off(ui, page, &settings, "The clipboard is shared with linked phones.", requests);
         let mut card = Card::begin(ui, page);
-        if let Some(on) = card.switch(ui, "clipboard", "Share the clipboard", "Copied text and pictures go between this PC and linked phones.", settings.clipboard, settings.link) {
+        if let Some(on) = card.icon(&icons::CLIPBOARD, settings.clipboard).switch(ui, "clipboard", "Share the clipboard", "Copied text and pictures go between this PC and linked phones.", settings.clipboard, settings.link) {
             self.change(requests, |settings| settings.clipboard = on);
         }
         card.end(ui);
         let on = settings.link && settings.clipboard;
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         let mut card = Card::begin(ui, page);
-        if let Some(value) = card.switch(ui, "send", "Send what you copy on this PC", "Text up to 256 KB, and pictures. Large pictures are shrunk.", settings.clipboard_send, on) {
+        if let Some(value) = card.icon(&icons::DESKTOP, false).switch(ui, "send", "Send what you copy on this PC", "Text up to 256 KB, and pictures. Large pictures are shrunk.", settings.clipboard_send, on) {
             self.change(requests, |settings| settings.clipboard_send = value);
         }
-        if let Some(value) = card.switch(
+        if let Some(value) = card.icon(&icons::PHONE, false).switch(
             ui,
             "receive",
             "Receive what you copy on a phone",
@@ -179,7 +224,7 @@ impl Pages {
         ) {
             self.change(requests, |settings| settings.clipboard_receive = value);
         }
-        if let Some(value) = card.switch(
+        if let Some(value) = card.icon(&icons::SHIELD, false).switch(
             ui,
             "secret",
             "Never send copied passwords",
@@ -201,7 +246,7 @@ impl Pages {
         let settings = self.shared.store.get();
         page.heading(ui, "Screen and sound", "How a phone's screen opens on this PC.");
         let mut card = Card::begin(ui, page);
-        if let Some(on) = card.switch(
+        if let Some(on) = card.icon(&icons::POINTER, settings.control).switch(
             ui,
             "control",
             "Control phones from this PC",
@@ -211,10 +256,10 @@ impl Pages {
         ) {
             self.change(requests, |settings| settings.control = on);
         }
-        if let Some(on) = card.switch(ui, "stats", "Show statistics", "Frame rate, bitrate and delay, over the picture.", settings.stats, true) {
+        if let Some(on) = card.icon(&icons::STATS, false).switch(ui, "stats", "Show statistics", "Frame rate, bitrate and delay, over the picture.", settings.stats, true) {
             self.change(requests, |settings| settings.stats = on);
         }
-        if let Some(on) = card.switch(ui, "muted", "Play the phone's sound", "Its music, videos and games, on this PC.", !settings.muted, true) {
+        if let Some(on) = card.icon(&icons::SPEAKER, !settings.muted).switch(ui, "muted", "Play the phone's sound", "Its music, videos and games, on this PC.", !settings.muted, true) {
             self.change(requests, |settings| settings.muted = !on);
         }
         let mut volume = settings.volume as f32 / 100.0;
@@ -226,13 +271,30 @@ impl Pages {
     }
 
     /// Lumen itself: how it starts, its version, what it keeps, and starting over.
-    pub fn general(&mut self, ui: &mut Ui, page: &Page, view: &View, requests: &mut Vec<Request>) {
+    /// Returns true when the saved phones that share now are to open.
+    pub fn general(&mut self, ui: &mut Ui, page: &Page, view: &View, requests: &mut Vec<Request>) -> bool {
         let settings = self.shared.store.get();
-        page.heading(ui, "Settings", "How Lumen starts, what it keeps, and its version.");
+        let mut opens = false;
+        page.heading(ui, "Settings", "Your phones, how Lumen starts, and what it keeps.");
+        page.subheading(ui, "Phones");
+        let mut card = Card::begin(ui, page);
+        let detail = "Keeps notifications, the clipboard and battery in step, even when nothing is shared. Encrypted, and only on your network.";
+        if let Some(on) = card.icon(&icons::LINK, settings.link).switch(ui, "link", "Link saved phones", detail, settings.link, true) {
+            self.change(requests, |settings| settings.link = on);
+        }
+        let detail = "A phone's screen opens by itself as soon as it starts sharing.";
+        if let Some(on) = card.icon(&icons::PRESENT, false).switch(ui, "open-saved", "Open saved phones when they go live", detail, settings.open_saved, true) {
+            self.change(requests, |settings| settings.open_saved = on);
+            opens |= on;
+        }
+        card.end(ui);
+
+        page.space(ui, APART);
+        page.subheading(ui, "This PC");
         let mut card = Card::begin(ui, page);
         let starts = system::starts_at_sign_in();
         let waits = format!("It waits in the {}, so your phones stay linked.", system::TRAY);
-        if let Some(on) = card.switch(ui, "sign-in", "Start Lumen when you sign in", &waits, starts, true) {
+        if let Some(on) = card.icon(&icons::PLAY, false).switch(ui, "sign-in", "Start Lumen when you sign in", &waits, starts, true) {
             match system::set_start_at_sign_in(on) {
                 Ok(()) => {
                     self.problem = None;
@@ -241,7 +303,7 @@ impl Pages {
                 Err(error) => self.problem = Some(format!("{} did not take that change: {error}", system::NAME)),
             }
         }
-        if let Some(on) = card.switch(
+        if let Some(on) = card.icon(&icons::MOON, false).switch(
             ui,
             "background",
             "Keep Lumen running when its window is closed",
@@ -253,7 +315,7 @@ impl Pages {
         }
         if view.start.is_some() {
             let detail = "Lumen's panel stands in for Phone Link's beside Start while Lumen runs. Windows has no official way to do this, so a Windows update may stop it.";
-            if let Some(on) = card.switch(ui, "start-panel", "Show your phone in the Start menu", detail, settings.start_panel, true) {
+            if let Some(on) = card.icon(&icons::APPS, false).switch(ui, "start-panel", "Show your phone in the Start menu", detail, settings.start_panel, true) {
                 self.change(requests, |settings| settings.start_panel = on);
             }
         }
@@ -265,32 +327,32 @@ impl Pages {
             page.note(ui, &note, color);
         }
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "Version");
         let mut card = Card::begin(ui, page);
         if version(ui, page, &mut card, &view.update) {
             requests.push(Request::CheckForUpdates);
         }
-        card.text(ui, "Licence", "GPL-3.0. The Geist font is licensed under the SIL Open Font License 1.1.");
+        card.icon(&icons::INFO, false).text(ui, "Licence", "GPL-3.0. The Geist font is licensed under the SIL Open Font License 1.1.");
         card.end(ui);
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "Privacy");
         let folder = store::data_dir().unwrap_or_else(|| "Lumen's folder".into());
         let shown = |name: &str| folder.join(name).display().to_string();
         let mut card = Card::begin(ui, page);
-        card.text(ui, "No account, no cloud", "Your phone and this PC talk directly, on your own network. Nothing goes through Lumen's servers; there are none.");
-        card.text(
+        card.icon(&icons::SHIELD, false).text(ui, "No account, no cloud", "Your phone and this PC talk directly, on your own network. Nothing goes through Lumen's servers; there are none.");
+        card.icon(&icons::LINK, false).text(
             ui,
             "Encrypted between your devices",
             "Notifications and copied text travel encrypted with a key only your phone and this PC hold (ChaCha20-Poly1305).",
         );
-        card.text(ui, "Notifications and copied text", "Never written to disk on this PC. The notification list is forgotten when Lumen quits.");
-        card.text(ui, "Saved phones and these settings", &shown("settings.json"));
-        card.text(ui, "App icons from notifications", &shown("icons"));
+        card.icon(&icons::CLIPBOARD, false).text(ui, "Notifications and copied text", "Never written to disk on this PC. The notification list is forgotten when Lumen quits.");
+        card.icon(&icons::PHONE, false).text(ui, "Saved phones and these settings", &shown("settings.json"));
+        card.icon(&icons::APPS, false).text(ui, "App icons from notifications", &shown("icons"));
         card.end(ui);
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "Start over");
         let mut card = Card::begin(ui, page);
         if self.confirm_forget {
@@ -303,10 +365,11 @@ impl Pages {
                 Some(false) => self.confirm_forget = false,
                 None => {}
             }
-        } else if card.button(ui, "forget", "Forget everything", "Saved phones, settings, and this PC's identity on your phones.", "Forget…", true) {
+        } else if card.icon(&icons::CLOSE, false).button(ui, "forget", "Forget everything", "Saved phones, settings, and this PC's identity on your phones.", "Forget…", true) {
             self.confirm_forget = true;
         }
         card.end(ui);
+        opens
     }
 }
 

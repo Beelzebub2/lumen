@@ -37,6 +37,11 @@ impl Sky {
         Sky::new(wallpaper(colors))
     }
 
+    /// The sky on the way from this one to `other`.
+    pub fn towards(&self, other: &Sky, t: f32) -> Sky {
+        Sky { colors: std::array::from_fn(|index| mix(self.colors[index], other.colors[index], t)) }
+    }
+
     /// Fills `rect`, from its top edge to where the sky is gone at its bottom. `strength` runs from 0 to 1.
     pub fn paint(&self, painter: &Painter, rect: Rect, strength: f32) {
         const ACROSS: u32 = 20;

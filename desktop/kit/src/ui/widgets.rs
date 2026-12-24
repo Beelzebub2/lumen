@@ -1,5 +1,6 @@
 //! Lumen's controls: amber primary buttons, quiet buttons a tone lighter than what they stand on, icon buttons, a
-//! switch, a tick box and the tiles that stand for what a phone and a PC share. Each shows a visible amber ring while it has keyboard focus.
+//! switch, a tick box and the tiles that stand for what a phone and a PC share. Each shows a visible amber ring while
+//! it has keyboard focus.
 
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Id, Key, Mesh, Painter, Pos2, Rect,
@@ -249,6 +250,8 @@ pub struct Tile<'a> {
     pub corner: Corner,
     /// It is on: the tile is warm, and its icon amber.
     pub on: bool,
+    /// The one thing to do now: the whole tile is amber.
+    pub primary: bool,
     pub enabled: bool,
     /// Drawn for a thumb rather than a mouse.
     pub touch: bool,
@@ -266,26 +269,30 @@ pub fn tile(ui: &mut Ui, id: Id, rect: Rect, tile: &Tile) -> Option<Pressed> {
     response.widget_info(|| WidgetInfo::labeled(Role::Button, tile.enabled, format!("{}: {}", tile.title, tile.state)));
     let ctx = ui.ctx().clone();
     let on = theme::ease(ctx.animate_bool_with_time(id.with("on"), tile.on, theme::motion(0.3)));
+    let first = theme::ease(ctx.animate_bool_with_time(id.with("primary"), tile.primary, theme::motion(0.3)));
     let hover = ctx.animate_bool_with_time(id.with("hover"), tile.enabled && response.hovered(), theme::motion(0.15));
     let pressed = tile.enabled && response.is_pointer_button_down_on();
     let fade = if tile.enabled { 1.0 } else { 0.5 };
     let shape = if pressed { shrink(rect, 0.98) } else { rect };
     let painter = ui.painter();
-    let ground = mix(SURFACE, WARM, on);
-    painter.rect_filled(shape, CornerRadius::same(radius), mix(ground, mix(RAISED, mix(WARM, AMBER, 0.12), on), hover));
+    let ground = mix(mix(SURFACE, WARM, on), mix(RAISED, mix(WARM, AMBER, 0.12), on), hover);
+    painter.rect_filled(shape, CornerRadius::same(radius), mix(ground, mix(AMBER, AMBER_HOVER, hover), first));
 
     let mark = Rect::from_min_size(shape.min + vec2(pad, pad), vec2(badge, badge));
-    painter.circle_filled(mark.center(), badge / 2.0, mix(HIGH, AMBER, on).gamma_multiply(fade));
-    icons::paint(painter, Rect::from_center_size(mark.center(), vec2(icon, icon)), tile.icon, mix(TEXT, ON_AMBER, on).gamma_multiply(fade), 1.7 * icon / 24.0);
+    painter.circle_filled(mark.center(), badge / 2.0, mix(mix(HIGH, AMBER, on), ON_AMBER, first).gamma_multiply(fade));
+    let color = mix(mix(TEXT, ON_AMBER, on), AMBER, first);
+    icons::paint(painter, Rect::from_center_size(mark.center(), vec2(icon, icon)), tile.icon, color.gamma_multiply(fade), 1.7 * icon / 24.0);
 
     let width = shape.width() - 2.0 * pad;
     let short = |text: &str, font: FontId, color: Color32, rows: usize| {
-        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color.gamma_multiply(fade), width);
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, width);
         job.wrap.max_rows = rows;
         painter.layout_job(job)
     };
-    let said = short(tile.state, theme::regular(state), mix(MUTED, TEXT, 0.35 * on), 2);
-    let name = short(tile.title, theme::semibold(title), TEXT, 1);
+    // What a resting tile says stays readable: it tells why it rests.
+    let said = mix(mix(MUTED, TEXT, 0.35 * on), mix(ON_AMBER, AMBER, 0.2), first).gamma_multiply(fade.max(0.85));
+    let said = short(tile.state, theme::regular(state), said, 2);
+    let name = short(tile.title, theme::semibold(title), mix(TEXT, ON_AMBER, first).gamma_multiply(fade), 1);
     let bottom = shape.max.y - pad + 1.0;
     let top = bottom - said.size().y;
     let name_at = pos2(shape.min.x + pad, top - 2.0 - name.size().y);
@@ -298,7 +305,7 @@ pub fn tile(ui: &mut Ui, id: Id, rect: Rect, tile: &Tile) -> Option<Pressed> {
         Corner::Nothing => {}
         Corner::Mark(icon) => {
             let at = Rect::from_center_size(pos2(shape.max.x - pad - badge * 0.3, mark.center().y), vec2(badge, badge) * 0.5);
-            icons::paint(ui.painter(), at, icon, mix(MUTED, AMBER, on).gamma_multiply(fade), 1.7 * at.width() / icon.view());
+            icons::paint(ui.painter(), at, icon, mix(mix(MUTED, AMBER, on), ON_AMBER, first).gamma_multiply(fade), 1.7 * at.width() / icon.view());
         }
         Corner::Switch(value) => {
             let size = if tile.touch { vec2(50.0, 30.0) } else { vec2(36.0, 20.0) };
@@ -320,6 +327,44 @@ pub fn tile(ui: &mut Ui, id: Id, rect: Rect, tile: &Tile) -> Option<Pressed> {
         result = result.or(Some(Pressed::Tile));
     }
     result
+}
+
+/// A few choices side by side in `bar`, one of them picked. Returns the one picked now, when it changed.
+pub fn segments(ui: &mut Ui, id: Id, bar: Rect, options: &[&str], current: usize, size: f32, enabled: bool) -> Option<usize> {
+    const INSET: f32 = 3.0;
+    let fade = if enabled { 1.0 } else { 0.45 };
+    let round = (bar.height() * 0.3) as u8;
+    ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
+    let cell = vec2((bar.width() - 2.0 * INSET) / options.len().max(1) as f32, bar.height() - 2.0 * INSET);
+    let place = |at: f32| Rect::from_min_size(bar.min + vec2(INSET + cell.x * at, INSET), cell);
+    // The highlight slides to the picked option.
+    let at = ui.ctx().animate_value_with_time(id.with("at"), current as f32, theme::motion(0.22));
+    ui.painter().rect_filled(place(at), CornerRadius::same(round - INSET as u8), AMBER.gamma_multiply(fade));
+    let mut picked = None;
+    for (index, option) in options.iter().enumerate() {
+        let cell = place(index as f32);
+        let response = ui.interact(cell, id.with(index), if enabled { Sense::click() } else { Sense::hover() });
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, index == current, *option));
+        // Dark on the highlight while it is there, also as it slides past.
+        let color = mix(MUTED, ON_AMBER, 1.0 - (at - index as f32).abs());
+        let font = if index == current { theme::semibold(size) } else { theme::medium(size) };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *option, font, color.gamma_multiply(fade));
+        focus_ring(ui, &response, cell, 9);
+        if enabled && response.on_hover_cursor(CursorIcon::PointingHand).clicked() && index != current {
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+/// A painter for the light around what starts at `top`. It shines past the edge of what scrolls, as far as `within`,
+/// and goes out as its source scrolls away.
+pub fn light(ui: &Ui, top: f32, within: Rect) -> Painter {
+    let mut painter = ui.painter().clone();
+    let hidden = ui.clip_rect().min.y - top;
+    painter.multiply_opacity(1.0 - (hidden / 70.0).clamp(0.0, 1.0));
+    painter.set_clip_rect(within);
+    painter
 }
 
 /// A small label on a coloured ground: an icon and a few words. Returns how wide it is.

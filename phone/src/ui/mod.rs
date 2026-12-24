@@ -402,14 +402,9 @@ fn column(left: f32, width: f32) -> Page {
     Page { left: left + (width - inner) / 2.0, width: inner, sizes: Sizes::TOUCH }
 }
 
-/// A painter for the light around what starts at `top`. It shines past the edge of what scrolls, and goes out as its
-/// source scrolls away.
+/// A painter for the light around what starts at `top`, which may shine as far as the screen's edge.
 fn light(ui: &Ui, top: f32) -> egui::Painter {
-    let mut painter = ui.painter().clone();
-    let hidden = ui.clip_rect().min.y - top;
-    painter.multiply_opacity(1.0 - (hidden / 70.0).clamp(0.0, 1.0));
-    painter.set_clip_rect(ui.ctx().content_rect());
-    painter
+    widgets::light(ui, top, ui.ctx().content_rect())
 }
 
 /// The round buttons at the top of a screen.

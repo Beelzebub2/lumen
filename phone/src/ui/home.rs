@@ -262,7 +262,7 @@ fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action:
         Rect::from_min_size(pos2(page.left, top) + at, vec2(width, height))
     };
     let put = |ui: &mut Ui, index: usize, icon, title: &str, state: &str, corner: Corner, on: bool, enabled: bool| {
-        let tile = Tile { icon, title, state, corner, on, enabled, touch: true };
+        let tile = Tile { icon, title, state, corner, on, primary: false, enabled, touch: true };
         widgets::tile(ui, Id::unique(("home-tile", index)), place(index), &tile)
     };
 

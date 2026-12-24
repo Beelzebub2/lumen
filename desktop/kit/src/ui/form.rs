@@ -384,30 +384,6 @@ impl Card {
         let text = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + height + self.sizes.above_below));
         self.paint_texts(ui, text, title_galley, detail_galley, height);
         let bar = Rect::from_min_max(pos2(rect.min.x + self.sizes.side - 2.0, text.max.y - 6.0), pos2(rect.max.x - self.sizes.side + 2.0, text.max.y - 6.0 + segments));
-        let fade = if enabled { 1.0 } else { 0.45 };
-        let round = (segments * 0.3) as u8;
-        ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
-        let count = options.len().max(1) as f32;
-        let width = (bar.width() - 6.0) / count;
-        let base = Id::unique(("choice", id));
-        // The highlight slides to the picked option.
-        let at = ui.ctx().animate_value_with_time(base.with("at"), current as f32, theme::motion(0.22));
-        let pill = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * at, bar.min.y + 3.0), vec2(width, segments - 6.0));
-        ui.painter().rect_filled(pill, CornerRadius::same(round - 3), AMBER.gamma_multiply(fade));
-        let mut picked = None;
-        for (index, option) in options.iter().enumerate() {
-            let cell = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * index as f32, bar.min.y + 3.0), vec2(width, segments - 6.0));
-            let response = ui.interact(cell, base.with(index), if enabled { Sense::click() } else { Sense::hover() });
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, index == current, *option));
-            // Dark on the highlight while it is there, also as it slides past.
-            let color = mix(MUTED, ON_AMBER, 1.0 - (at - index as f32).abs());
-            let font = if index == current { theme::semibold(self.sizes.segment) } else { theme::medium(self.sizes.segment) };
-            ui.painter().text(cell.center(), Align2::CENTER_CENTER, *option, font, color.gamma_multiply(fade));
-            widgets::focus_ring(ui, &response, cell, 9);
-            if enabled && response.clicked() && index != current {
-                picked = Some(index);
-            }
-        }
-        picked
+        widgets::segments(ui, Id::unique(("choice", id)), bar, options, current, self.sizes.segment, enabled)
     }
 }
