@@ -42,7 +42,7 @@ fn main() {
 fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let now = 1_700_000_000_000;
     let pc = |id: &str, name: &str, ago: u64| SavedPc { id: id.into(), name: name.into(), key_hash: String::new(), added_at: 1, last_seen_at: now - ago };
-    let look = Look { width: 1440, height: 3120, corner: Some(60), cutouts: vec![[665, 0, 775, 126]], colors: vec![0x6a7fb5, 0xc98a7a, 0x2b2440] };
+    let look = Look { width: 1440, height: 3120, corner: Some(60), cutouts: vec![[665, 0, 775, 126]], colors: vec![0x6a7fb5, 0xc98a7a, 0x2b2440], wallpaper: None };
     let mut fresh = View { url: Some("http://192.168.1.42:8080".into()), look: Some(look), max_fps: 120, now_ms: now, ..View::default() };
     fresh.settings.pin = "482913".into();
 
@@ -65,7 +65,8 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut shared = home.clone();
     (shared.settings.photos, shared.settings.storage, shared.settings.texts, shared.settings.calls) = (true, true, true, true);
     let asking = View { restricted_settings: true, ..shared.clone() };
-    shared.allowed = [true; 4];
+    shared.settings.wallpaper = true;
+    shared.allowed = [true; 5];
     let playing = View { speaker: Some(Speaker { id: "a".into(), name: "Desk PC".into(), speaking: Speaking::Playing }), ..home.clone() };
     let mut busy = View {
         presenting: Some("Living room".into()),
@@ -102,7 +103,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     quiet.settings.notifications = false;
 
     let away_files = away.clone();
-    use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Texts};
+    use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Shortcuts, Texts};
     vec![
         ("home-new", vec![], fresh.clone()),
         ("home", vec![], home.clone()),
@@ -137,6 +138,8 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("texts", vec![Settings, Texts], shared),
         ("texts-asking", vec![Settings, Texts], asking),
         ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
+        ("shortcuts", vec![Settings, Shortcuts], View { adds_tile: true, ..home.clone() }),
+        ("shortcuts-by-hand", vec![Settings, Shortcuts], home.clone()),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
         ("about-failed", vec![Settings, About], checked(Check::Failed)),

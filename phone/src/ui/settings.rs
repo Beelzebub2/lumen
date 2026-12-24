@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Need, Screen, Update, View, GAP, ROUND};
+use super::{change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Need, Screen, Shortcut, Update, View, GAP, ROUND};
 use crate::store::{Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -47,6 +47,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
                 Screen::Clipboard => clipboard(ui, &page, view, &mut action),
                 Screen::Files => files(ui, &page, view, &mut action),
                 Screen::Texts => texts(ui, &page, view, &mut action),
+                Screen::Shortcuts => shortcuts(ui, &page, view, &mut action),
                 Screen::About => about(ui, &page, view, &mut action),
                 Screen::Home => {}
             }
@@ -84,6 +85,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Clipboard => "Copy on one, paste on the other.",
         Screen::Files => "Send files both ways, and open what is on this phone on your PC.",
         Screen::Texts => "Text and answer calls from your PC, with this phone and its number.",
+        Screen::Shortcuts => "Use Lumen without opening it.",
     };
     if screen == Screen::About {
         return;
@@ -122,6 +124,9 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     card.end(ui);
     page.space(ui, GAP);
     let mut card = Card::begin(ui, page);
+    if card.link(ui, "shortcuts", &icons::APPS, "Shortcuts", "Widgets and a Quick Settings button") {
+        nav.open(Screen::Shortcuts, now);
+    }
     if card.link(ui, "about", &icons::INFO, "About", &about_summary(view)) {
         nav.open(Screen::About, now);
     }
@@ -475,6 +480,8 @@ fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     guarded(ui, &mut card, view, action, Need::Photos, &icons::PICTURE, ("Photos and videos", detail), settings.photos, |settings, on| settings.photos = on);
     let detail = "Linked PCs can open every folder you see in Android's Files app, copy from it and put files there. They can't delete or change any.";
     guarded(ui, &mut card, view, action, Need::Storage, &icons::FOLDER, ("All files", detail), settings.storage, |settings, on| settings.storage = on);
+    let detail = "Linked PCs show this phone with its wallpaper. Android 13 and later only allow that with access to all files, which your PCs don't get unless All files is on.";
+    guarded(ui, &mut card, view, action, Need::Wallpaper, &icons::PHONE, ("Wallpaper", detail), settings.wallpaper, |settings, on| settings.wallpaper = on);
     card.end(ui);
     link_off(ui, page, view);
 }
@@ -499,6 +506,34 @@ fn link_off(ui: &mut Ui, page: &Page, view: &View) {
     if !view.settings.link {
         page.note(ui, "Link is off, so PCs reach none of this.", theme::AMBER);
     }
+}
+
+fn shortcuts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    page.subheading(ui, "Quick Settings");
+    let mut card = Card::begin(ui, page);
+    if view.adds_tile {
+        let detail = "Go live and stop from the panel you pull down from the top.";
+        if card.icon(&icons::PRESENT, false).button(ui, "tile", "Lumen button", detail, "Add", true) {
+            *action = Some(Action::Add(Shortcut::Tile));
+        }
+    } else {
+        let detail = "Go live and stop from the panel you pull down from the top. To add it, edit the panel there and drag Lumen in.";
+        card.icon(&icons::PRESENT, false).text(ui, "Lumen button", detail);
+    }
+    card.end(ui);
+    page.space(ui, APART);
+    page.subheading(ui, "Home screen widgets");
+    let mut card = Card::begin(ui, page);
+    for (shortcut, id, icon, title, detail) in [
+        (Shortcut::Pc, "pc", &icons::DESKTOP, "Your PC", "Whether it is linked, with buttons to go live, play its sound and copy to it."),
+        (Shortcut::Share, "share", &icons::PRESENT, "Go live", "One button that starts and stops sharing."),
+        (Shortcut::Sound, "sound", &icons::SPEAKER, "PC sound", "One button that plays a linked PC's sound here."),
+    ] {
+        if card.icon(icon, false).button(ui, id, title, detail, "Add", true) {
+            *action = Some(Action::Add(shortcut));
+        }
+    }
+    card.end(ui);
 }
 
 fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
@@ -605,6 +640,7 @@ pub fn files_summary(view: &View) -> String {
             (settings.open_links, None, "links"),
             (settings.photos, Some(Need::Photos), "photos"),
             (settings.storage, Some(Need::Storage), "all files"),
+            (settings.wallpaper, Some(Need::Wallpaper), "wallpaper"),
         ],
     )
 }

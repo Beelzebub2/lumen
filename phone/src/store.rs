@@ -103,6 +103,8 @@ pub struct Settings {
     pub photos: bool,
     /// Whether linked PCs may look through the phone's folders, and put files there.
     pub storage: bool,
+    /// Whether linked PCs draw this phone with its wallpaper, and not only in its colours.
+    pub wallpaper: bool,
     /// Whether linked PCs may read and send text messages.
     pub texts: bool,
     /// Whether linked PCs hear of calls, and may answer, decline and start them.
@@ -145,6 +147,7 @@ impl Default for Settings {
             // These also need Android's permission, which Lumen asks for when they are turned on.
             photos: false,
             storage: false,
+            wallpaper: false,
             texts: false,
             calls: false,
             imported: false,
