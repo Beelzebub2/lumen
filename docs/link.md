@@ -236,9 +236,10 @@ Everything but a phone's screen is in one window, with its pages at the side:
   list.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
 - Screen and sound: control by default, statistics, the phone's sound and its volume; control what plays, and pause it
-  during a call; the phone as a remote, and its commands.
+  during a call.
 - Settings: start Lumen when you sign in, keep it running in the notification area when its window is closed, the
-  version and licences, what is stored and where, and a button that forgets every phone and setting.
+  phone as a remote and its commands, the version and licences, what is stored and where, and a button that forgets
+  every phone and setting.
 
 A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 

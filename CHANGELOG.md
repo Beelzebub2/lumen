@@ -13,7 +13,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - A **Messages** page to read and send the phone's text messages, with its contacts.
 - See who calls, and answer, decline, silence or start a call from the PC. You still talk on the phone.
 - See and control what plays on the phone from the PC, and what plays on the PC from the phone. The PC can pause its music while the phone rings or someone talks on it.
-- The phone as a remote for the PC: a touchpad, a keyboard, slides, media, and buttons for commands you set up on the PC. Off until you turn it on under **Screen and sound** on the PC.
+- The phone as a remote for the PC: a touchpad, a keyboard, slides, media, and buttons for commands you set up on the PC. Off until you turn it on under **Settings** on the PC.
 - Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
 - Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
 
