@@ -1,12 +1,11 @@
 //! The phone as Lumen's windows picture it: standing in the light of its own wallpaper, calling out while Lumen looks
 //! for it, and the digits of its PIN.
 
-use std::time::Duration;
-
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, Mesh, Painter, Rect, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::store::SavedPhone;
 use crate::ui::device::{Device, Seen};
+use crate::ui::pulse;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets;
 
@@ -40,23 +39,27 @@ pub fn standing(ui: &Ui, within: Rect, slot: Rect, device: &Device, lit: f32, sh
 /// Rings that go out from the phone in `slot`, brighter while Lumen searches. They rest without animations.
 pub fn calls(ui: &Ui, within: Rect, slot: Rect, searching: bool) {
     let light = widgets::light(ui, slot.min.y, within);
-    let ring = |out: f32, strength: f32| {
+    let (center, tall) = (slot.center(), slot.height());
+    let ring = move |out: f32, strength: f32| {
         let color = AMBER.gamma_multiply(strength);
-        let (center, tall) = (slot.center(), slot.height());
-        widgets::ring(&light, center, tall * (0.42 + 0.62 * out), |at| color.gamma_multiply((1.0 - ((at.y - center.y) / (tall * 0.7)).powi(2)).clamp(0.0, 1.0)));
+        widgets::ring_mesh(center, tall * (0.42 + 0.62 * out), |at| color.gamma_multiply((1.0 - ((at.y - center.y) / (tall * 0.7)).powi(2)).clamp(0.0, 1.0)))
     };
     if theme::motion(1.0) == 0.0 {
-        ring(0.2, 0.3);
-        ring(0.55, 0.15);
+        light.add(ring(0.2, 0.3));
+        light.add(ring(0.55, 0.15));
         return;
     }
     let strength = if searching { 0.6 } else { 0.4 };
-    let time = ui.input(|input| input.time);
-    for index in 0..3 {
-        let out = ((time / 4.2 + index as f64 / 3.0) % 1.0) as f32;
-        ring(theme::ease_out(out), strength * (1.0 - out) * (out * 8.0).min(1.0));
-    }
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    // As far as the rings get, and never just the clip of what is drawn before and after them.
+    let around = Rect::from_center_size(center, Vec2::splat(2.0 * (tall * 1.04 + 2.0))).intersect(within.shrink(1.0));
+    pulse::mesh_in(ui, &light.with_clip_rect(around), pulse::SLOW, move |time| {
+        let mut mesh = Mesh::default();
+        for index in 0..3 {
+            let out = ((time / 4.2 + index as f64 / 3.0) % 1.0) as f32;
+            mesh.append(ring(theme::ease_out(out), strength * (1.0 - out) * (out * 8.0).min(1.0)));
+        }
+        mesh
+    });
 }
 
 /// One digit of a PIN in its box, `there` as far as it came in. `edge` is how strong the box's edge is: the next one to

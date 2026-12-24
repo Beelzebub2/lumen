@@ -8,6 +8,7 @@ use egui::{
 };
 
 use super::icons::{self, Icon};
+use super::pulse;
 use super::theme::{self, *};
 
 /// How strong text that matters less is on a coloured ground, where [`MUTED`] would look dirty.
@@ -495,22 +496,25 @@ pub fn remember(ui: &mut Ui, on: &mut bool, label: &str, note: &str, width: f32)
 
 /// A 2 px amber glow sweeping along `rect` while something runs. Without animations it rests as a faint line.
 pub fn scan(ui: &Ui, rect: Rect, period: f64, width: f32) {
-    let painter = ui.painter_at(rect);
     if theme::motion(1.0) == 0.0 {
-        painter.rect_filled(rect, CornerRadius::ZERO, AMBER.gamma_multiply(0.35));
+        ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, AMBER.gamma_multiply(0.35));
         return;
     }
-    let time = ui.input(|input| input.time);
-    let phase = ((time % period) / period) as f32;
-    let travel = rect.width() * (1.0 + width) + rect.width() * width;
-    let left = rect.min.x - rect.width() * width + theme::ease_out(phase) * travel;
-    let glow = Rect::from_min_size(pos2(left, rect.min.y), vec2(rect.width() * width, rect.height()));
-    gradient_h(&painter, glow, &[(0.0, Color32::TRANSPARENT), (0.5, AMBER), (1.0, Color32::TRANSPARENT)]);
-    ui.ctx().request_repaint();
+    pulse::mesh(ui, rect, pulse::SMOOTH, move |time| {
+        let phase = ((time % period) / period) as f32;
+        let travel = rect.width() * (1.0 + width) + rect.width() * width;
+        let left = rect.min.x - rect.width() * width + theme::ease_out(phase) * travel;
+        let glow = Rect::from_min_size(pos2(left, rect.min.y), vec2(rect.width() * width, rect.height()));
+        gradient_h_mesh(glow, &[(0.0, Color32::TRANSPARENT), (0.5, AMBER), (1.0, Color32::TRANSPARENT)])
+    });
 }
 
 /// Fills `rect` with a left-to-right gradient through `stops` (position 0..1, colour).
 pub fn gradient_h(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    painter.add(gradient_h_mesh(rect, stops));
+}
+
+fn gradient_h_mesh(rect: Rect, stops: &[(f32, Color32)]) -> Mesh {
     let mut mesh = Mesh::default();
     for (index, (at, color)) in stops.iter().enumerate() {
         let x = rect.min.x + rect.width() * at;
@@ -522,7 +526,7 @@ pub fn gradient_h(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
             mesh.add_triangle(base + 1, base + 3, base + 2);
         }
     }
-    painter.add(mesh);
+    mesh
 }
 
 /// Fills `rect` with a top-to-bottom gradient through `stops`.
@@ -567,6 +571,11 @@ pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
 
 /// A thin circle in the colours `color` gives for each place on it.
 pub fn ring(painter: &Painter, center: Pos2, radius: f32, color: impl Fn(Pos2) -> Color32) {
+    painter.add(ring_mesh(center, radius, color));
+}
+
+/// The triangles that [`ring`] draws, always as many.
+pub fn ring_mesh(center: Pos2, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
     const AROUND: u32 = 96;
     let mut mesh = Mesh::default();
     for step in 0..AROUND {
@@ -582,7 +591,7 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, color: impl Fn(Pos2) -
             mesh.add_triangle(here + side + 1, next + side + 1, next + side);
         }
     }
-    painter.add(mesh);
+    mesh
 }
 
 /// Fills a rounded rectangle with the colours `color` gives for each place in it, both from 0 to 1 (left to
@@ -621,17 +630,12 @@ pub fn gradient_rounded(painter: &Painter, rect: Rect, radius: f32, color: impl 
 
 /// A dot that breathes, like the live badge. Steady without animations.
 pub fn live_dot(ui: &Ui, center: Pos2, radius: f32) {
-    let alpha = if theme::motion(1.0) == 0.0 {
-        1.0
-    } else {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-        let time = ui.input(|input| input.time);
-        let phase = ((time % 1.6) / 1.6) as f32;
-        // ease-in-out between 1 and 0.35 and back.
-        let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-        1.0 - 0.65 * wave
-    };
-    ui.painter().circle_filled(center, radius, LIVE.gamma_multiply(alpha));
+    if theme::motion(1.0) == 0.0 {
+        ui.painter().circle_filled(center, radius, LIVE);
+        return;
+    }
+    // ease-in-out between 1 and 0.35 and back.
+    pulse::circle(ui, center, radius, LIVE, |time| 1.0 - 0.65 * pulse::wave(time, 1.6));
 }
 
 /// A volume slider: a thin track, amber up to the value, and a round thumb that grows a little under the

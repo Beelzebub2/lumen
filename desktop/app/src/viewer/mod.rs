@@ -26,6 +26,7 @@ use crate::scene;
 use crate::shared::Shared;
 use crate::store::is_hex;
 use crate::ui::icons::{self, Icon};
+use crate::ui::pulse;
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, IconLook, Kind, Look};
@@ -41,6 +42,8 @@ const FLOATING: Color32 = Color32::from_rgba_unmultiplied_const(26, 24, 21, 232)
 const PIN_LENGTH: usize = 6;
 /// Floating controls hide when the mouse rests this long.
 const IDLE_AFTER: Duration = Duration::from_millis(2600);
+/// How often to look whether the speakers went away.
+const SPEAKERS_EVERY: Duration = Duration::from_millis(250);
 /// After the phone says hello, the picture should follow within this long.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(20);
 const TOAST_FOR: Duration = Duration::from_millis(1800);
@@ -159,6 +162,8 @@ struct State {
     on_top: bool,
     last_activity: Instant,
     over_controls: bool,
+    /// When the floating controls hide, unless the mouse moves; none while they stay or are hidden already.
+    hide_at: Option<Instant>,
     display_hz: Option<f32>,
 
     sound: Arc<Player>,
@@ -245,6 +250,7 @@ impl Viewer {
             on_top: false,
             last_activity: Instant::now(),
             over_controls: false,
+            hide_at: None,
             display_hz: None,
             sound: Player::new(),
             output: None,
@@ -288,11 +294,17 @@ impl Viewer {
 
     pub fn draw(&mut self) {
         let window = Arc::clone(&self.shell.window);
-        self.state.update(&window);
+        let changed = self.state.update(&window);
+        let before = self.state.pictured();
         let frame = self.state.next_frame(&window);
-        let state = &mut self.state;
-        self.shell.draw(frame.as_ref(), |ui| state.ui(ui, &window));
-        if let Some(deadline) = self.state.next_deadline() {
+        // Most often only the picture is new, and the interface around it stays as it is.
+        let same = !changed && self.state.pictured() == before;
+        // The connection and the sound of a minimized window go on. Coming back is an event, which draws again.
+        if !(same && (self.shell.skip() || self.shell.draw_again(frame.as_ref()))) {
+            let state = &mut self.state;
+            self.shell.draw(frame.as_ref(), |ui| state.ui(ui, &window));
+        }
+        if let Some(deadline) = self.state.next_deadline(!self.shell.is_minimized()) {
             self.shell.repaint_at = Some(self.shell.repaint_at.map_or(deadline, |at| at.min(deadline)));
         }
     }
@@ -409,8 +421,11 @@ impl State {
         }
     }
 
-    fn update(&mut self, window: &Window) {
+    /// Takes in what happened since the last frame; returns whether the interface may look different for it.
+    fn update(&mut self, window: &Window) -> bool {
+        let mut changed = false;
         while let Ok((generation, message)) = self.messages.1.try_recv() {
+            changed = true;
             match message {
                 Message::Saved(result) => match result {
                     Ok(_) => self.toast("Screenshot saved"),
@@ -429,28 +444,35 @@ impl State {
         }
         let now = Instant::now();
         if self.retry_at.is_some_and(|at| now >= at) && !self.halted {
+            changed = true;
             self.connect();
         }
         if self.live_deadline.is_some_and(|at| now >= at) && !matches!(self.view, View::Live) {
+            changed = true;
             self.reconnect_soon();
         }
         if self.output.is_some() && self.sound.is_broken() && self.output_retry.is_none() {
             // Headphones unplugged or the default device changed: follow Windows to the new one.
+            changed = true;
             self.output = None;
             self.output_retry = Some(now + Duration::from_millis(500));
         }
         if self.presenter.as_ref().is_some_and(Presenter::is_closed) {
             // The window shown on the phone was closed.
+            changed = true;
             self.stop_presenting(true);
         }
         if self.output_retry.is_some_and(|at| now >= at) {
+            changed = true;
             self.output_retry = None;
             self.open_output();
         }
         if self.toast.as_ref().is_some_and(|(_, at)| now >= *at + TOAST_FOR + Duration::from_millis(400)) {
+            changed = true;
             self.toast = None;
         }
         if let Some(until) = self.lock_until {
+            changed = true;
             if now >= until {
                 self.lock_until = None;
                 self.lock_ended = true;
@@ -460,6 +482,7 @@ impl State {
                 self.set_gate_message(&format!("Too many wrong PINs. Try again in {remaining} s."), true);
             }
         }
+        changed
     }
 
     fn on_event(&mut self, event: Event, window: &Window) {
@@ -934,24 +957,40 @@ impl State {
         }
     }
 
-    fn next_deadline(&self) -> Option<Instant> {
+    /// What the interface around the picture depends on: whether it shows, and its size.
+    fn pictured(&self) -> (bool, Option<(u32, u32)>) {
+        (matches!(self.view, View::Live), self.frame.as_ref().map(|frame| (frame.width(), frame.height())))
+    }
+
+    /// When to look again although nothing happens; for the interface only while it is `seen`. A time that has passed
+    /// and changes nothing any more must not count: the window would draw again without end.
+    fn next_deadline(&self, seen: bool) -> Option<Instant> {
+        let live = matches!(self.view, View::Live);
         let mut deadline: Option<Instant> = None;
         let mut consider = |at: Option<Instant>| {
             if let Some(at) = at {
                 deadline = Some(deadline.map_or(at, |current| current.min(at)));
             }
         };
-        consider(self.retry_at);
-        consider(self.live_deadline);
+        consider(self.retry_at.filter(|_| !self.halted));
+        consider(self.live_deadline.filter(|_| !live));
         consider(self.lock_until.map(|until| {
             let now = Instant::now();
             let left = until.saturating_duration_since(now);
             now + Duration::from_nanos((left.as_nanos() % 1_000_000_000) as u64).max(Duration::from_millis(20))
         }));
-        consider(self.toast.as_ref().map(|(_, at)| *at + TOAST_FOR));
-        consider(self.pointer.deadline());
-        if matches!(self.view, View::Live) {
-            consider(Some(self.last_activity + IDLE_AFTER));
+        if live {
+            consider(self.output_retry);
+            if self.output.is_some() {
+                consider(Some(Instant::now() + SPEAKERS_EVERY));
+            }
+        }
+        if seen {
+            consider(self.toast.as_ref().map(|(_, at)| *at + TOAST_FOR));
+            consider(self.pointer.deadline());
+        }
+        if seen && live {
+            consider(self.hide_at);
             if self.stats_open {
                 consider(Some(Instant::now() + Duration::from_millis(500)));
             }
@@ -1040,7 +1079,6 @@ impl State {
     fn ui(&mut self, ui: &mut Ui, window: &Window) {
         let full = ui.max_rect();
         let fullscreen = window.fullscreen().is_some();
-        self.display_hz = window.current_monitor().and_then(|monitor| monitor.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
         match self.view.clone() {
             View::Gate => {
                 self.gate(ui, full);
@@ -1404,8 +1442,11 @@ impl State {
         }
         self.title_bar(ui, window, full, if dock.is_some() { 1.0 } else { shown }, dock.is_none());
         if self.stats_open {
+            let monitor = window.current_monitor();
+            self.display_hz = monitor.and_then(|monitor| monitor.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
             self.stats_panel(ui, full, fullscreen, &frame);
         }
+        self.hide_at = (dock.is_none() && !idle && !self.over_controls).then(|| self.last_activity + IDLE_AFTER);
         // Measure once a second for the statistics panel.
         self.measure();
     }
@@ -1820,15 +1861,13 @@ fn centered(painter: &egui::Painter, text: &str, font: egui::FontId, color: Colo
 
 /// The amber dot of the presenting card, breathing slowly unless animations are off.
 fn amber_dot(ui: &Ui, center: egui::Pos2, radius: f32) {
-    let wave = if theme::motion(1.0) == 0.0 {
-        0.0
-    } else {
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
-        let phase = ((ui.input(|input| input.time) % 1.6) / 1.6) as f32;
-        0.5 - 0.5 * (phase * std::f32::consts::TAU).cos()
-    };
-    ui.painter().circle_filled(center, radius + 4.0, AMBER.gamma_multiply(0.16 * (1.0 - 0.5 * wave)));
-    ui.painter().circle_filled(center, radius, AMBER.gamma_multiply(1.0 - 0.35 * wave));
+    if theme::motion(1.0) == 0.0 {
+        ui.painter().circle_filled(center, radius + 4.0, AMBER.gamma_multiply(0.16));
+        ui.painter().circle_filled(center, radius, AMBER);
+        return;
+    }
+    pulse::circle(ui, center, radius + 4.0, AMBER, |time| 0.16 * (1.0 - 0.5 * pulse::wave(time, 1.6)));
+    pulse::circle(ui, center, radius, AMBER, |time| 1.0 - 0.35 * pulse::wave(time, 1.6));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

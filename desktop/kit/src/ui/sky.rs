@@ -44,11 +44,15 @@ impl Sky {
 
     /// Fills `rect`, from its top edge to where the sky is gone at its bottom. `strength` runs from 0 to 1.
     pub fn paint(&self, painter: &Painter, rect: Rect, strength: f32) {
+        if strength > 0.0 && rect.is_positive() {
+            painter.add(self.mesh(rect, strength));
+        }
+    }
+
+    /// The triangles that [`Self::paint`] draws, always as many.
+    pub fn mesh(&self, rect: Rect, strength: f32) -> Mesh {
         const ACROSS: u32 = 20;
         const DOWN: u32 = 28;
-        if strength <= 0.0 || !rect.is_positive() {
-            return;
-        }
         let mut mesh = Mesh::default();
         for row in 0..=DOWN {
             for column in 0..=ACROSS {
@@ -62,7 +66,7 @@ impl Sky {
                 }
             }
         }
-        painter.add(mesh);
+        mesh
     }
 
     /// The colour at a place in the sky: `u` from left to right and `v` from top to bottom, both 0 to 1.
