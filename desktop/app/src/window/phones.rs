@@ -774,7 +774,7 @@ fn hero(
         widgets::paragraph(ui, pos2(left, more.center().y - height / 2.0), hint, theme::regular(12.5), FAINT, width);
     }
     let label = if expanded { "Hide this phone's options" } else { "This phone's options" };
-    (widgets::disclosure(ui, base.with("more"), more, expanded, label).clicked(), toggle_pair)
+    (widgets::disclosure(ui, base.with("more"), more, expanded, Kind::Glass, label).clicked(), toggle_pair)
 }
 
 /// The phone as it said it looks when it last linked, or as its name suggests.

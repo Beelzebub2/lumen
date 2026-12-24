@@ -1,17 +1,22 @@
-//! Lumen's look, the same tokens as the phone's viewer page: warm near-black surfaces, amber for the one thing
-//! to do, Geist for text.
+//! Lumen's look, the same tokens as the phone's viewer page and the website: warm near-black surfaces told apart by
+//! their tone rather than by lines, amber for the one thing to do and for what is on, Geist for text.
 
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, Style, Visuals};
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Galley, Painter, Stroke, Style, Visuals};
 
 pub const BG: Color32 = Color32::from_rgb(0x0e, 0x0d, 0x0b);
 pub const WELL: Color32 = Color32::from_rgb(0x09, 0x08, 0x07);
-pub const SURFACE: Color32 = Color32::from_rgb(0x17, 0x16, 0x13);
-pub const RAISED: Color32 = Color32::from_rgb(0x20, 0x1e, 0x1a);
-pub const HIGH: Color32 = Color32::from_rgb(0x2a, 0x28, 0x23);
+pub const SURFACE: Color32 = Color32::from_rgb(0x1a, 0x18, 0x15);
+pub const RAISED: Color32 = Color32::from_rgb(0x26, 0x23, 0x1e);
+pub const HIGH: Color32 = Color32::from_rgb(0x34, 0x30, 0x29);
 pub const HAIRLINE: Color32 = Color32::from_rgb(0x2e, 0x2b, 0x26);
 pub const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf1, 0xea);
 pub const MUTED: Color32 = Color32::from_rgb(0xab, 0xa6, 0x9c);
-pub const FAINT: Color32 = Color32::from_rgb(0x88, 0x83, 0x7a);
+pub const FAINT: Color32 = Color32::from_rgb(0x93, 0x8d, 0x83);
+/// What is on: a surface with amber's warmth in it.
+pub const WARM: Color32 = Color32::from_rgb(0x36, 0x2a, 0x1a);
 pub const AMBER: Color32 = Color32::from_rgb(0xed, 0xb8, 0x6f);
 pub const AMBER_HOVER: Color32 = Color32::from_rgb(0xf2, 0xc5, 0x82);
 pub const ON_AMBER: Color32 = Color32::from_rgb(0x2b, 0x1c, 0x08);
@@ -33,6 +38,30 @@ pub fn medium(size: f32) -> FontId {
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// A heading, laid out on one line and cut short with "…" where it would leave `width`. Large Geist wants its letters
+/// closer together.
+pub fn headline(painter: &Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = heading(text, size, color);
+    job.wrap = TextWrapping::truncate_at_width(width);
+    painter.layout_job(job)
+}
+
+/// A heading that goes on to as many lines as it takes.
+pub fn headlines(painter: &Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = heading(text, size, color);
+    job.wrap.max_width = width;
+    painter.layout_job(job)
+}
+
+fn heading(text: &str, size: f32, color: Color32) -> LayoutJob {
+    let format = TextFormat {
+        extra_letter_spacing: -(size * 0.028),
+        line_height: Some((size * 1.12).round()),
+        ..TextFormat::simple(semibold(size), color)
+    };
+    LayoutJob::single_section(text.to_string(), format)
 }
 
 /// Geist, as shipped with the phone app (SIL Open Font License).

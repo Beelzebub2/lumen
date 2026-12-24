@@ -1,10 +1,11 @@
-//! Settings pages: a column of headings, notes and rounded cards of rows (switches, buttons, choices, links to
-//! other pages). Lumen's window on the PC and the phone's settings both use them, so they look alike.
+//! Settings pages: a column of headings, notes and groups of rows (switches, buttons, choices, links to other pages).
+//! Each row is a surface of its own, a hair apart from the next, and the group is round where it starts and ends.
+//! Lumen's window on the PC and the phone's pages both use them, so they look alike.
 
 use std::sync::Arc;
 
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, WidgetInfo,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Role, Sense, Shape, TextureId, Ui, WidgetInfo,
 };
 
 use super::icons;
@@ -24,6 +25,8 @@ pub struct Sizes {
     pub side: f32,
     pub above_below: f32,
     pub radius: u8,
+    /// Between two rows of a group.
+    gap: f32,
     /// The square behind a row's icon, and the icon in it.
     pub tile: f32,
     icon: f32,
@@ -37,8 +40,8 @@ pub struct Sizes {
 impl Sizes {
     /// For a mouse, on a PC.
     pub const MOUSE: Sizes = Sizes {
-        heading: 26.0,
-        lede: 13.5,
+        heading: 30.0,
+        lede: 14.0,
         subheading: 13.0,
         note: 12.5,
         title: 14.5,
@@ -46,6 +49,7 @@ impl Sizes {
         side: 16.0,
         above_below: 28.0,
         radius: 16,
+        gap: 2.0,
         tile: 32.0,
         icon: 18.0,
         switch: (36.0, 20.0),
@@ -56,15 +60,16 @@ impl Sizes {
 
     /// For a thumb, on a phone.
     pub const TOUCH: Sizes = Sizes {
-        heading: 32.0,
-        lede: 15.0,
-        subheading: 14.0,
+        heading: 36.0,
+        lede: 15.5,
+        subheading: 14.5,
         note: 13.0,
         title: 16.0,
         detail: 13.5,
         side: 18.0,
         above_below: 34.0,
-        radius: 24,
+        radius: 26,
+        gap: 3.0,
         tile: 42.0,
         icon: 22.0,
         switch: (50.0, 30.0),
@@ -94,9 +99,9 @@ impl Page {
     pub fn heading(&self, ui: &mut Ui, title: &str, lede: &str) {
         let painter = ui.painter();
         let top = ui.cursor().min.y;
-        let title_galley = painter.layout_no_wrap(title.to_string(), theme::semibold(self.sizes.heading), TEXT);
+        let title_galley = theme::headlines(painter, title, self.sizes.heading, TEXT, self.width);
         let lede_galley = painter.layout(lede.to_string(), theme::regular(self.sizes.lede), MUTED, self.width);
-        let height = title_galley.size().y + 6.0 + lede_galley.size().y;
+        let height = title_galley.size().y + if lede.is_empty() { 0.0 } else { 6.0 + lede_galley.size().y };
         let title_height = title_galley.size().y;
         painter.galley(pos2(self.left, top), title_galley, TEXT);
         painter.galley(pos2(self.left, top + title_height + 6.0), lede_galley, MUTED);
@@ -105,7 +110,7 @@ impl Page {
 
     pub fn subheading(&self, ui: &mut Ui, text: &str) {
         let top = ui.cursor().min.y;
-        ui.painter().text(pos2(self.left + 4.0, top), Align2::LEFT_TOP, text, theme::semibold(self.sizes.subheading), FAINT);
+        ui.painter().text(pos2(self.left + 4.0, top), Align2::LEFT_TOP, text, theme::semibold(self.sizes.subheading), MUTED);
         ui.allocate_exact_size(vec2(ui.available_width(), 18.0 + 10.0), Sense::hover());
     }
 
@@ -146,16 +151,23 @@ pub fn reveal(ui: &mut Ui, id: Id, open: bool, content: impl FnOnce(&mut Ui)) {
     ui.allocate_exact_size(vec2(area.width(), height * t), Sense::hover());
 }
 
-/// A rounded card of rows, drawn behind the rows once they are laid out.
+/// A group of rows. Their surfaces are drawn once it ends, when it is known which row is the last.
 pub struct Card {
-    background: egui::layers::ShapeIdx,
     left: f32,
     width: f32,
     top: f32,
-    rows: usize,
+    rows: Vec<Row>,
     sizes: Sizes,
     /// What the next row starts with.
     lead: Option<Lead>,
+}
+
+/// A row's place in what is drawn, where it is, and its colour.
+struct Row {
+    painter: egui::Painter,
+    shape: egui::layers::ShapeIdx,
+    rect: Rect,
+    fill: Color32,
 }
 
 /// What a row starts with, before its text.
@@ -168,21 +180,26 @@ enum Lead {
 
 impl Card {
     pub fn begin(ui: &mut Ui, page: &Page) -> Card {
-        let background = ui.painter().add(Shape::Noop);
-        Card { background, left: page.left, width: page.width, top: ui.cursor().min.y, rows: 0, sizes: page.sizes, lead: None }
+        Card { left: page.left, width: page.width, top: ui.cursor().min.y, rows: Vec::new(), sizes: page.sizes, lead: None }
     }
 
-    /// Draws the card behind its rows. Returns where it is.
+    /// Draws the rows' surfaces behind them. Returns where the group is.
     pub fn end(self, ui: &mut Ui) -> Rect {
-        let rect = Rect::from_min_max(pos2(self.left, self.top), pos2(self.left + self.width, ui.cursor().min.y));
-        ui.painter().set(
-            self.background,
-            Shape::Vec(vec![
-                Shape::rect_filled(rect, CornerRadius::same(self.sizes.radius), SURFACE),
-                Shape::rect_stroke(rect, CornerRadius::same(self.sizes.radius), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside),
-            ]),
-        );
-        rect
+        const INNER: u8 = 5;
+        let last = self.rows.len().saturating_sub(1);
+        for (index, row) in self.rows.iter().enumerate() {
+            let above = if index == 0 { self.sizes.radius } else { INNER };
+            let below = if index == last { self.sizes.radius } else { INNER };
+            row.painter.set(row.shape, Shape::rect_filled(row.rect, CornerRadius { nw: above, ne: above, sw: below, se: below }, row.fill));
+        }
+        Rect::from_min_max(pos2(self.left, self.top), pos2(self.left + self.width, ui.cursor().min.y))
+    }
+
+    /// Changes the colour of the row laid out last.
+    pub fn fill(&mut self, fill: Color32) {
+        if let Some(row) = self.rows.last_mut() {
+            row.fill = fill;
+        }
     }
 
     /// Starts the next row with an icon on a square; `lit` when something is going on there.
@@ -202,16 +219,17 @@ impl Card {
         if self.lead.is_some() { self.sizes.tile + 12.0 } else { 0.0 }
     }
 
-    /// Lays out a row of `height` and draws the line between it and the row above.
+    /// Lays out a row of `height`, a hair below the row above.
     pub fn row(&mut self, ui: &mut Ui, height: f32) -> Rect {
+        if !self.rows.is_empty() {
+            ui.add_space(self.sizes.gap);
+        }
         let top = ui.cursor().min.y;
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let rect = Rect::from_min_size(pos2(self.left, top), vec2(self.width, height));
-        if self.rows > 0 {
-            let side = self.sizes.side;
-            ui.painter().hline(rect.min.x + side..=rect.max.x - side, rect.min.y, Stroke::new(1.0, HAIRLINE));
-        }
-        self.rows += 1;
+        let painter = ui.painter().clone();
+        let shape = painter.add(Shape::Noop);
+        self.rows.push(Row { painter, shape, rect, fill: SURFACE });
         rect
     }
 
@@ -232,19 +250,19 @@ impl Card {
         let left = rect.min.x + self.sizes.side + self.lead();
         let side = self.sizes.tile;
         let tile = Rect::from_min_size(pos2(rect.min.x + self.sizes.side - 2.0, rect.center().y - side / 2.0), vec2(side, side));
-        let round = CornerRadius::same((side * 0.31) as u8);
+        let round = CornerRadius::same((side * 0.36) as u8);
         match self.lead.take() {
             Some(Lead::Icon(icon, lit)) => {
-                let fill = if lit { mix(SURFACE, AMBER, 0.2) } else { RAISED };
+                let (fill, color) = if lit { (AMBER, ON_AMBER) } else { (HIGH, TEXT) };
                 ui.painter().rect_filled(tile, round, fill);
-                icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, AMBER, 1.5);
+                icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, color, 1.6);
             }
             Some(Lead::Picture(Some(picture), _)) => {
                 let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 ui.painter().image(picture, tile, whole, Color32::WHITE);
             }
             Some(Lead::Picture(None, letter)) => {
-                ui.painter().rect_filled(tile, round, RAISED);
+                ui.painter().rect_filled(tile, round, HIGH);
                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, letter, theme::semibold(self.sizes.title), MUTED);
             }
             None => {}
@@ -264,19 +282,13 @@ impl Card {
         let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, title));
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.15));
-        if hover > 0.0 {
-            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(self.sizes.radius - 1), mix(SURFACE, RAISED, 0.55 * hover));
-        }
+        self.fill(mix(SURFACE, RAISED, 0.6 * hover));
         self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let t = theme::ease(ui.ctx().animate_bool_with_time(id.with("on"), on, theme::motion(0.25)));
         let track = Rect::from_min_size(pos2(rect.max.x - self.sizes.side - wide, rect.center().y - tall / 2.0), vec2(wide, tall));
         let fade = if enabled { 1.0 } else { 0.4 };
-        let painter = ui.painter();
-        let round = (tall / 2.0) as u8;
-        painter.rect_filled(track, CornerRadius::same(round), mix(HIGH, AMBER, t).gamma_multiply(fade));
-        let knob = pos2(track.min.x + tall / 2.0 + (wide - tall) * t, track.center().y);
-        painter.circle_filled(knob, tall * 0.35, mix(MUTED, ON_AMBER, t).gamma_multiply(fade));
-        widgets::focus_ring(ui, &response, track, round);
+        widgets::switch(ui.painter(), track, t, fade);
+        widgets::focus_ring(ui, &response, track, (tall / 2.0) as u8);
         let clicked = enabled && response.clicked();
         if enabled {
             response.on_hover_cursor(CursorIcon::PointingHand);
@@ -356,9 +368,7 @@ impl Card {
         let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Link, true, title));
         let pressed = ui.ctx().animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on() || response.hovered(), theme::motion(0.12));
-        if pressed > 0.0 {
-            ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(self.sizes.radius - 1), mix(SURFACE, RAISED, 0.7 * pressed));
-        }
+        self.fill(mix(SURFACE, RAISED, 0.8 * pressed));
         self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let chevron = Rect::from_center_size(pos2(rect.max.x - 22.0, rect.center().y), vec2(16.0, 16.0));
         icons::paint(ui.painter(), chevron, &icons::CHEVRON, FAINT, 1.5);
@@ -377,20 +387,20 @@ impl Card {
         let fade = if enabled { 1.0 } else { 0.45 };
         let round = (segments * 0.3) as u8;
         ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
-        ui.painter().rect_stroke(bar, CornerRadius::same(round), Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
         let count = options.len().max(1) as f32;
         let width = (bar.width() - 6.0) / count;
         let base = Id::unique(("choice", id));
         // The highlight slides to the picked option.
         let at = ui.ctx().animate_value_with_time(base.with("at"), current as f32, theme::motion(0.22));
         let pill = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * at, bar.min.y + 3.0), vec2(width, segments - 6.0));
-        ui.painter().rect_filled(pill, CornerRadius::same(round - 3), HIGH.gamma_multiply(fade));
+        ui.painter().rect_filled(pill, CornerRadius::same(round - 3), AMBER.gamma_multiply(fade));
         let mut picked = None;
         for (index, option) in options.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(bar.min.x + 3.0 + width * index as f32, bar.min.y + 3.0), vec2(width, segments - 6.0));
             let response = ui.interact(cell, base.with(index), if enabled { Sense::click() } else { Sense::hover() });
             response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, index == current, *option));
-            let color = if index == current { TEXT } else { MUTED };
+            // Dark on the highlight while it is there, also as it slides past.
+            let color = mix(MUTED, ON_AMBER, 1.0 - (at - index as f32).abs());
             let font = if index == current { theme::semibold(self.sizes.segment) } else { theme::medium(self.sizes.segment) };
             ui.painter().text(cell.center(), Align2::CENTER_CENTER, *option, font, color.gamma_multiply(fade));
             widgets::focus_ring(ui, &response, cell, 9);

@@ -332,7 +332,7 @@ impl Phone {
         let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
         if gl.painter.is_none() {
             let glow = unsafe { egui_glow::glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name)) };
-            gl.painter = Some(egui_glow::Painter::new(Arc::new(glow), "", None, false).map_err(|error| error.to_string())?);
+            gl.painter = Some(egui_glow::Painter::new(Arc::new(glow), "", None, true).map_err(|error| error.to_string())?);
         }
         gl.context = Some(context);
         self.view = Some(Front { window, surface });

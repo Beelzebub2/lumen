@@ -3,17 +3,19 @@
 //! on Android and build anywhere.
 
 mod home;
+mod pcs;
+mod scene;
 mod settings;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::{pos2, vec2, ColorImage, CornerRadius, Rect, TextureHandle, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Color32, ColorImage, CornerRadius, Id, Rect, Role, Sense, TextureHandle, Ui, UiBuilder, WidgetInfo};
 use lumen_kit::ui::ago;
 use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::theme;
-use lumen_kit::ui::widgets::{self, IconLook, Kind, Look};
+use lumen_kit::ui::widgets::{self, mix, IconLook, Kind, Look};
 use lumen_link::message::Look as Shape;
 use lumen_link::Status;
 
@@ -50,7 +52,7 @@ impl Screen {
             Screen::Settings => "Settings",
             Screen::Sharing => "Screen sharing",
             Screen::Control => "Control from your PC",
-            Screen::Pcs => "Saved PCs",
+            Screen::Pcs => "PCs",
             Screen::Link => "Link",
             Screen::Notifications => "Notifications",
             Screen::Apps => "Choose apps",
@@ -58,6 +60,26 @@ impl Screen {
             Screen::About => "About",
         }
     }
+
+    /// Whether it is one of the pages in the bar, which are always one tap away.
+    fn is_tab(self) -> bool {
+        TABS.iter().any(|(screen, ..)| *screen == self)
+    }
+}
+
+/// The pages in the bar.
+const TABS: [(Screen, &str, &Icon); 3] =
+    [(Screen::Home, "Home", &icons::HOUSE), (Screen::Pcs, "PCs", &icons::DESKTOP), (Screen::Settings, "Settings", &icons::SETTINGS)];
+
+/// How the latest screen came in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entrance {
+    /// Opened: it slides in from the right.
+    Forward,
+    /// Came back to: from the left.
+    Back,
+    /// Picked in the bar: it fades in where it is.
+    Tab,
 }
 
 /// Where the person is: the screens they opened, latest last, and how the latest one came in.
@@ -65,9 +87,10 @@ pub struct Nav {
     stack: Vec<Screen>,
     /// When the latest screen opened, in egui's seconds.
     since: f64,
-    /// Opened forward (slides in from the right), or came back to (from the left).
-    forward: bool,
-    /// Saved PCs is asking whether to forget every PC.
+    entrance: Entrance,
+    /// The PC on the PCs page whose options are open, by its ID.
+    opened_pc: Option<String>,
+    /// The PCs page is asking whether to forget every PC.
     confirm_forget_all: bool,
     /// The app icons drawn so far on the page that lists apps, by package name.
     icons: HashMap<String, TextureHandle>,
@@ -75,7 +98,14 @@ pub struct Nav {
 
 impl Default for Nav {
     fn default() -> Nav {
-        Nav { stack: vec![Screen::Home], since: f64::NEG_INFINITY, forward: true, confirm_forget_all: false, icons: HashMap::new() }
+        Nav {
+            stack: vec![Screen::Home],
+            since: f64::NEG_INFINITY,
+            entrance: Entrance::Tab,
+            opened_pc: None,
+            confirm_forget_all: false,
+            icons: HashMap::new(),
+        }
     }
 }
 
@@ -85,11 +115,16 @@ impl Nav {
     }
 
     pub fn open(&mut self, screen: Screen, now: f64) {
-        if self.screen() != screen {
+        if self.screen() == screen {
+            return;
+        }
+        if screen.is_tab() {
+            // Back goes from any of them to the home screen, and leaves from there.
+            self.stack = if screen == Screen::Home { vec![screen] } else { vec![Screen::Home, screen] };
+            self.enter(Entrance::Tab, now);
+        } else {
             self.stack.push(screen);
-            self.since = now;
-            self.forward = true;
-            self.confirm_forget_all = false;
+            self.enter(Entrance::Forward, now);
         }
     }
 
@@ -98,12 +133,20 @@ impl Nav {
         if self.stack.len() <= 1 {
             return false;
         }
-        self.stack.pop();
-        self.since = now;
-        self.forward = false;
-        self.confirm_forget_all = false;
-        self.icons.clear();
+        let from_tab = self.stack.pop().is_some_and(Screen::is_tab);
+        self.enter(if from_tab { Entrance::Tab } else { Entrance::Back }, now);
         true
+    }
+
+    /// Another screen shows: a question left unanswered on the last one is taken back.
+    fn enter(&mut self, entrance: Entrance, now: f64) {
+        self.since = now;
+        self.entrance = entrance;
+        self.opened_pc = None;
+        self.confirm_forget_all = false;
+        if entrance != Entrance::Forward {
+            self.icons.clear();
+        }
     }
 }
 
@@ -276,18 +319,78 @@ pub fn draw(ui: &mut Ui, insets: Insets, nav: &mut Nav, view: &View) -> Option<A
         ui.ctx().request_repaint();
     }
     let eased = theme::ease(t);
-    let shift = (1.0 - eased) * 24.0 * if nav.forward { 1.0 } else { -1.0 };
-    let area = Rect::from_min_max(full.min + vec2(insets.left, insets.top), full.max - vec2(insets.right, insets.bottom));
-    let mut action = None;
+    let shift = (1.0 - eased)
+        * match nav.entrance {
+            Entrance::Forward => 24.0,
+            Entrance::Back => -24.0,
+            Entrance::Tab => 0.0,
+        };
+    let mut area = Rect::from_min_max(full.min + vec2(insets.left, insets.top), full.max - vec2(insets.right, insets.bottom));
+    let sideways = area.width() > area.height() && area.width() >= 600.0;
     let screen = nav.screen();
+    // The bar stands below the page, or beside it on a phone held sideways.
+    let bar = screen.is_tab().then(|| if sideways { area.split_left_right_at_x(area.min.x + RAIL).0 } else { area.split_top_bottom_at_y(area.max.y - BAR).1 });
+    match bar {
+        Some(bar) if sideways => area.min.x = bar.max.x,
+        Some(bar) => area.max.y = bar.min.y,
+        None => {}
+    }
+    let mut action = None;
     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-        ui.set_opacity(0.2 + 0.8 * eased);
+        ui.set_opacity(0.15 + 0.85 * eased);
         action = match screen {
-            Screen::Home => home::draw(ui, area, shift, nav, view, now),
+            Screen::Home => home::draw(ui, area, sideways, nav, view, now),
             screen => settings::draw(ui, area, shift, nav, view, now, screen),
         };
     });
+    if let Some(bar) = bar {
+        tabs(ui, bar, full, sideways, nav, view, now);
+    }
     action
+}
+
+/// The bar's height below a page, and its width beside one.
+const BAR: f32 = 76.0;
+const RAIL: f32 = 92.0;
+
+/// The bar with the pages that are always one tap away.
+fn tabs(ui: &mut Ui, rect: Rect, full: Rect, sideways: bool, nav: &mut Nav, view: &View, now: f64) {
+    let ground = if sideways { Rect::from_min_max(full.min, pos2(rect.max.x, full.max.y)) } else { Rect::from_min_max(pos2(full.min.x, rect.min.y), full.max) };
+    ui.painter().rect_filled(ground, 0, Color32::from_rgb(0x15, 0x14, 0x11));
+    let count = TABS.len() as f32;
+    // Close together in the middle of a wide screen, where a thumb reaches all of them.
+    let each = if sideways { vec2(rect.width(), 84.0) } else { vec2((rect.width() / count).min(150.0), rect.height()) };
+    let start = if sideways { pos2(rect.min.x, rect.center().y - each.y * count / 2.0) } else { pos2(rect.center().x - each.x * count / 2.0, rect.min.y) };
+    for (index, (screen, label, icon)) in TABS.into_iter().enumerate() {
+        let step = if sideways { vec2(0.0, each.y) } else { vec2(each.x, 0.0) };
+        let cell = Rect::from_min_size(start + step * index as f32, each);
+        let id = Id::unique(("tab", index));
+        let response = ui.interact(cell, id, Sense::click());
+        let selected = nav.screen() == screen;
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
+        let on = theme::ease(ui.ctx().animate_bool_with_time(id.with("on"), selected, theme::motion(0.25)));
+        let press = ui.ctx().animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on(), theme::motion(0.12));
+        let painter = ui.painter();
+        let center = pos2(cell.center().x, cell.center().y - 11.0);
+        let pill = Rect::from_center_size(center, vec2(64.0 * (0.6 + 0.4 * on.max(press)), 34.0));
+        painter.rect_filled(pill, CornerRadius::same(17), mix(theme::HIGH.gamma_multiply(press), theme::AMBER, on));
+        icons::paint(painter, Rect::from_center_size(center, vec2(22.0, 22.0)), icon, mix(theme::MUTED, theme::ON_AMBER, on), 1.7);
+        let font = if selected { theme::semibold(12.5) } else { theme::medium(12.5) };
+        painter.text(pos2(center.x, center.y + 30.0), Align2::CENTER_CENTER, label, font, mix(theme::MUTED, theme::TEXT, on));
+        // Something goes on there, seen from the other pages.
+        let busy = match screen {
+            Screen::Home => view.sharing.then_some(theme::LIVE),
+            Screen::Pcs => view.presenting.is_some().then_some(theme::AMBER),
+            _ => None,
+        };
+        if let Some(color) = busy.filter(|_| !selected) {
+            painter.circle_filled(center + vec2(13.0, -10.0), 4.5, color);
+        }
+        widgets::focus_ring(ui, &response, pill, 17);
+        if response.clicked() {
+            nav.open(screen, now);
+        }
+    }
 }
 
 /// The widest a column of cards gets, on tablets and phones held sideways.
@@ -315,13 +418,13 @@ const ROUND: IconLook = IconLook { size: 48.0, icon: 22.0, radius: 24, stroke: 1
 /// A button in an [`entry`]: its icon, label and look.
 type Choice<'a> = (Option<&'a Icon>, &'a str, Kind);
 
-/// A row that tells what is going on, with what the person can do about it in buttons under the text. Returns the
-/// row, and the button that was pressed.
+/// A row that tells what is going on, with what the person can do about it in buttons under the text. Returns where
+/// the text is, and the button that was pressed.
 fn entry(ui: &mut Ui, card: &mut Card, id: &str, icon: (&'static Icon, bool), title: &str, detail: &str, buttons: &[Choice]) -> (Rect, Option<usize>) {
-    entry_when(ui, card, id, icon, title, detail, buttons, true)
+    entry_when(ui, card, id, icon, title, detail, buttons, true, 0.0)
 }
 
-/// An [`entry`] whose buttons rest unless `enabled`.
+/// An [`entry`] whose buttons rest unless `enabled`, with `room` kept free on the right of its text.
 #[allow(clippy::too_many_arguments)]
 fn entry_when(
     ui: &mut Ui,
@@ -332,25 +435,33 @@ fn entry_when(
     detail: &str,
     buttons: &[Choice],
     enabled: bool,
+    room: f32,
 ) -> (Rect, Option<usize>) {
-    const TALL: f32 = 46.0;
+    const TALL: f32 = 48.0;
     let sizes = Sizes::TOUCH;
     card.icon(icon, lit);
-    let (title, detail, height) = card.texts(ui, title, detail, 0.0, true);
+    let (title, detail, height) = card.texts(ui, title, detail, room, true);
     let text = (height + sizes.above_below).max(76.0);
     let row = card.row(ui, if buttons.is_empty() { text } else { text + TALL + sizes.side - 4.0 });
-    card.paint_texts(ui, Rect::from_min_size(row.min, vec2(row.width(), text)), title, detail, height);
+    let said = Rect::from_min_size(row.min, vec2(row.width(), text));
+    card.paint_texts(ui, said, title, detail, height);
     let mut pressed = None;
     let width = (row.width() - 2.0 * sizes.side + 8.0) / buttons.len().max(1) as f32 - 8.0;
     for (index, (icon, label, kind)) in buttons.iter().enumerate() {
         let left = row.min.x + sizes.side + (width + 8.0) * index as f32;
         let button = Rect::from_min_size(pos2(left, row.min.y + text - 4.0), vec2(width, TALL));
-        let look = Look { height: TALL, radius: 15, font: egui::FontId { size: 15.0, ..Look::small(*kind).font }, ..Look::small(*kind) };
+        let look = tall(*kind, TALL);
         if ui.push_id(("entry", id, index), |ui| widgets::button_with(ui, button, *icon, label, &look, enabled)).inner.clicked() {
             pressed = Some(index);
         }
     }
-    (row, pressed)
+    (said, pressed)
+}
+
+/// A button as tall as `height`, for a thumb.
+fn tall(kind: Kind, height: f32) -> Look {
+    let look = Look::small(kind);
+    Look { height, radius: 16, font: egui::FontId { size: 15.0, ..look.font }, ..look }
 }
 
 /// A newer Lumen: a button to install it, or how that goes.
@@ -363,12 +474,14 @@ fn update_card(ui: &mut Ui, page: &Page, update: &Update, action: &mut Option<Ac
             entry(ui, &mut card, "update", icon, &title, "It downloads from GitHub, then Android installs it.", &[(None, "Update", Kind::Primary)]).1
         }
         Update::Downloading { version, percent } => {
-            let (row, _) = entry(ui, &mut card, "update", icon, &format!("Downloading Lumen {version}"), &format!("{percent}%"), &[]);
-            let track = Rect::from_min_size(pos2(row.min.x + 18.0, row.max.y - 1.0), vec2(row.width() - 36.0, 5.0));
-            ui.add_space(22.0);
+            card.icon(icon.0, icon.1);
+            let (title, detail, height) = card.texts(ui, &format!("Downloading Lumen {version}"), &format!("{percent}%"), 0.0, true);
+            let row = card.row(ui, 76.0 + 22.0);
+            card.paint_texts(ui, Rect::from_min_size(row.min, vec2(row.width(), 76.0)), title, detail, height);
+            let track = Rect::from_min_size(pos2(row.min.x + 18.0, row.max.y - 24.0), vec2(row.width() - 36.0, 6.0));
             let done = track.width() * (*percent).min(100) as f32 / 100.0;
-            ui.painter().rect_filled(track, CornerRadius::same(2), theme::HIGH);
-            ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(done, track.height())), CornerRadius::same(2), theme::AMBER);
+            ui.painter().rect_filled(track, CornerRadius::same(3), theme::HIGH);
+            ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(done, track.height())), CornerRadius::same(3), theme::AMBER);
             None
         }
         Update::Installing { version } => {
@@ -402,15 +515,15 @@ fn check_card(ui: &mut Ui, page: &Page, check: Check, now_ms: u64, action: &mut 
     let button = [(None, "Check for updates", Kind::Ghost)];
     let buttons: &[Choice] = if check == Check::Never { &[] } else { &button };
     let mut card = Card::begin(ui, page);
-    if entry_when(ui, &mut card, "check", (&icons::DOWNLOAD, false), title, detail, buttons, check != Check::Checking).1.is_some() {
+    if entry_when(ui, &mut card, "check", (&icons::DOWNLOAD, false), title, detail, buttons, check != Check::Checking, 0.0).1.is_some() {
         *action = Some(Action::CheckForUpdates);
     }
     card.end(ui);
     ui.add_space(GAP);
 }
 
-/// Between cards.
-const GAP: f32 = 16.0;
+/// Between groups that belong together.
+const GAP: f32 = 12.0;
 
 /// "123 456", easier to read out than "123456".
 fn spaced_pin(pin: &str) -> String {
@@ -424,6 +537,24 @@ fn spaced_pin(pin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_goes_from_a_tab_to_home() {
+        let mut nav = Nav::default();
+        nav.open(Screen::Pcs, 1.0);
+        nav.open(Screen::Settings, 2.0);
+        nav.open(Screen::Settings, 2.5);
+        assert!(nav.back(3.0));
+        assert_eq!(nav.screen(), Screen::Home);
+        assert!(!nav.back(4.0));
+        // From a tile on the home screen, Back returns there.
+        nav.open(Screen::Clipboard, 5.0);
+        assert!(nav.back(6.0));
+        assert_eq!(nav.screen(), Screen::Home);
+        nav.open(Screen::Pcs, 7.0);
+        nav.open(Screen::Home, 8.0);
+        assert!(!nav.back(9.0));
+    }
 
     #[test]
     fn back_walks_the_screens_and_stops_at_home() {

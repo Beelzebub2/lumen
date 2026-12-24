@@ -79,6 +79,20 @@ pub const BATTERY: Icon = Icon(&[Round { x: 2.5, y: 7.0, w: 17.0, h: 10.0, r: 2.
 pub const DESKTOP: Icon = Icon(&[Round { x: 3.0, y: 4.0, w: 18.0, h: 12.5, r: 2.2 }, Path("M8.5 20h7M12 16.5V20")], 24.0);
 pub const RING: Icon = Icon(&[Round { x: 8.0, y: 3.5, w: 8.0, h: 15.0, r: 2.0 }, Path("M4.5 8.5v5M19.5 8.5v5M11 15.5h2")], 24.0);
 
+pub const HOUSE: Icon = Icon(&[Path("M4.5 11.2L12 4.6l7.5 6.6V19.5h-5v-5.2h-5v5.2h-5z")], 24.0);
+pub const PLAY: Icon = Icon(&[Path("M8.5 5.8l9.5 6.2-9.5 6.2z")], 24.0);
+pub const MOON: Icon = Icon(&[Path("M19.2 14.4A7.6 7.6 0 1 1 9.6 4.8a6 6 0 0 0 9.6 9.6z")], 24.0);
+pub const LINK: Icon = Icon(&[
+    Path("M9.6 14.4l4.8-4.8"),
+    Path("M11.2 7.4l1.7-1.7a3.8 3.8 0 0 1 5.4 5.4l-1.7 1.7"),
+    Path("M12.8 16.6l-1.7 1.7a3.8 3.8 0 0 1-5.4-5.4l1.7-1.7"),
+], 24.0);
+pub const PHOTO: Icon = Icon(&[
+    Round { x: 3.5, y: 4.5, w: 17.0, h: 15.0, r: 2.6 },
+    Circle { x: 8.8, y: 9.6, r: 1.5 },
+    Path("M4.2 17l4.6-4 3.2 2.6 3.6-3.4 4.3 4"),
+], 24.0);
+
 /// Draws `icon` into `rect` (a square) with lines `width` pixels thick.
 pub fn paint(painter: &Painter, rect: Rect, icon: &Icon, color: Color32, width: f32) {
     let view = icon.view();
