@@ -105,5 +105,5 @@
     <string name="remote_quieter">Quieter</string>
     <string name="remote_mute">Mute</string>
     <string name="remote_louder">Louder</string>
-    <string name="remote_no_commands">Commands you add in Lumen on the PC, under Settings, Phone remote, show here.</string>
+    <string name="remote_no_commands">Commands you add in Lumen on the PC, under Screen and sound, Phone remote, show here.</string>
 </resources>

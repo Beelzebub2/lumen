@@ -62,19 +62,11 @@ pub fn handle(core: &Core, viewer: u64, text: &str) {
         Some(Command::Scroll { x, y, dx, dy }) => {
             jvm::call("controlScroll", "(DDDD)V", &[JValue::Double(x), JValue::Double(y), JValue::Double(dx), JValue::Double(dy)]);
         }
-        Some(Command::Key { key, shift, ctrl }) => jvm::with_env(|env| {
-            let class = jvm::bridge(env)?;
-            let key = env.new_string(key)?;
+        Some(Command::Key { key, shift, ctrl }) => {
             let held = [JValue::Bool(shift as u8), JValue::Bool(ctrl as u8)];
-            env.call_static_method(class, "controlKey", "(JLjava/lang/String;ZZ)V", &[viewer, JValue::Object(&key), held[0], held[1]])?;
-            Ok(())
-        }),
-        Some(Command::Text(text)) => jvm::with_env(|env| {
-            let class = jvm::bridge(env)?;
-            let text = env.new_string(&text)?;
-            env.call_static_method(class, "controlType", "(JLjava/lang/String;)V", &[viewer, JValue::Object(&text)])?;
-            Ok(())
-        }),
+            call_with_text("controlKey", "(JLjava/lang/String;ZZ)V", viewer, key, &held);
+        }
+        Some(Command::Text(text)) => call_with_text("controlType", "(JLjava/lang/String;)V", viewer, &text, &[]),
         None => {}
     }
 }
@@ -84,6 +76,18 @@ pub fn release(viewer: u64) {
     if SERVICE.load(Ordering::Relaxed) {
         jvm::call("controlRelease", "(J)V", &[JValue::Long(viewer as i64)]);
     }
+}
+
+/// Calls a method of Bridge that takes the viewer, a text and then `rest`.
+fn call_with_text(method: &str, signature: &str, viewer: JValue, text: &str, rest: &[JValue]) {
+    jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let text = env.new_string(text)?;
+        let mut arguments = vec![viewer, JValue::Object(&text)];
+        arguments.extend_from_slice(rest);
+        env.call_static_method(class, method, signature, &arguments)?;
+        Ok(())
+    });
 }
 
 #[no_mangle]

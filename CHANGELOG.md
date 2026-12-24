@@ -4,6 +4,21 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Send files both ways. On the PC, choose them on the new **Files** page or drop them on Lumen's window or the phone's screen; folders go too. On the phone, share them from any app with **Send to PC**.
+- Open a web page on the other device: share it with **Send to PC** on the phone, or type its address on the PC's **Files** page.
+- A **Photos** page shows the phone's photos and videos on the PC. Copy a photo, or save as many as you like.
+- Look through the phone's folders on the **Files** page, save files from them and send files to them.
+- A **Messages** page to read and send the phone's text messages, with its contacts.
+- See who calls, and answer, decline, silence or start a call from the PC. You still talk on the phone.
+- See and control what plays on the phone from the PC, and what plays on the PC from the phone. The PC can pause its music while the phone rings or someone talks on it.
+- The phone as a remote for the PC: a touchpad, a keyboard, slides, media, and buttons for commands you set up on the PC. Off until you turn it on under **Screen and sound** on the PC.
+- Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
+- Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
+
+Photos, folders, text messages and calls stay off until you turn each on under **Link** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added
