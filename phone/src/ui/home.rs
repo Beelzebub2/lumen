@@ -8,7 +8,8 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, mix, IconLook, Kind, Look};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, column, entry, light, spaced_pin, update_card, Action, Nav, Screen, Speaker, Speaking, View, GAP, ROUND};
+use super::settings::restricted;
+use super::{ago, change, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Speaker, Speaking, View, GAP, ROUND};
 use crate::meter::HISTORY;
 
 /// The button that starts and stops sharing.
@@ -218,7 +219,23 @@ fn body_cards(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, ac
         card.end(ui);
         ui.add_space(GAP);
     }
-    if settings.link && settings.clipboard && view.notification_access && !view.screenshot_access
+    let clipboard_tip = clipboard_tip(view);
+    if let Some((title, detail, button)) = clipboard_tip {
+        let mut card = Card::begin(ui, page);
+        let buttons = [(None, "Not now", Kind::Ghost), (None, button, Kind::Primary)];
+        match entry(ui, &mut card, "clipboard-tip", (&icons::CLIPBOARD, true), title, detail, &buttons).1 {
+            Some(0) => change(action, |settings| settings.hide_clipboard_tip = true),
+            Some(_) => *action = Some(Action::SyncClipboard),
+            None => {}
+        }
+        if settings.clipboard {
+            restricted(ui, &mut card, view, action);
+        }
+        card.end(ui);
+        ui.add_space(GAP);
+    }
+    // One thing to set up at a time.
+    if clipboard_tip.is_none() && settings.link && settings.clipboard && view.notification_access && !view.screenshot_access
         && !settings.hide_screenshot_tip && !settings.pcs.is_empty()
     {
         let mut card = Card::begin(ui, page);
@@ -248,6 +265,22 @@ fn body_cards(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, ac
     }
     if let Some(url) = &view.url {
         connect(ui, page, view, url, action);
+    }
+}
+
+/// What is left to do before copies go both ways by themselves: a title, a sentence and a button.
+fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static str)> {
+    let settings = &view.settings;
+    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip {
+        return None;
+    }
+    match (settings.clipboard, view.control) {
+        (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
+        (true, Control::Setup) => {
+            let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on Lumen in Android's Accessibility settings, once.";
+            Some(("One switch left for your clipboard", detail, "Open settings"))
+        }
+        _ => None,
     }
 }
 
@@ -504,6 +537,22 @@ mod tests {
         assert!(headline(&view).1.contains("Wi-Fi"));
         view.sharing = false;
         assert_eq!(headline(&view).0, "No Wi-Fi");
+    }
+
+    #[test]
+    fn the_clipboard_is_offered_until_copies_go_both_ways() {
+        let title = |view: &View| clipboard_tip(view).map(|(title, ..)| title);
+        assert_eq!(title(&view(&[], &[])), None, "no PC to share it with");
+        let mut view = view(&["Desk"], &[]);
+        assert_eq!(title(&view), Some("Copy here, paste on your PC"));
+        view.settings.clipboard = true;
+        assert_eq!(title(&view), Some("One switch left for your clipboard"));
+        // The switch is on, whether or not PCs may control the phone.
+        for control in [Control::On, Control::Off] {
+            assert_eq!(title(&View { control, ..view.clone() }), None);
+        }
+        view.settings.hide_clipboard_tip = true;
+        assert_eq!(title(&view), None, "closed");
     }
 
     #[test]

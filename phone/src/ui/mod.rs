@@ -239,6 +239,8 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
+    /// Turn clipboard sync on, and open Android's switch for sending copies as they are made if that is still off.
+    SyncClipboard,
     ChooseScreenshots,
     ForgetScreenshots,
     /// Copy the address for the PC's browser, or send it with another app.

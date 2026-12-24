@@ -87,6 +87,7 @@ pub struct Settings {
     /// Whether the person closed the home screen's tip about notification access.
     pub hide_notification_tip: bool,
     pub hide_screenshot_tip: bool,
+    pub hide_clipboard_tip: bool,
     /// Battery and Do Not Disturb.
     pub status: bool,
     /// Whether a PC may make this phone ring to find it.
@@ -122,6 +123,7 @@ impl Default for Settings {
             notification_apps: BTreeMap::new(),
             hide_notification_tip: false,
             hide_screenshot_tip: false,
+            hide_clipboard_tip: false,
             status: true,
             ring: true,
             speaker: true,

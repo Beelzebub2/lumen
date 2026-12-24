@@ -4,10 +4,18 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Once a PC is saved, the phone's home screen offers to share the clipboard. **Turn on** starts it and opens Android's Accessibility settings, where Lumen's switch lets copies go out as you make them. It works with the keyboard you already use, such as Gboard or Samsung's. Before, both steps were in **Settings > Clipboard** only.
+
 ### Changed
 
 - The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.
 - The setup window, the list of phones while one shares its screen, and a window that waits for its phone need less of the processor too.
+
+### Fixed
+
+- Copies reach the PC right away on phones set to any language Android speaks. In 39 of Android's 86 translations, among them Latin American Spanish, Croatian, Persian, Bengali, Urdu, Tamil and Filipino, Lumen did not understand the message that something was copied, so copies made with an app's own button often waited until you opened Lumen.
 
 ## [1.9.0] - 2026-12-23
 

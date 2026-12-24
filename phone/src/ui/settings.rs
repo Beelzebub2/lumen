@@ -181,7 +181,7 @@ fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 }
 
 /// What to do when Android keeps the Accessibility setting shut, under the row that opens it.
-fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
+pub fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
     if !view.restricted_settings {
         return;
     }

@@ -110,7 +110,9 @@ or read the file, it leaves the PC clipboard alone. The usual picture size limit
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
-language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. It then opens
+language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. Android 13
+and later announce every copy ("Text copied") in the phone's language, whichever app or keyboard made it; `CopySigns` knows
+that message in every language Android speaks. Samsung's phones leave it out. Lumen then opens
 an empty window for a fraction of a second, which gets the focus and may read the clipboard. The keyboard and the
 selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
 
@@ -168,8 +170,9 @@ running behind other apps. Every switch takes effect at once:
 
 The home screen shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and
 the phone's picture on that PC while it watches. Under it are the saved PCs, busy ones first, with buttons to play a
-PC's sound or see its screen, and the address and PIN for a new PC. It offers notification access once a PC is saved,
-with "Not now" to hide the offer, and says so when Link is off.
+PC's sound or see its screen, and the address and PIN for a new PC. Once a PC is saved it offers what is not set up yet,
+each with "Not now" to hide the offer: sharing the clipboard (which turns sync on and opens Android's Accessibility
+settings), then the Screenshots folder, and notification access. It says so when Link is off.
 
 ## The window on the PC
 
