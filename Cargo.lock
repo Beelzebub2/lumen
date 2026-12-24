@@ -3070,7 +3070,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lumen-desktop"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-kit"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-link"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "chacha20poly1305",
  "futures-util",
@@ -3150,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-phone"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-setup"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "brotli",
  "egui",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-start"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "serde_json",

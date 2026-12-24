@@ -39,12 +39,15 @@ Windows may ask whether Lumen can use the network the first time it starts. Lume
 
 ### Desktop app (Linux)
 
-Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, or Fedora 40 or later, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
+Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
 
 ```sh
-sudo apt install ./lumen-desktop_<version>_amd64.deb      # Ubuntu, Debian
-sudo dnf install ./lumen-desktop-<version>-1.x86_64.rpm   # Fedora
+sudo apt install ./lumen-desktop_<version>_amd64.deb            # Ubuntu, Debian
+sudo dnf install ./lumen-desktop-<version>-1.x86_64.rpm         # Fedora
+sudo pacman -U ./lumen-desktop-<version>-1-x86_64.pkg.tar.zst   # Arch Linux
 ```
+
+On Arch Linux, bring the system up to date first (`sudo pacman -Syu`): the package is made for Arch as it is on the day of the release.
 
 It works like the app for Windows, described above, and this is different:
 
@@ -212,13 +215,13 @@ On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config clang libssl-dev libasound2-dev libpipewire-0.3-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd \
   gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire
 cargo run -p lumen-desktop
 desktop/linux/package.sh
 ```
 
-The script builds the app and writes a `.deb` and an `.rpm` to `target/packages`. They run on systems with the same C library or a newer one, so releases are built on Ubuntu 24.04.
+The script builds the app and writes a `.deb`, an `.rpm` and a `.pkg.tar.zst` for Arch Linux to `target/packages`. They run on systems with the same C library or a newer one, so releases are built on Ubuntu 24.04.
 
 ## Releases
 
@@ -235,7 +238,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Website
 
-`website/` holds lumen.rrmtools.uk: a static page that reads the download links from the GitHub releases API, served by Caddy with `website/Caddyfile`.
+`website/` holds lumen.rrmtools.uk: static pages, served by Caddy with `website/Caddyfile`. The downloads page reads the files, their checksums and the release notes from the GitHub releases API. Browsers and Cloudflare keep scripts, styles and pictures for a while, so raise the `?v=` on `site.css`, `site.js` and `scene.js` when you change them, and give a changed picture a new name.
 
 ## Libraries
 
@@ -249,7 +252,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Font
 
-The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `phone/android/src/main/assets/licenses/geist-ofl.txt`.
+The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-font), taken unmodified from [google/fonts](https://github.com/google/fonts/tree/main/ofl/geist) (`Geist[wght].ttf`, version 1.800). It is licensed under the SIL Open Font License 1.1, and the licence ships with the app in `phone/android/src/main/assets/licenses/geist-ofl.txt`. The website uses the same font, cut down to the letters it needs and compressed as `website/assets/geist.woff2`.
 
 ## License
 

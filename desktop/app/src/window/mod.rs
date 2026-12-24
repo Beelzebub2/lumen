@@ -227,7 +227,7 @@ impl MainWindow {
     /// Files are held over the window, or no more.
     pub fn hold(&mut self, held: bool) {
         self.state.held = held;
-        self.shell.window.request_redraw();
+        self.shell.redraw();
     }
 
     /// The phone that files dropped on the window go to.

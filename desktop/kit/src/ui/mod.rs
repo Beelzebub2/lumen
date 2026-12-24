@@ -4,6 +4,7 @@ pub mod brand;
 pub mod device;
 pub mod form;
 pub mod icons;
+pub mod pulse;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod shell;
 pub mod theme;

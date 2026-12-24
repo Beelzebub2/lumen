@@ -79,7 +79,7 @@ impl Canvas {
     }
 
     /// Draws the interface and shows it, with `video` where the interface left a [`VideoSlot`].
-    pub fn paint(&mut self, window: &Window, pixels_per_point: f32, mut primitives: Vec<ClippedPrimitive>, mut textures: TexturesDelta, video: Option<&Frame>) {
+    pub fn paint(&mut self, window: &Window, pixels_per_point: f32, primitives: &mut [ClippedPrimitive], mut textures: TexturesDelta, video: Option<&Frame>) {
         if let Err(error) = self.context.make_current(&self.surface) {
             log::warn!("Can't draw on a window: {error}");
             return;
@@ -89,9 +89,11 @@ impl Canvas {
         if (now.width.max(1), now.height.max(1)) != self.size {
             self.resize(now.width, now.height);
         }
-        for primitive in &mut primitives {
+        let mut slots = Vec::new();
+        for (index, primitive) in primitives.iter_mut().enumerate() {
             if let Primitive::Callback(callback) = &mut primitive.primitive {
                 if callback.callback.is::<VideoSlot>() {
+                    slots.push(index);
                     let (extras, frame) = (Arc::clone(&self.extras), video.cloned());
                     callback.callback = Arc::new(CallbackFn::new(move |info, painter| {
                         if let Some(frame) = &frame {
@@ -103,7 +105,13 @@ impl Canvas {
         }
         let size = [self.size.0, self.size.1];
         self.painter.clear(size, BG.to_normalized_gamma_f32());
-        self.painter.paint_and_update_textures(size, pixels_per_point, &primitives, &mut textures);
+        self.painter.paint_and_update_textures(size, pixels_per_point, primitives, &mut textures);
+        // The slots stay slots: the same interface may be drawn again with another picture.
+        for index in slots {
+            if let Primitive::Callback(callback) = &mut primitives[index].primitive {
+                callback.callback = Arc::new(VideoSlot);
+            }
+        }
         if self.wayland && !window.is_maximized() && window.fullscreen().is_none() {
             self.extras.lock().unwrap().round(self.painter.gl(), self.size, CORNER * pixels_per_point);
         }

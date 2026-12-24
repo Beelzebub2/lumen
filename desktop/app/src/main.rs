@@ -189,6 +189,10 @@ impl App {
     }
 
     fn draw_main(&mut self, event_loop: &ActiveEventLoop) {
+        // Only a small animation moved on.
+        if self.main.as_mut().is_some_and(|main| main.shell.draw_again(None)) {
+            return;
+        }
         let view = self.view();
         let Some(main) = &mut self.main else { return };
         let requests = main.draw(&view);
@@ -270,7 +274,7 @@ impl App {
 
     fn redraw_main(&self) {
         if let Some(main) = &self.main {
-            main.shell.window.request_redraw();
+            main.shell.redraw();
         }
     }
 
@@ -610,7 +614,7 @@ impl ApplicationHandler<UserEvent> for App {
         let mut next: Option<Instant> = None;
         let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
         for shell in shells {
-            if let Some(at) = shell.repaint_at {
+            if let Some(at) = shell.due() {
                 if at <= now {
                     shell.window.request_redraw();
                 } else {

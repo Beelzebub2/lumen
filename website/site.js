@@ -1,9 +1,9 @@
-// Fills the download buttons from the latest GitHub release, and eases sections in as they scroll into view.
+// Eases sections in as they scroll into view. On the downloads page it also picks the visitor's system, and fills the
+// files, commands and notes from the GitHub releases.
 (() => {
   'use strict';
 
-  const RELEASES = 'https://github.com/Beelzebub2/lumen/releases/latest';
-  const LATEST = 'https://api.github.com/repos/Beelzebub2/lumen/releases/latest';
+  const RELEASES = 'https://api.github.com/repos/Beelzebub2/lumen/releases?per_page=6';
   const DOWNLOADS = 'https://github.com/Beelzebub2/lumen/releases/download/';
 
   document.documentElement.classList.add('js');
@@ -16,70 +16,213 @@
         entry.target.classList.add('is-in');
         seen.unobserve(entry.target);
       }
-    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.12 });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
     reveal.forEach((element) => seen.observe(element));
   } else {
     reveal.forEach((element) => element.classList.add('is-in'));
   }
 
-  const line = document.getElementById('release-line');
-  const cards = {
-    apk: document.querySelector('[data-asset="apk"]'),
-    setup: document.querySelector('[data-asset="setup"]'),
-    deb: document.querySelector('[data-asset="deb"]'),
-    rpm: document.querySelector('[data-asset="rpm"]'),
-  };
-
-  function megabytes(bytes) {
-    return `${(bytes / 1e6).toFixed(1)} MB`;
+  const tabs = document.querySelector('[data-tabs]');
+  if (tabs) {
+    systems(tabs);
+    copying();
+    releases();
   }
 
-  function fill(card, asset, version, checksum) {
+  // ---------- The PC's system ----------
+  function systems(root) {
+    const list = root.querySelector('[role="tablist"]');
+    const buttons = [...list.querySelectorAll('[role="tab"]')];
+    const panel = (button) => document.getElementById(button.getAttribute('aria-controls'));
+
+    function pick(button, focus) {
+      for (const other of buttons) {
+        const on = other === button;
+        other.setAttribute('aria-selected', String(on));
+        other.tabIndex = on ? 0 : -1;
+        panel(other).hidden = !on;
+      }
+      if (focus) button.focus();
+    }
+
+    for (const button of buttons) {
+      const its = panel(button);
+      its.setAttribute('role', 'tabpanel');
+      its.removeAttribute('aria-label');
+      its.setAttribute('aria-labelledby', button.id);
+      button.addEventListener('click', () => {
+        pick(button);
+        history.replaceState(null, '', `#${its.id}`);
+      });
+    }
+    list.addEventListener('keydown', (event) => {
+      const at = buttons.indexOf(document.activeElement);
+      const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: buttons.length - 1 }[event.key];
+      if (to === undefined || at < 0) return;
+      event.preventDefault();
+      pick(buttons[(to + buttons.length) % buttons.length], true);
+    });
+
+    const linked = () => buttons.find((button) => `#${panel(button).id}` === location.hash);
+    const own = () => {
+      const agent = navigator.userAgent;
+      if (/Android/i.test(agent) || !/Linux/i.test(agent)) return 'windows';
+      return /Fedora/i.test(agent) ? 'fedora' : 'ubuntu';
+    };
+    pick(linked() || buttons.find((button) => panel(button).id === own()));
+    list.hidden = false;
+    // The panel in the address was hidden or had no tabs above it when the browser first looked for it.
+    if (linked()) document.getElementById('pc').scrollIntoView({ behavior: 'instant' });
+    window.addEventListener('hashchange', () => {
+      const button = linked();
+      if (!button) return;
+      pick(button);
+      document.getElementById('pc').scrollIntoView();
+    });
+  }
+
+  // ---------- Copy buttons ----------
+  function copying() {
+    if (!navigator.clipboard) return;
+    for (const button of document.querySelectorAll('[data-copy]')) {
+      let back = 0;
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        const code = button.previousElementSibling;
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          button.textContent = 'Copied';
+        } catch {
+          // The browser said no: select the text, so that Ctrl+C does it.
+          getSelection().selectAllChildren(code);
+          button.textContent = 'Press Ctrl+C';
+        }
+        clearTimeout(back);
+        back = setTimeout(() => { button.textContent = 'Copy'; }, 1800);
+      });
+    }
+  }
+
+  // ---------- Releases ----------
+  function date(text) {
+    const day = new Date(text);
+    return Number.isNaN(day.getTime()) ? '' : day.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  function fill(card, name, asset, version) {
     const meta = card.querySelector('[data-meta]');
-    meta.replaceChildren();
     if (!asset || !asset.browser_download_url.startsWith(DOWNLOADS)) {
-      meta.textContent = 'Not in this release. The button opens the releases page.';
+      meta.textContent = 'Not in the latest release. The button opens the releases page.';
       return;
     }
     card.querySelector('[data-link]').href = asset.browser_download_url;
-    meta.append(`Version ${version}, ${megabytes(asset.size)}`);
-    if (checksum) {
-      const link = document.createElement('a');
-      link.href = checksum.browser_download_url;
-      link.textContent = 'SHA-256';
-      meta.append('. ', link);
+    meta.textContent = `Version ${version}, ${(asset.size / 1e6).toFixed(1)} MB`;
+    for (const code of card.querySelectorAll('[data-command]')) {
+      // The commands on the page fit any version, with a * where the version goes.
+      if (code.dataset.command !== 'sum') code.textContent = code.textContent.replace(/[\w-]+[^\s/\\]*\*[^\s]*/, name);
+    }
+    const sum = card.querySelector('[data-sum]');
+    const digest = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '');
+    if (sum && digest) {
+      sum.querySelector('[data-command="sum"]').textContent = digest[1];
+      sum.hidden = false;
     }
   }
 
-  function offline() {
-    line.textContent = 'GitHub didn’t answer, so the buttons open the releases page.';
-    for (const card of Object.values(cards)) {
-      card.querySelector('[data-meta]').textContent = '';
-      card.querySelector('[data-link]').href = RELEASES;
-    }
-  }
-
-  fetch(LATEST, { headers: { Accept: 'application/vnd.github+json' } })
-    .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-    .then((release) => {
-      const version = String(release.tag_name || '').replace(/^v/, '');
-      if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('No version');
-      const assets = release.assets || [];
-      const named = (name) => assets.find((asset) => asset.name === name);
-      const published = new Date(release.published_at);
-      const when = Number.isNaN(published.getTime())
-        ? ''
-        : `, released ${published.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`;
-      line.textContent = `Lumen ${version}${when}.`;
-      const files = {
-        apk: `lumen-${version}.apk`,
-        setup: `Lumen-Setup-${version}.exe`,
-        deb: `lumen-desktop_${version}_amd64.deb`,
-        rpm: `lumen-desktop-${version}-1.x86_64.rpm`,
-      };
-      for (const [card, file] of Object.entries(files)) {
-        fill(cards[card], named(file), version, named(`${file}.sha256`));
+  // The notes use a little Markdown: **bold**, `code` and links.
+  function words(target, text) {
+    for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/)) {
+      const link = /^\[([^\]]+)\]\((https:\/\/[^)]+)\)$/.exec(part);
+      let element = null;
+      if (link) {
+        element = document.createElement('a');
+        element.href = link[2];
+        element.textContent = link[1];
+      } else if (/^\*\*.+\*\*$/.test(part)) {
+        element = document.createElement('strong');
+        element.textContent = part.slice(2, -2);
+      } else if (/^`.+`$/.test(part)) {
+        element = document.createElement('code');
+        element.textContent = part.slice(1, -1);
       }
-    })
-    .catch(offline);
+      target.append(element || part);
+    }
+  }
+
+  function notes(release, open) {
+    const details = document.createElement('details');
+    details.open = open;
+    const summary = document.createElement('summary');
+    const name = document.createElement('strong');
+    name.textContent = `Lumen ${release.version}`;
+    const day = document.createElement('span');
+    day.textContent = date(release.published_at);
+    const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chevron.setAttribute('class', 'i');
+    chevron.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#i-chevron');
+    chevron.append(use);
+    summary.append(name, day, chevron);
+    const body = document.createElement('div');
+    body.className = 'notes-body';
+    let list = null;
+    for (const line of String(release.body || '').split(/\r?\n/)) {
+      if (/^#{2,4} /.test(line)) {
+        const title = document.createElement('h4');
+        title.textContent = line.replace(/^#+ /, '');
+        body.append(title);
+        list = null;
+      } else if (line.startsWith('- ')) {
+        if (!list) body.append(list = document.createElement('ul'));
+        const item = document.createElement('li');
+        words(item, line.slice(2));
+        list.append(item);
+      }
+    }
+    if (!body.childElementCount) return null;
+    details.append(summary, body);
+    return details;
+  }
+
+  function releases() {
+    const line = document.getElementById('release-line');
+    const metas = document.querySelectorAll('[data-meta]');
+    const before = [...metas].map((meta) => meta.textContent);
+    for (const meta of metas) {
+      const bar = document.createElement('span');
+      bar.className = 'skeleton';
+      meta.replaceChildren(bar);
+    }
+    line.textContent = 'Asking GitHub for the latest version…';
+
+    fetch(RELEASES, { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
+      .then((all) => {
+        const out = all
+          .filter((release) => !release.draft && !release.prerelease && /^v\d+\.\d+\.\d+$/.test(release.tag_name))
+          .map((release) => ({ ...release, version: release.tag_name.slice(1) }));
+        const latest = out[0];
+        if (!latest) throw new Error('No release');
+        const { version } = latest;
+        const files = {
+          apk: `lumen-${version}.apk`,
+          setup: `Lumen-Setup-${version}.exe`,
+          deb: `lumen-desktop_${version}_amd64.deb`,
+          rpm: `lumen-desktop-${version}-1.x86_64.rpm`,
+          arch: `lumen-desktop-${version}-1-x86_64.pkg.tar.zst`,
+        };
+        for (const card of document.querySelectorAll('[data-asset]')) {
+          const name = files[card.dataset.asset];
+          fill(card, name, (latest.assets || []).find((asset) => asset.name === name), version);
+        }
+        const day = date(latest.published_at);
+        line.textContent = `The latest version is ${version}${day ? `, from ${day}` : ''}.`;
+        document.getElementById('notes-list').append(...out.slice(0, 5).map((release, index) => notes(release, index === 0)).filter(Boolean));
+      })
+      .catch(() => {
+        line.textContent = 'GitHub didn’t answer, so the buttons open its releases page.';
+        metas.forEach((meta, index) => { if (meta.querySelector('.skeleton')) meta.textContent = before[index]; });
+      });
+  }
 })();

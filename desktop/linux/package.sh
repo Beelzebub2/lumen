@@ -1,8 +1,10 @@
 #!/bin/bash
-# Builds Lumen for Linux and packs it for Debian and Ubuntu (.deb) and for Fedora (.rpm), into target/packages.
+# Builds Lumen for Linux and packs it for Debian and Ubuntu (.deb), for Fedora (.rpm) and for Arch Linux (.pkg.tar.zst),
+# into target/packages.
 #
 # A program runs where the C library is at least as new as where it was built, so releases are built on Ubuntu 24.04.
-# Needs dpkg-deb, dpkg-shlibdeps and rpmbuild. With --no-build it packs what was built before.
+# Needs dpkg-deb, dpkg-shlibdeps, rpmbuild and makepkg, which does not run as root. With --no-build it packs what was
+# built before.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -111,5 +113,37 @@ rpmbuild -bb --quiet \
   --define "_build_id_links none" --define "debug_package %{nil}" --define "__brp_mangle_shebangs %{nil}" \
   --define "_licensedir /usr/share/licenses" --target x86_64 \
   "$work/lumen.spec"
+
+# Arch Linux. pacman installs nothing that is only recommended, so whatever video needs is required here. Lumen is linked
+# with OpenSSL 3, which Arch keeps beside its newer one. makepkg wants a pacman to ask about what is installed, which
+# does not matter for a program that is built already.
+mkdir "$work/arch"
+cat > "$work/arch/PKGBUILD" <<PKGBUILD
+pkgname=$name
+pkgver=$version
+pkgrel=1
+pkgdesc="$summary"
+arch=(x86_64)
+url=https://lumen.rrmtools.uk
+license=(GPL-3.0-only)
+depends=(
+  glibc libgcc glib2 openssl-3 alsa-lib libpipewire
+  libglvnd wayland libxkbcommon libxkbcommon-x11 libx11 libxcursor libxi libxrandr
+  gstreamer gst-plugins-base-libs gst-plugins-good gst-plugins-bad-libs gst-plugins-ugly
+  gst-libav gst-plugin-va gst-plugin-pipewire
+  hicolor-icon-theme xdg-utils
+)
+optdepends=(
+  "pipewire-pulse: play the PC's sound on the phone"
+  "xdg-desktop-portal: show the PC's screen on the phone"
+  "intel-media-driver: decode video on Intel graphics"
+)
+options=(!strip !debug)
+package() {
+  cp -r "$files/." "\$pkgdir/"
+}
+PKGBUILD
+(cd "$work/arch" && PACMAN=true CARCH=x86_64 PKGEXT=.pkg.tar.zst PKGDEST="$out" \
+  PACKAGER="Beelzebub <65181309+Beelzebub2@users.noreply.github.com>" makepkg --nodeps --force)
 
 ls -l "$out"

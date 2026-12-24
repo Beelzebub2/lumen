@@ -41,7 +41,7 @@ impl Canvas {
     }
 
     /// Draws the interface and shows it, with `video` where the interface left a [`super::VideoSlot`].
-    pub fn paint(&mut self, _window: &Window, pixels_per_point: f32, primitives: Vec<ClippedPrimitive>, mut textures: TexturesDelta, video: Option<&Frame>) {
+    pub fn paint(&mut self, _window: &Window, pixels_per_point: f32, primitives: &mut [ClippedPrimitive], mut textures: TexturesDelta, video: Option<&Frame>) {
         if let Err(error) = self.painter.update_textures(&mut textures) {
             log::warn!("Texture upload failed: {error}");
         }
@@ -56,7 +56,7 @@ impl Canvas {
             gpu.context.ClearRenderTargetView(&target.view, &[r, g, b, 1.0]);
         }
         let blit = &mut self.blit;
-        let result = self.painter.paint(&target.view, surface_size, pixels_per_point, &primitives, |rect| {
+        let result = self.painter.paint(&target.view, surface_size, pixels_per_point, primitives, |rect| {
             if let Some(frame) = video {
                 if let Err(error) = blit.draw(&gpu, target, surface_size, frame, rect) {
                     log::warn!("Video draw failed: {error}");
