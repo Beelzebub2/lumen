@@ -9,6 +9,12 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.
 - The setup window, the list of phones while one shares its screen, and a window that waits for its phone need less of the processor too.
 
+## [1.9.0] - 2026-12-23
+
+### Added
+
+- A package of the desktop app for Arch Linux, next to the ones for Ubuntu, Debian and Fedora.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added
@@ -150,7 +156,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Beelzebub2/lumen/compare/v1.5.0...v1.6.0

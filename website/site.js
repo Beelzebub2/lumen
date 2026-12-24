@@ -28,6 +28,7 @@
     setup: document.querySelector('[data-asset="setup"]'),
     deb: document.querySelector('[data-asset="deb"]'),
     rpm: document.querySelector('[data-asset="rpm"]'),
+    arch: document.querySelector('[data-asset="arch"]'),
   };
 
   function megabytes(bytes) {
@@ -76,6 +77,7 @@
         setup: `Lumen-Setup-${version}.exe`,
         deb: `lumen-desktop_${version}_amd64.deb`,
         rpm: `lumen-desktop-${version}-1.x86_64.rpm`,
+        arch: `lumen-desktop-${version}-1-x86_64.pkg.tar.zst`,
       };
       for (const [card, file] of Object.entries(files)) {
         fill(cards[card], named(file), version, named(`${file}.sha256`));

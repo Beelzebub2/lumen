@@ -197,7 +197,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
-            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm desktop-file-utils appstream \
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd desktop-file-utils appstream \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
             gstreamer1.0-libav gstreamer1.0-pipewire libegl1 libgles2 libgl1-mesa-dri
 
@@ -243,7 +243,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          files=("lumen-$VERSION.apk" "Lumen-Setup-$VERSION.exe" "lumen-desktop_${VERSION}_amd64.deb" "lumen-desktop-$VERSION-1.x86_64.rpm")
+          files=("lumen-$VERSION.apk" "Lumen-Setup-$VERSION.exe" "lumen-desktop_${VERSION}_amd64.deb" "lumen-desktop-$VERSION-1.x86_64.rpm" "lumen-desktop-$VERSION-1-x86_64.pkg.tar.zst")
           for file in "${files[@]}"; do
             sha256sum "$file" > "$file.sha256"
             printf '\nSHA-256 of `%s`: `%s`\n' "$file" "$(cut -d ' ' -f 1 "$file.sha256")" >> release-notes.md
