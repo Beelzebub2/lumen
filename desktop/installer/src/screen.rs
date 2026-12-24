@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use egui::epaint::Shadow;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Mesh, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use lumen_kit::ui::icons;
+use lumen_kit::ui::pulse;
 use lumen_kit::ui::shell::{self, TitleAction, TitleBar};
 use lumen_kit::ui::theme::{self, *};
 use lumen_kit::ui::widgets::{self, mix, Kind, Look};
@@ -17,6 +18,8 @@ use crate::setup::{self, Failure, Mode, Overview, Plan, Progress};
 
 const TITLE: f32 = 42.0;
 const FOOTER: f32 = 66.0;
+/// How far the light behind the app mark reaches.
+const GLOW: f32 = 230.0;
 const KEEP: &str = "Your saved phones are kept.";
 const SURFACE_HOVER: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x16);
 const NOTICE_TEXT: Color32 = Color32::from_rgb(0xf6, 0xb9, 0xb1);
@@ -345,22 +348,21 @@ impl Screen {
     /// A soft amber light behind the app mark; it quickens while files are being changed.
     fn glow(&self, ui: &Ui) {
         let full = ui.max_rect();
-        let (mut alpha, mut scale) = (1.0f32, 1.0f32);
-        if theme::motion(1.0) > 0.0 {
-            let period = if self.stage == Stage::Working { 2.0 } else { 7.0 };
-            let phase = (ui.input(|input| input.time) % period) / period;
-            let wave = (0.5 - 0.5 * (phase * std::f64::consts::TAU).cos()) as f32;
-            alpha = 1.0 - 0.45 * wave;
-            scale = 1.0 - 0.1 * wave;
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
-        }
-        if !self.installing() {
-            alpha *= 0.6;
-        }
+        let strength = if self.installing() { 1.0 } else { 0.6 };
         let center = pos2(full.min.x + 80.0, full.min.y + 60.0);
-        let radius = 230.0 * scale;
-        let amber = |a: f32| Color32::from_rgba_unmultiplied(237, 184, 111, (a * alpha * 255.0) as u8);
-        radial(ui, center, radius, &[(0.0, amber(0.15)), (0.55, amber(0.05)), (1.0, amber(0.0))]);
+        let light = move |wave: f32| {
+            let alpha = (1.0 - 0.45 * wave) * strength;
+            let amber = |a: f32| Color32::from_rgba_unmultiplied(237, 184, 111, (a * alpha * 255.0) as u8);
+            radial(center, GLOW * (1.0 - 0.1 * wave), &[(0.0, amber(0.15)), (0.55, amber(0.05)), (1.0, amber(0.0))])
+        };
+        if theme::motion(1.0) == 0.0 {
+            ui.painter().add(light(0.0));
+            return;
+        }
+        // The slow light changes by less than one shade of a colour in a tenth of a second.
+        let (period, every) = if self.stage == Stage::Working { (2.0, pulse::SLOW) } else { (7.0, Duration::from_millis(100)) };
+        let around = Rect::from_center_size(center, vec2(2.0, 2.0) * GLOW);
+        pulse::mesh(ui, around, every, move |time| light(pulse::wave(time, period)));
     }
 
     fn hero(&mut self, ui: &mut Ui, stage: Rect) {
@@ -669,7 +671,7 @@ impl Screen {
 }
 
 /// A circle filled with colours that change from the centre out: `stops` are (share of the radius, colour).
-fn radial(ui: &Ui, center: Pos2, radius: f32, stops: &[(f32, Color32)]) {
+fn radial(center: Pos2, radius: f32, stops: &[(f32, Color32)]) -> Mesh {
     const SEGMENTS: usize = 64;
     let mut mesh = Mesh::default();
     mesh.colored_vertex(center, stops[0].1);
@@ -690,7 +692,7 @@ fn radial(ui: &Ui, center: Pos2, radius: f32, stops: &[(f32, Color32)]) {
             }
         }
     }
-    ui.painter().add(mesh);
+    mesh
 }
 
 /// An overshooting ease, like the page's spring curve.

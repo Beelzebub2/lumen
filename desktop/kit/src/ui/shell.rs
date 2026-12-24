@@ -2,10 +2,12 @@
 //! phone's picture where the interface leaves a [`VideoSlot`]. Windows have no system frame; [`title_bar`] and
 //! [`resize_edges`] give them the title bar, buttons and borders the system would.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Ui, ViewportId};
+use egui::{pos2, vec2, Align2, ClippedPrimitive, CursorIcon, Id, Rect, Sense, TexturesDelta, Ui, ViewportId};
+use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use egui_winit::accesskit_winit;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -16,20 +18,42 @@ use crate::gfx::{Canvas, Gpu, VideoSlot};
 #[cfg(target_os = "linux")]
 use crate::system;
 use crate::ui::icons;
+use crate::ui::pulse::{self, Pulse};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, IconLook};
+
+/// A drawn interface stands in for a new one this long at most, so what it says about the time ("5 minutes ago")
+/// stays right in a window that keeps drawing.
+const STANDS_FOR: Duration = Duration::from_secs(1);
 
 pub struct Shell {
     pub window: Arc<Window>,
     pub ctx: egui::Context,
     state: egui_winit::State,
     canvas: Canvas,
-    /// When egui wants the next frame, if it asked for one.
+    /// When the interface wants to run again, if it asked to.
     pub repaint_at: Option<Instant>,
+    /// When the next step of an animation in the drawn interface is due.
+    pulse_at: Option<Instant>,
+    /// The interface as it was last drawn.
+    drawn: Option<Drawn>,
+    /// Something happened that the drawn interface does not show yet.
+    stale: Cell<bool>,
     /// Kept out of sight: drawing does not show it.
     pub hidden: bool,
     /// The person asked for the window, so it comes forward as soon as drawing shows it.
     forward: bool,
+}
+
+/// A drawn interface, to show again while only the phone's picture or a small animation moves.
+struct Drawn {
+    primitives: Vec<ClippedPrimitive>,
+    pulses: Vec<Pulse>,
+    pixels_per_point: f32,
+    size: PhysicalSize<u32>,
+    /// egui's clock as it ran, and when that was.
+    time: f64,
+    at: Instant,
 }
 
 impl Shell {
@@ -44,6 +68,7 @@ impl Shell {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         super::brand::install(&ctx);
+        pulse::accept(&ctx);
         let mut state = egui_winit::State::new(
             ctx.clone(),
             ViewportId::ROOT,
@@ -61,6 +86,9 @@ impl Shell {
             state,
             canvas,
             repaint_at: Some(Instant::now()),
+            pulse_at: None,
+            drawn: None,
+            stale: Cell::new(true),
             hidden: false,
             forward: false,
         })
@@ -71,12 +99,53 @@ impl Shell {
         self.hidden = true;
         self.forward = false;
         self.window.set_visible(false);
+        self.rest();
+    }
+
+    /// Whether the window is minimized. Windows still gives such a window a size, that of its old icon. Elsewhere
+    /// drawing goes on: a desktop there may not say when the window is back.
+    pub fn is_minimized(&self) -> bool {
+        cfg!(windows) && self.window.is_minimized().unwrap_or(false)
+    }
+
+    /// Leaves out a frame that nobody can see, in a minimized window. False when the interface has to run all the
+    /// same: it still has to take in what happened, such as a key let go, or it asked to run by now.
+    pub fn skip(&mut self) -> bool {
+        if !self.is_minimized() || self.wanted() {
+            return false;
+        }
+        self.pulse_at = None;
+        self.drawn = None;
+        true
+    }
+
+    /// Whether something happened that the interface has not taken in yet, or it asked to run by now.
+    fn wanted(&self) -> bool {
+        self.stale.get() || self.repaint_at.is_some_and(|at| at <= Instant::now())
+    }
+
+    /// Nothing is in sight: no frames, and none to show again.
+    fn rest(&mut self) {
         self.repaint_at = None;
+        self.pulse_at = None;
+        self.drawn = None;
+    }
+
+    /// Has the interface run and drawn again: something it shows has changed.
+    pub fn redraw(&self) {
+        self.stale.set(true);
+        self.window.request_redraw();
+    }
+
+    /// When this window wants to draw next, if it does.
+    pub fn due(&self) -> Option<Instant> {
+        [self.repaint_at, self.pulse_at].into_iter().flatten().min()
     }
 
     /// Lets the next `draw` show the window again, and brings it forward.
     pub fn show(&mut self) {
         self.hidden = false;
+        self.stale.set(true);
         if self.window.is_minimized().unwrap_or(false) {
             self.window.set_minimized(false);
         }
@@ -109,11 +178,15 @@ impl Shell {
             self.canvas.resize(size.width, size.height);
         }
         let response = self.state.on_window_event(&self.window, event);
+        if response.repaint {
+            self.stale.set(true);
+        }
         response.repaint
     }
 
     /// Handles a request from assistive technology; returns whether the window should draw again.
     pub fn on_access(&mut self, event: accesskit_winit::WindowEvent) -> bool {
+        self.stale.set(true);
         match event {
             accesskit_winit::WindowEvent::InitialTreeRequested => {
                 self.ctx.enable_accesskit();
@@ -136,11 +209,17 @@ impl Shell {
         let size = self.window.inner_size();
         if self.hidden || size.width == 0 || size.height == 0 {
             // Minimized: nothing to draw, but keep egui's clock going.
-            self.repaint_at = None;
+            self.rest();
             return;
         }
+        self.stale.set(false);
         let input = self.state.take_egui_input(&self.window);
-        let output = self.ctx.run_ui(input, |ui| run(ui));
+        let (time, at) = (input.time.unwrap_or_default(), Instant::now());
+        let output = self.ctx.run_ui(input, |ui| {
+            // egui may run the interface twice for one frame; only the last run counts.
+            let _ = pulse::take(ui.ctx());
+            run(ui)
+        });
         self.state.handle_platform_output(&self.window, output.platform_output);
         self.repaint_at = output
             .viewport_output
@@ -149,8 +228,14 @@ impl Shell {
             .filter(|delay| *delay < Duration::from_secs(3600))
             .map(|delay| Instant::now() + delay);
 
-        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        self.canvas.paint(&self.window, output.pixels_per_point, primitives, output.textures_delta, video);
+        let pixels_per_point = output.pixels_per_point;
+        let mut primitives = self.ctx.tessellate(output.shapes, pixels_per_point);
+        let pulses = pulse::take(&self.ctx);
+        // A picture freed after this frame may still be in it.
+        let lasts = output.textures_delta.free.is_empty();
+        self.canvas.paint(&self.window, pixels_per_point, &mut primitives, output.textures_delta, video);
+        self.pulse_at = pulse::next(&pulses).map(|every| Instant::now() + every);
+        self.drawn = lasts.then_some(Drawn { primitives, pulses, pixels_per_point, size, time, at });
         if !self.window.is_visible().unwrap_or(true) {
             // Shown after the first frame is drawn, so it never flashes white.
             self.window.set_visible(true);
@@ -158,6 +243,28 @@ impl Shell {
                 self.window.focus_window();
             }
         }
+    }
+
+    /// Shows the last drawn interface again, with `video` in it and its animations moved on. That costs a small part
+    /// of what [`Self::draw`] does. False when the interface has to run instead: something happened since, it asked
+    /// to run by now, or the last one is too old.
+    pub fn draw_again(&mut self, video: Option<&Frame>) -> bool {
+        if self.hidden || self.wanted() {
+            return false;
+        }
+        let now = Instant::now();
+        let size = self.window.inner_size();
+        let Some(drawn) = &mut self.drawn else { return false };
+        if now >= drawn.at + STANDS_FOR || size != drawn.size {
+            return false;
+        }
+        let time = drawn.time + (now - drawn.at).as_secs_f64();
+        if !pulse::step(&drawn.pulses, &mut drawn.primitives, time) {
+            return false;
+        }
+        self.canvas.paint(&self.window, drawn.pixels_per_point, &mut drawn.primitives, TexturesDelta::default(), video);
+        self.pulse_at = pulse::next(&drawn.pulses).map(|every| Instant::now() + every);
+        true
     }
 
     pub fn pixels_per_point(&self) -> f32 {

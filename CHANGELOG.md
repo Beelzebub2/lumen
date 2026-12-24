@@ -4,6 +4,11 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Changed
+
+- The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.
+- The setup window, the list of phones while one shares its screen, and a window that waits for its phone need less of the processor too.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added
