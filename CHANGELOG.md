@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-24
+
 ### Added
 
 - Send files both ways. On the PC, choose them on the new **Files** page or drop them on Lumen's window or the phone's screen; folders go too. On the phone, share them from any app with **Send to PC**.
@@ -176,7 +178,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
