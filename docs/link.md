@@ -205,5 +205,6 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on
   the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
 - `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.
-- `link/examples/fake_phone.rs`: a pretend phone for testing the PC without a device.
+- `phone/examples/fake_phone.rs`: a pretend phone for testing the PC without a device, with files, photos and texts of its
+  own.
 - `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the desktop app.

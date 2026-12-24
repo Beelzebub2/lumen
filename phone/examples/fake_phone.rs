@@ -1,20 +1,33 @@
-//! A pretend Lumen phone with Link on, for testing the PC without a device. It answers `/info` and `/link` the
-//! way the phone app does, then plays a short script: hello, battery, a chat notification with a reply box, a
-//! copied text, a sensitive notification, and removing the first notification. It prints what the PC sends, and counts
-//! the sound. With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it
-//! says it shares its screen, though there is no picture to open. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it
-//! copies that picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc".
-//! FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see `Look`) say what it looks like.
+//! A pretend Lumen phone with Link on, for testing the PC without a device. It answers `/info`, `/link` and `/data` the
+//! way the phone app does, with the phone's own code for the files, photos and texts, then plays a short script: hello,
+//! battery, a chat notification with a reply box, a copied text, a sensitive notification, and removing the first
+//! notification. It plays a song that the PC can pause and skip, and takes the calls the PC starts. It prints what the
+//! PC sends, and counts the sound.
 //!
-//! cargo run -p lumen-link --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
+//! A line typed here goes to the PC when it is a message in JSON: `{"type":"call","state":"ringing","name":"Ana"}`,
+//! `{"type":"remote","do":"move","dx":40,"dy":0}`, or `{"type":"offer","files":[{"id":"a.txt","name":"a.txt"}]}` for a
+//! file in its Download folder.
+//!
+//! With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it says it shares
+//! its screen, though there is no picture to open. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it copies that
+//! picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc". FAKE_PHONE_FOLDER
+//! is the folder that stands in for its storage, a new one unless set. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
+//! `Look`) say what it looks like.
+//!
+//! cargo run -p lumen-phone --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use lumen_link::message::{features, Action, Clip, Hello, Notification, Status};
+use lumen::data;
+use lumen::pretend::Pretend;
+use lumen_link::message::{features, Action, Call, CallAction, CallState, Clip, Hello, Media, MediaAction, Notification, Player, Status};
 use lumen_link::{link_key, Hand, Message, PhoneHandshake};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 #[tokio::main]
@@ -27,20 +40,81 @@ async fn main() {
     // The phone keeps only the hash of the key it gave the PC, and that hash is what the link proves.
     let key: [u8; 32] = link_key(key).expect("the key is 64 lowercase hex digits");
     let name = rest.first().cloned().unwrap_or_else(|| "Fake phone".into());
+    let folder = std::env::var_os("FAKE_PHONE_FOLDER").map_or_else(|| std::env::temp_dir().join(format!("lumen-fake-phone-{port}")), PathBuf::from);
+    let phone = Pretend::new(&folder);
+    println!("its storage is {}", folder.display());
+    let typed = broadcast::channel(64).0;
+    let lines = typed.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok).filter(|line| !line.trim().is_empty()) {
+            match serde_json::from_str::<Message>(&line) {
+                Ok(message) if message != Message::Unknown => drop(lines.send(message)),
+                Ok(_) => println!("no such message"),
+                Err(error) => println!("not a message: {error}"),
+            }
+        }
+    });
+    let song = Arc::new(Mutex::new(Song { track: 0, playing: false }));
     let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().expect("a port"))).await.expect("bind");
     println!("fake phone {id} ({name}) on 127.0.0.1:{port}");
     loop {
         let (stream, _) = listener.accept().await.expect("accept");
-        let (id, name) = (id.clone(), name.clone());
+        let (id, name, phone, song, typed) = (id.clone(), name.clone(), Arc::clone(&phone), Arc::clone(&song), typed.subscribe());
         tokio::spawn(async move {
-            if let Err(error) = serve(stream, &id, &name, key).await {
+            if let Err(error) = serve(stream, &id, &name, key, phone, song, typed).await {
                 println!("connection ended: {error}");
             }
         });
     }
 }
 
-async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Result<(), String> {
+/// What the pretend phone plays.
+struct Song {
+    track: usize,
+    playing: bool,
+}
+
+const TRACKS: [(&str, u64); 3] = [("Bright Morning", 214_000), ("Down by the River", 187_000), ("Last Train", 251_000)];
+
+impl Song {
+    fn media(&self) -> Message {
+        let (title, length) = TRACKS[self.track];
+        let player = Player {
+            id: "music".into(),
+            app: "Music".into(),
+            title: title.into(),
+            artist: "The Rivers".into(),
+            playing: self.playing,
+            position: Some(30_000),
+            length: Some(length),
+            next: true,
+            previous: true,
+            seek: true,
+            cover: None,
+        };
+        Message::Media(Media { players: vec![player] })
+    }
+
+    fn act(&mut self, action: MediaAction) {
+        match action {
+            MediaAction::Play => self.playing = true,
+            MediaAction::Pause => self.playing = false,
+            MediaAction::Next => self.track = (self.track + 1) % TRACKS.len(),
+            MediaAction::Previous => self.track = (self.track + TRACKS.len() - 1) % TRACKS.len(),
+            MediaAction::Seek | MediaAction::Unknown => {}
+        }
+    }
+}
+
+async fn serve(
+    mut stream: TcpStream,
+    id: &str,
+    name: &str,
+    key: [u8; 32],
+    phone: Arc<Pretend>,
+    song: Arc<Mutex<Song>>,
+    mut typed: broadcast::Receiver<Message>,
+) -> Result<(), String> {
     let mut head = [0u8; 64];
     let read = stream.peek(&mut head).await.map_err(|error| error.to_string())?;
     let line = String::from_utf8_lossy(&head[..read]).to_string();
@@ -52,6 +126,11 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
         return Ok(());
+    }
+    if line.starts_with("GET /data") {
+        let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
+        let (_, session) = data::admit(&mut ws, id, |_| Some(key)).await.ok_or("the PC's key is another one")?;
+        return data::serve(&mut ws, session, phone, "PC").await;
     }
     if !line.starts_with("GET /link") {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
@@ -95,7 +174,23 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
         ..Default::default()
     };
     let picture = std::env::var("FAKE_PHONE_PICTURE").ok();
-    let mut features = [features::NOTIFICATIONS, features::CLIPBOARD, features::STATUS, features::RING, features::SPEAKER].map(String::from).to_vec();
+    let mut features = [
+        features::NOTIFICATIONS,
+        features::CLIPBOARD,
+        features::STATUS,
+        features::RING,
+        features::SPEAKER,
+        features::FILES,
+        features::LINKS,
+        features::PHOTOS,
+        features::STORAGE,
+        features::TEXTS,
+        features::MEDIA,
+        features::CALLS,
+        features::DIAL,
+    ]
+    .map(String::from)
+    .to_vec();
     if picture.is_some() {
         features.push(features::PICTURES.into());
     }
@@ -112,6 +207,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
             }),
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
+        (0, song.lock().unwrap().media()),
         (3, Message::Notification(chat.clone())),
         (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
         (9, Message::Notification(code)),
@@ -120,7 +216,7 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
     ];
     let mut script = script;
     if std::env::var_os("FAKE_PHONE_SPEAKER").is_some() {
-        script.insert(2, (2, Message::Speaker { on: true }));
+        script.insert(3, (2, Message::Speaker { on: true }));
     }
     if let Some(path) = &picture {
         let file = std::fs::read(path).expect("FAKE_PHONE_PICTURE is a file");
@@ -153,7 +249,25 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                             std::fs::write(format!("{path}.from-pc"), file).map_err(|error| error.to_string())?;
                         }
                     }
-                    Ok(message) => println!("from PC: {message:?}"),
+                    Ok(message) => {
+                        println!("from PC: {message:?}");
+                        let answer = match message {
+                            Message::MediaDo { action, .. } => {
+                                let mut song = song.lock().unwrap();
+                                song.act(action);
+                                Some(song.media())
+                            }
+                            Message::Dial { number } => Some(Message::Call(Call { state: CallState::Active, number: Some(number), name: None })),
+                            Message::CallDo { action: CallAction::Answer } => {
+                                Some(Message::Call(Call { state: CallState::Active, number: None, name: Some("Ana Pereira".into()) }))
+                            }
+                            Message::CallDo { action: CallAction::End } => Some(Message::Call(Call::default())),
+                            _ => None,
+                        };
+                        if let Some(answer) = answer {
+                            ws.send(Frame::binary(session.seal(&answer))).await.map_err(|error| error.to_string())?;
+                        }
+                    }
                     Err(error) => return Err(error.to_string()),
                 },
                 Some(Ok(Frame::Close(_))) | None => return Ok(()),
@@ -166,6 +280,10 @@ async fn serve(mut stream: TcpStream, id: &str, name: &str, key: [u8; 32]) -> Re
                     Message::Clip(clip) if clip.picture.is_some() => println!("to PC: a picture"),
                     message => println!("to PC: {message:?}"),
                 }
+                ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+            }
+            Ok(message) = typed.recv() => {
+                println!("to PC: {message:?}");
                 ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
             }
             _ = ping.tick() => {

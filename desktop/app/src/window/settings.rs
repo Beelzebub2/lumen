@@ -293,8 +293,12 @@ impl Pages {
         let Some((name, run)) = &mut self.command else { return };
         let row = card.row(ui, 14.0 + 38.0 + 8.0 + 38.0 + 12.0 + 36.0 + 14.0);
         let line = |index: f32| Rect::from_min_size(row.min + vec2(14.0, 14.0 + 46.0 * index), vec2(row.width() - 28.0, 38.0));
-        parts::field(ui, line(0.0), Id::unique("command-name"), name, "Name, such as Lock this PC");
-        parts::field(ui, line(1.0), Id::unique("command-run"), run, system::COMMAND_HINT);
+        let named = parts::field(ui, line(0.0), Id::unique("command-name"), name, "Name, such as Lock this PC");
+        let written = parts::field(ui, line(1.0), Id::unique("command-run"), run, system::COMMAND_HINT);
+        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if enter && named.lost_focus() {
+            written.request_focus();
+        }
         let ready = !name.trim().is_empty() && !run.trim().is_empty();
         let (save, cancel) = (Look::small(Kind::Primary), Look::small(Kind::Ghost));
         let y = row.max.y - 14.0 - 36.0;
@@ -302,7 +306,7 @@ impl Pages {
         let back = Rect::from_min_size(pos2(add.min.x - 8.0 - 80.0, y), vec2(80.0, 36.0));
         if widgets::button_in(ui, back, "Cancel", &cancel, true).clicked() {
             self.command = None;
-        } else if widgets::button_in(ui, add, "Add", &save, ready).clicked() {
+        } else if widgets::button_in(ui, add, "Add", &save, ready).clicked() || (ready && enter && written.lost_focus()) {
             let mut id = [0; 8];
             let _ = getrandom::fill(&mut id);
             let id = id.map(|byte| format!("{byte:02x}")).concat();
