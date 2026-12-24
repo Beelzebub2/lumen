@@ -241,10 +241,11 @@ pub enum Need {
     Storage,
     Texts,
     Calls,
+    Wallpaper,
 }
 
 impl Need {
-    pub const ALL: [Need; 4] = [Need::Photos, Need::Storage, Need::Texts, Need::Calls];
+    pub const ALL: [Need; 5] = [Need::Photos, Need::Storage, Need::Texts, Need::Calls, Need::Wallpaper];
 
     /// Its name on the Java side.
     pub fn id(self) -> &'static str {
@@ -253,6 +254,7 @@ impl Need {
             Need::Storage => "storage",
             Need::Texts => "texts",
             Need::Calls => "calls",
+            Need::Wallpaper => "wallpaper",
         }
     }
 }

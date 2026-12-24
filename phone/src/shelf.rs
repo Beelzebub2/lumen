@@ -108,6 +108,23 @@ fn ask<T: DeserializeOwned>(method: &str, texts: &[&str]) -> Result<T> {
     }
 }
 
+/// The JPEG that a method of Bridge makes of the picture `id`, to fit in a square of `side` pixels.
+fn small(method: &str, id: &str, side: u32) -> Result<Opened> {
+    let side = side.clamp(32, 2048) as jint;
+    let picture = jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let id = env.new_string(id)?;
+        let picture = env.call_static_method(class, method, "(Ljava/lang/String;I)[B", &[JValue::Object(&id), JValue::Int(side)])?.l()?;
+        if picture.is_null() {
+            return Ok(None);
+        }
+        env.convert_byte_array(JByteArray::from(picture)).map(Some)
+    });
+    let picture = picture.flatten().ok_or(Failure::new(Why::Gone))?;
+    let size = Some(picture.len() as u64);
+    Ok(Opened { name: format!("{id}.jpg"), size, modified: None, file: Box::new(std::io::Cursor::new(picture)), shown: false })
+}
+
 #[derive(Deserialize)]
 struct Photos {
     photos: Vec<Photo>,
@@ -243,19 +260,11 @@ impl Phone for Android {
             }
             What::Thumbnail { id, side } => {
                 self.allowed(|settings| settings.photos)?;
-                let side = (*side).clamp(32, 2048) as jint;
-                let picture = jvm::with_env(|env| {
-                    let class = jvm::bridge(env)?;
-                    let id = env.new_string(id)?;
-                    let picture = env.call_static_method(class, "thumbnail", "(Ljava/lang/String;I)[B", &[JValue::Object(&id), JValue::Int(side)])?.l()?;
-                    if picture.is_null() {
-                        return Ok(None);
-                    }
-                    env.convert_byte_array(JByteArray::from(picture)).map(Some)
-                });
-                let picture = picture.flatten().ok_or(Failure::new(Why::Gone))?;
-                let size = Some(picture.len() as u64);
-                Ok(Opened { name: format!("{id}.jpg"), size, modified: None, file: Box::new(std::io::Cursor::new(picture)), shown: false })
+                small("thumbnail", id, *side)
+            }
+            What::Wallpaper { id, side } => {
+                self.allowed(|settings| settings.wallpaper)?;
+                small("wallpaper", &id.to_string(), *side)
             }
             What::Path { path } => Ok(Opened { shown: false, ..self.folders()?.open(path)? }),
             What::Unknown => Err(Failure::new(Why::Failed)),
@@ -374,7 +383,16 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_linkedPcs(_env: JNIEnv, _cla
 extern "system" fn Java_dev_lumen_screencast_Bridge_accessChanged(_env: JNIEnv, _class: JClass) {
     let Some(core) = core::get() else { return };
     watch(&core.store.get());
+    core.look_changed();
     core.notify();
+}
+
+/// The phone has another wallpaper.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_wallpaperChanged(_env: JNIEnv, _class: JClass) {
+    if let Some(core) = core::get() {
+        core.look_changed();
+    }
 }
 
 /// Files from the share sheet, already open, for the saved PC `pc`, or for the next one to link when that is empty.

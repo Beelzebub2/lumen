@@ -11,12 +11,14 @@ use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInf
 use lumen_link::message::features;
 
 use super::add::Add;
+use super::parts::Textures;
 use super::{feed, ground, Request, Tab, View, APART, GAP};
 use crate::discovery::{Phone, Via};
 use crate::scene::{looks, standing};
 use crate::shared::Shared;
 use crate::store::Settings;
 use crate::sync::link::{PhoneLink, State as LinkState};
+use crate::ui::device::Device;
 use crate::ui::form::{Card, Page};
 use crate::ui::icons;
 use crate::ui::theme::{self, *};
@@ -24,6 +26,9 @@ use crate::ui::widgets::{self, Corner, Pressed, Tile, QUIET};
 
 /// The height of the picture at the top of a phone's page.
 pub const HERO: f32 = 236.0;
+/// How tall the wallpaper is asked for, for the phone on its page and for the one in the list.
+const WALLPAPER: u32 = 640;
+const SMALL_WALLPAPER: u32 = 128;
 /// How many of a phone's notifications its page shows.
 const LATEST: usize = 3;
 /// How long the page says that a phone rings.
@@ -116,11 +121,22 @@ pub struct Phones {
     /// The phone that was asked to ring, and when.
     rang: Option<(String, Instant)>,
     covers: super::playing::Covers,
+    wallpapers: Textures,
 }
 
 impl Phones {
     pub fn new(shared: Arc<Shared>) -> Phones {
-        Phones { shared, previous: HashSet::new(), first_list: true, auto_opened: HashSet::new(), selected: None, forgetting: false, rang: None, covers: Default::default() }
+        Phones {
+            wallpapers: Textures::new(Arc::clone(&shared)),
+            shared,
+            previous: HashSet::new(),
+            first_list: true,
+            auto_opened: HashSet::new(),
+            selected: None,
+            forgetting: false,
+            rang: None,
+            covers: Default::default(),
+        }
     }
 
     /// Another page opens: a question left unanswered here is taken back.
@@ -178,13 +194,32 @@ impl Phones {
         requests.push(Request::Changed);
     }
 
+    /// Call it before any phone is drawn.
+    pub fn begin(&mut self, ui: &Ui) {
+        self.wallpapers.begin(ui);
+    }
+
+    /// The phone as its place in the list on the left shows it.
+    pub fn small(&mut self, ui: &Ui, row: &Row, view: &View, list: &List) -> Device {
+        self.device(ui, row, view, &list.settings, SMALL_WALLPAPER)
+    }
+
+    /// A phone as it looks, with its wallpaper when it shows it, at most `side` pixels tall.
+    fn device(&mut self, ui: &Ui, row: &Row, view: &View, settings: &Settings, side: u32) -> Device {
+        let saved = settings.phones.get(&row.id);
+        let linked = view.links.get(&row.id).is_some_and(|link| link.state == LinkState::Linked);
+        let wallpaper = saved.and_then(|saved| self.wallpapers.wallpaper(ui, &row.id, saved, linked, side));
+        looks(saved, &row.name).with_picture(wallpaper)
+    }
+
     /// The page of the phone that is picked. `within` is all its light may reach. Returns the page to go to.
     #[allow(clippy::too_many_arguments)]
     pub fn page(&mut self, ui: &mut Ui, page: &Page, within: Rect, view: &View, list: &List, add: &mut Add, requests: &mut Vec<Request>) -> Option<Tab> {
         let row = self.current(list)?;
         let (settings, link) = (&list.settings, view.links.get(&row.id));
         let is_open = view.open.contains(&row.id);
-        hero(ui, page, within, row, view, settings, requests);
+        let device = self.device(ui, row, view, settings, WALLPAPER);
+        hero(ui, page, within, row, &device, view, settings, requests);
 
         self.trouble(ui, page, row, link, settings, add, requests);
         let doing = view.doing.get(&row.id);
@@ -383,7 +418,7 @@ impl Phones {
 
 /// The top of a phone's page, in the light of its wallpaper: its name, what it is doing, and the phone as it looks.
 #[allow(clippy::too_many_arguments)]
-fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, view: &View, settings: &Settings, requests: &mut Vec<Request>) {
+fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, device: &Device, view: &View, settings: &Settings, requests: &mut Vec<Request>) {
     let (link, is_open) = (view.links.get(&row.id), view.open.contains(&row.id));
     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), HERO), Sense::hover());
     let hero = Rect::from_min_size(pos2(page.left, space.min.y), vec2(page.width, HERO - 24.0));
@@ -405,7 +440,7 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, view: &View, settings
     };
     let shares = theme::ease(ui.ctx().animate_bool_with_time(base.with("live"), live, theme::motion(0.6)));
     let lit = theme::ease(ui.ctx().animate_bool_with_time(base.with("lit"), row.there(view), theme::motion(0.5)));
-    standing(ui, within, slot, &looks(settings.phones.get(&row.id), &row.name), lit + hover, shares);
+    standing(ui, within, slot, device, lit + hover, shares);
 
     let width = slot.min.x - 20.0 - hero.min.x;
     let mut size = 42.0;
@@ -443,14 +478,13 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, view: &View, settings
 
 /// A saved phone's place in the list on the left. Returns true when it was picked.
 #[allow(clippy::too_many_arguments)]
-pub fn listed(ui: &mut Ui, id: Id, rect: Rect, row: &Row, view: &View, list: &List, selected: bool, narrow: bool) -> bool {
+pub fn listed(ui: &mut Ui, id: Id, rect: Rect, row: &Row, device: &Device, view: &View, list: &List, selected: bool, narrow: bool) -> bool {
     let link = view.links.get(&row.id);
     let (state, color) = brief(row, link, &list.settings, view.open.contains(&row.id));
     let (response, on, hover) = ground(ui, id, rect, &format!("{}: {state}", row.name), selected);
     let live = row.live.is_some();
     let lit = theme::ease(ui.ctx().animate_bool_with_time(id.with("lit"), row.there(view), theme::motion(0.5)));
     let center = if narrow { rect.center() } else { pos2(rect.min.x + 25.0, rect.center().y) };
-    let device = looks(list.settings.phones.get(&row.id), &row.name);
     device.draw(ui.painter(), Rect::from_center_size(center, vec2(26.0, 42.0)), lit * (0.92 + 0.3 * hover));
     if live {
         let dot = center + vec2(13.0, -20.0);

@@ -475,6 +475,8 @@ fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     guarded(ui, &mut card, view, action, Need::Photos, &icons::PICTURE, ("Photos and videos", detail), settings.photos, |settings, on| settings.photos = on);
     let detail = "Linked PCs can open every folder you see in Android's Files app, copy from it and put files there. They can't delete or change any.";
     guarded(ui, &mut card, view, action, Need::Storage, &icons::FOLDER, ("All files", detail), settings.storage, |settings, on| settings.storage = on);
+    let detail = "Linked PCs show this phone with its wallpaper. Android 13 and later only allow that with access to all files, which your PCs don't get unless All files is on.";
+    guarded(ui, &mut card, view, action, Need::Wallpaper, &icons::PHONE, ("Wallpaper", detail), settings.wallpaper, |settings, on| settings.wallpaper = on);
     card.end(ui);
     link_off(ui, page, view);
 }
@@ -605,6 +607,7 @@ pub fn files_summary(view: &View) -> String {
             (settings.open_links, None, "links"),
             (settings.photos, Some(Need::Photos), "photos"),
             (settings.storage, Some(Need::Storage), "all files"),
+            (settings.wallpaper, Some(Need::Wallpaper), "wallpaper"),
         ],
     )
 }

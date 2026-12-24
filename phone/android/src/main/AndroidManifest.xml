@@ -35,7 +35,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- What linked PCs may see of this phone. Each is asked for only when the person turns it on in Lumen, and off
-         until then: photos, all files, text messages, and calls. -->
+         until then: photos, all files, text messages, calls, and the wallpaper, which Android 13 and later only let an
+         app read that may manage all files. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
@@ -73,6 +74,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />
+        </intent>
+        <!-- Whether the wallpaper is a live one, which has no picture to show on a PC. -->
+        <intent>
+            <action android:name="android.service.wallpaper.WallpaperService" />
         </intent>
     </queries>
 

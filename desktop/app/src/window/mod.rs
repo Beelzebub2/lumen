@@ -324,6 +324,7 @@ impl MainWindow {
 
 impl State {
     fn ui(&mut self, ui: &mut Ui, window: &Window, view: &View, list: &phones::List, requests: &mut Vec<Request>) {
+        self.phones.begin(ui);
         let full = ui.max_rect();
         let narrow = full.width() < RAIL_BELOW;
         let side = Rect::from_min_size(full.min, vec2(if narrow { RAIL } else { SIDEBAR }, full.height()));
@@ -520,7 +521,8 @@ impl State {
                                 let place = Rect::from_min_size(pos2(rect.min.x + side, space.min.y), vec2(rect.width() - 2.0 * side, PHONE));
                                 let id = Id::unique(("sidebar-phone", &phone.id));
                                 places.push((id, Place::Phone(phone.id.clone())));
-                                if phones::listed(ui, id, place, phone, view, list, current.as_deref() == Some(phone.id.as_str()), narrow) {
+                                let device = self.phones.small(ui, phone, view, list);
+                                if phones::listed(ui, id, place, phone, &device, view, list, current.as_deref() == Some(phone.id.as_str()), narrow) {
                                     picked = Some(Place::Phone(phone.id.clone()));
                                 }
                             }

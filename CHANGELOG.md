@@ -17,8 +17,9 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
 - Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
 - The **Notifications** page of the desktop app lists your phones' notifications, and each phone's page its latest ones. Dismiss one there, or clear them all. They follow the same privacy settings as the ones that pop up, and are still kept in memory only.
+- The desktop app can draw your phone with its own wallpaper instead of only its colours. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on.
 
-Photos, folders, text messages and calls stay off until you turn each on under **Files and photos** and **Texts and calls** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
+Photos, folders, the wallpaper, text messages and calls stay off until you turn each on under **Files and photos** and **Texts and calls** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
 
 ### Changed
 

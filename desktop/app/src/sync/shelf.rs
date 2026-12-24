@@ -93,13 +93,15 @@ fn newest_last<T: Clone>(id: impl Fn(&T) -> String) -> impl FnOnce(&mut Vec<T>, 
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct PictureId {
-    id: String,
-    side: u32,
+/// How large a picture may be: as large as it was asked for.
+fn side(what: &What) -> u32 {
+    match what {
+        What::Thumbnail { side, .. } | What::Wallpaper { side, .. } => *side,
+        _ => u32::MAX,
+    }
 }
 
-/// A small picture of a photo.
+/// A small picture of a photo, or of the wallpaper.
 pub enum Picture {
     /// On its way.
     Waiting,
@@ -112,27 +114,27 @@ pub enum Picture {
 #[derive(Default)]
 struct Pictures {
     /// As they came from the phone.
-    files: HashMap<PictureId, Arc<Vec<u8>>>,
+    files: HashMap<What, Arc<Vec<u8>>>,
     /// In the order they came.
-    order: VecDeque<PictureId>,
-    ready: HashMap<PictureId, ColorImage>,
-    none: HashSet<PictureId>,
+    order: VecDeque<What>,
+    ready: HashMap<What, ColorImage>,
+    none: HashSet<What>,
     /// The ones to get, with when a page last showed their place, and the order they were first asked for in.
-    waiting: HashMap<PictureId, (u64, u64)>,
+    waiting: HashMap<What, (u64, u64)>,
     count: u64,
 }
 
 impl Pictures {
     /// The next one to get: what is on the screen now comes before what was scrolled past.
-    fn next(&mut self) -> Option<PictureId> {
-        let next = self.waiting.iter().max_by_key(|(_, (shown, order))| (*shown, std::cmp::Reverse(*order))).map(|(id, _)| id.clone())?;
+    fn next(&mut self) -> Option<What> {
+        let next = self.waiting.iter().max_by_key(|(_, (shown, order))| (*shown, std::cmp::Reverse(*order))).map(|(what, _)| what.clone())?;
         self.waiting.remove(&next);
         Some(next)
     }
 
-    fn keep(&mut self, id: PictureId, file: Arc<Vec<u8>>) {
-        if self.files.insert(id.clone(), file).is_none() {
-            self.order.push_back(id);
+    fn keep(&mut self, what: What, file: Arc<Vec<u8>>) {
+        if self.files.insert(what.clone(), file).is_none() {
+            self.order.push_back(what);
         }
         while self.order.len() > PICTURES_KEPT {
             if let Some(oldest) = self.order.pop_front() {
@@ -335,26 +337,25 @@ impl Shelf {
         self.texts_changed(phone);
     }
 
-    /// The phone's picture of a photo or video, at most `side` pixels wide and high.
-    pub fn picture(self: &Arc<Self>, phone: &str, id: &str, side: u32) -> Picture {
+    /// The phone's picture of a photo or video (`What::Thumbnail`), or of its wallpaper.
+    pub fn picture(self: &Arc<Self>, phone: &str, what: &What) -> Picture {
         let frame = self.frame.load(std::sync::atomic::Ordering::Relaxed);
-        let id = PictureId { id: id.into(), side };
         self.with(phone, |held| {
             let pictures = &mut held.pictures;
-            if let Some(ready) = pictures.ready.remove(&id) {
+            if let Some(ready) = pictures.ready.remove(what) {
                 return Picture::Ready(ready);
             }
-            if pictures.none.contains(&id) {
+            if pictures.none.contains(what) {
                 return Picture::None;
             }
-            match pictures.waiting.get_mut(&id) {
+            match pictures.waiting.get_mut(what) {
                 Some((shown, _)) => *shown = frame,
                 None => {
                     pictures.count += 1;
                     let count = pictures.count;
-                    pictures.waiting.insert(id, (frame, count));
+                    pictures.waiting.insert(what.clone(), (frame, count));
                     if pictures.waiting.len() > PICTURES_WAITING {
-                        let oldest = pictures.waiting.iter().min_by_key(|(_, (shown, order))| (*shown, *order)).map(|(id, _)| id.clone());
+                        let oldest = pictures.waiting.iter().min_by_key(|(_, (shown, order))| (*shown, *order)).map(|(what, _)| what.clone());
                         oldest.and_then(|oldest| pictures.waiting.remove(&oldest));
                     }
                 }
@@ -366,7 +367,7 @@ impl Shelf {
     /// The file of a small picture, straight from the phone: to copy it.
     pub async fn picture_file(&self, phone: &str, id: &str, side: u32) -> Result<Arc<Vec<u8>>, Trouble> {
         let mut data = None;
-        let file = self.bring(phone, &mut data, &PictureId { id: id.into(), side }).await;
+        let file = self.bring(phone, &mut data, &What::Thumbnail { id: id.into(), side }).await;
         if let Some(data) = data {
             data.close().await;
         }
@@ -456,9 +457,9 @@ impl Shelf {
                 let mut phones = self.phones.lock().unwrap();
                 let Some(held) = phones.get_mut(&phone) else { break };
                 match held.pictures.next() {
-                    Some(id) => {
-                        let file = held.pictures.files.get(&id).cloned();
-                        Ok((id, file))
+                    Some(what) => {
+                        let file = held.pictures.files.get(&what).cloned();
+                        Ok((what, file))
                     }
                     None if data.is_none() => {
                         held.drawing = false;
@@ -467,7 +468,7 @@ impl Shelf {
                     None => Err(Arc::clone(&held.wake)),
                 }
             };
-            let (id, file) = match next {
+            let (what, file) = match next {
                 Ok(next) => next,
                 Err(wake) => {
                     let woken = wake.notified();
@@ -482,13 +483,13 @@ impl Shelf {
             };
             let file = match file {
                 Some(file) => Ok(file),
-                None => self.bring(&phone, &mut data, &id).await,
+                None => self.bring(&phone, &mut data, &what).await,
             };
             let picture = match file {
                 Ok(file) => {
                     failures = 0;
                     let decode = Arc::clone(&file);
-                    let side = id.side;
+                    let side = side(&what);
                     let picture = tokio::task::spawn_blocking(move || unpack(&decode, side)).await.ok().flatten();
                     picture.map(|picture| (file, picture))
                 }
@@ -508,18 +509,17 @@ impl Shelf {
             };
             self.change(&phone, |held| match picture {
                 Some((file, picture)) => {
-                    held.pictures.keep(id.clone(), file);
-                    held.pictures.ready.insert(id, picture);
+                    held.pictures.keep(what.clone(), file);
+                    held.pictures.ready.insert(what, picture);
                 }
                 None => {
-                    held.pictures.none.insert(id);
+                    held.pictures.none.insert(what);
                 }
             });
         }
     }
 
-    async fn bring(&self, phone: &str, data: &mut Option<Data>, id: &PictureId) -> Result<Arc<Vec<u8>>, Trouble> {
-        let what = What::Thumbnail { id: id.id.clone(), side: id.side };
+    async fn bring(&self, phone: &str, data: &mut Option<Data>, what: &What) -> Result<Arc<Vec<u8>>, Trouble> {
         let kept = data.is_some();
         if !kept {
             *data = Some(self.open(phone).await?);
@@ -527,7 +527,7 @@ impl Shelf {
         let file = match data.as_mut().expect("just opened").whole(what.clone(), MOST_PICTURE).await {
             Err(Trouble::Broken(_)) if kept => {
                 *data = Some(self.open(phone).await?);
-                data.as_mut().expect("just opened").whole(what, MOST_PICTURE).await
+                data.as_mut().expect("just opened").whole(what.clone(), MOST_PICTURE).await
             }
             result => result,
         };
@@ -680,7 +680,7 @@ mod tests {
         let get = |id: &str| {
             let (shelf, id) = (Arc::clone(&pair.shelf), id.to_string());
             async move {
-                until(|| shelf.picture("phone-1", &id, 20), |picture| !matches!(picture, Picture::Waiting)).await
+                until(|| shelf.picture("phone-1", &What::Thumbnail { id: id.clone(), side: 20 }), |picture| !matches!(picture, Picture::Waiting)).await
             }
         };
         let Picture::Ready(picture) = get("IMG_0007.png").await else { panic!("no picture") };
@@ -691,15 +691,28 @@ mod tests {
         assert!(matches!(get("IMG_0007.png").await, Picture::Ready(_)), "from memory");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wallpaper_is_the_one_with_its_number() {
+        let pair = pair("wallpaper").await;
+        image::RgbImage::from_pixel(90, 200, image::Rgb([200, 80, 40])).save(pair.root.join("wallpaper-7.jpg")).unwrap();
+        let get = |id: u32| {
+            let shelf = Arc::clone(&pair.shelf);
+            async move { until(|| shelf.picture("phone-1", &What::Wallpaper { id, side: 100 }), |picture| !matches!(picture, Picture::Waiting)).await }
+        };
+        let Picture::Ready(picture) = get(7).await else { panic!("no wallpaper") };
+        assert_eq!(picture.resolution(), [45, 100]);
+        assert!(matches!(get(8).await, Picture::None), "the phone has another one by now");
+    }
+
     #[test]
     fn what_is_on_the_screen_comes_first() {
         let mut pictures = Pictures::default();
-        let id = |id: &str| PictureId { id: id.into(), side: 1 };
+        let what = |id: &str| What::Thumbnail { id: id.into(), side: 1 };
         for (name, shown, order) in [("scrolled past", 1, 1), ("second", 5, 3), ("first", 5, 2)] {
-            pictures.waiting.insert(id(name), (shown, order));
+            pictures.waiting.insert(what(name), (shown, order));
         }
-        let order: Vec<String> = std::iter::from_fn(|| pictures.next()).map(|id| id.id).collect();
-        assert_eq!(order, ["first", "second", "scrolled past"]);
+        let order: Vec<What> = std::iter::from_fn(|| pictures.next()).collect();
+        assert_eq!(order, ["first", "second", "scrolled past"].map(what));
     }
 
     #[tokio::test(flavor = "multi_thread")]

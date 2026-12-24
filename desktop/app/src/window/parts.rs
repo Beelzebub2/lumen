@@ -7,12 +7,14 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Response, Sense,
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use lumen_link::data::What;
 
 use super::View;
 use crate::shared::Shared;
-use crate::store::Settings;
+use crate::store::{SavedPhone, Settings};
 use crate::sync::link::{PhoneLink, State};
 use crate::sync::shelf::Picture;
+use crate::ui::device;
 use crate::ui::form::Page;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{self, *};
@@ -129,7 +131,9 @@ pub fn line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32)
 /// The small pictures that are on the screen.
 pub struct Textures {
     shared: Arc<Shared>,
-    held: HashMap<(String, String, u32), (Option<TextureHandle>, u64)>,
+    /// The window they are for: they show in no other, and it is a new one each time it opens on some desktops.
+    window: Option<egui::Context>,
+    held: HashMap<(String, What), (Option<TextureHandle>, u64)>,
     frame: u64,
 }
 
@@ -138,11 +142,15 @@ const TEXTURES: usize = 200;
 
 impl Textures {
     pub fn new(shared: Arc<Shared>) -> Textures {
-        Textures { shared, held: HashMap::new(), frame: 0 }
+        Textures { shared, window: None, held: HashMap::new(), frame: 0 }
     }
 
     /// Call it before a page shows any.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, ui: &Ui) {
+        if self.window.as_ref() != Some(ui.ctx()) {
+            self.held.clear();
+            self.window = Some(ui.ctx().clone());
+        }
         self.shared.shelf.frame();
         self.frame += 1;
         if self.held.len() > TEXTURES {
@@ -151,14 +159,15 @@ impl Textures {
         }
     }
 
-    /// A picture of a photo or video on the phone. The outer `None` says it is on its way, the inner that there is none.
-    pub fn get(&mut self, ui: &Ui, phone: &str, id: &str, side: u32) -> Option<Option<TextureHandle>> {
-        let key = (phone.to_string(), id.to_string(), side);
+    /// A picture of a photo or video on the phone, or of its wallpaper. The outer `None` says it is on its way, the inner
+    /// that there is none.
+    pub fn get(&mut self, ui: &Ui, phone: &str, what: What) -> Option<Option<TextureHandle>> {
+        let key = (phone.to_string(), what);
         if let Some((texture, shown)) = self.held.get_mut(&key) {
             *shown = self.frame;
             return Some(texture.clone());
         }
-        let texture = match self.shared.shelf.picture(phone, id, side) {
+        let texture = match self.shared.shelf.picture(phone, &key.1) {
             Picture::Waiting => return None,
             Picture::Ready(picture) => Some(ui.ctx().load_texture("photo", picture, TextureOptions::LINEAR)),
             Picture::None => None,
@@ -168,8 +177,25 @@ impl Textures {
     }
 
     /// One that is here already, without asking the phone for it.
-    pub fn held(&self, phone: &str, id: &str, side: u32) -> Option<TextureHandle> {
-        self.held.get(&(phone.to_string(), id.to_string(), side))?.0.clone()
+    pub fn held(&self, phone: &str, what: What) -> Option<TextureHandle> {
+        self.held.get(&(phone.to_string(), what))?.0.clone()
+    }
+
+    /// The wallpaper of a phone that shows it, at most `side` pixels tall. A phone that is away has the one that came
+    /// while it was `linked`. One that the phone no longer shows is dropped, and one that did not come is asked for again
+    /// when the phone links next.
+    pub fn wallpaper(&mut self, ui: &Ui, phone: &str, saved: &SavedPhone, linked: bool, side: u32) -> Option<device::Picture> {
+        let shown = saved.look.as_ref().and_then(|look| look.wallpaper);
+        self.held.retain(|(of, what), (texture, _)| match what {
+            What::Wallpaper { id, .. } if of == phone => Some(*id) == shown && (linked || texture.is_some()),
+            _ => true,
+        });
+        let id = shown?;
+        let what = What::Wallpaper { id, side };
+        let texture = if linked { self.get(ui, phone, what).flatten() } else { self.held(phone, what) };
+        let here = Id::unique(("wallpaper", phone, id, side));
+        let there = theme::ease(ui.ctx().animate_bool_with_time(here, texture.is_some(), theme::motion(0.5)));
+        texture.map(|texture| device::Picture { texture: texture.id(), size: texture.resolution_vec2(), there })
     }
 
     pub fn clear(&mut self) {
@@ -180,9 +206,7 @@ impl Textures {
 /// Paints a picture so that it fills `rect`; what does not fit is cut off at both sides.
 pub fn fill(ui: &Ui, rect: Rect, texture: &TextureHandle, radius: u8, tint: Color32) {
     let size = texture.resolution_vec2();
-    let scale = (rect.width() / size.x.max(1.0)).max(rect.height() / size.y.max(1.0));
-    let part = vec2(rect.width() / (size.x * scale), rect.height() / (size.y * scale));
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+    let uv = device::covering(size, rect.size());
     egui::Image::from_texture((texture.id(), size)).uv(uv).corner_radius(CornerRadius::same(radius)).tint(tint).paint_at(ui, rect);
 }
 
