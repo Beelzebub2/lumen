@@ -44,10 +44,37 @@
 
     <string name="share_label">Send to PC</string>
     <string name="share_nothing">There is no text to send.</string>
-    <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send text to your PCs.</string>
+    <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send to your PCs.</string>
     <string name="share_waiting">No PC is linked right now. The first one to link in the next 30 seconds gets it.</string>
     <plurals name="share_sent">
         <item quantity="one">Sent to your PC\'s clipboard</item>
         <item quantity="other">Sent to %d PCs\' clipboards</item>
     </plurals>
+
+    <string name="copy_nothing">Nothing to send. Copy something first.</string>
+    <string name="copy_unreadable">Lumen couldn\'t read the copied picture.</string>
+    <string name="copy_no_pc">No PC that takes pictures is linked right now.</string>
+
+    <string name="widget_pc">Your PC</string>
+    <string name="widget_pc_description">Whether your PC is linked, with buttons to go live, play its sound and copy to it</string>
+    <string name="widget_share_description">Starts and stops sharing your screen</string>
+    <string name="widget_sound_description">Plays a linked PC\'s sound on this phone</string>
+    <string name="widget_go_live">Go live</string>
+    <string name="widget_stop">Stop sharing</string>
+    <string name="widget_sound">PC sound</string>
+    <string name="widget_stop_sound">Stop sound</string>
+    <string name="widget_copy">Copy to PC</string>
+    <!-- What the widgets say in the list to pick them from. -->
+    <string name="widget_sample">Show this phone on your PC</string>
+    <string name="widget_sample_share">On your PC</string>
+    <string name="widget_sample_sound">Played here</string>
+    <string name="widget_no_sound">Your PC didn\'t send its sound.</string>
+    <string name="widget_add_yourself">This home screen can\'t add it for you. Hold an empty spot on it, choose Widgets, then Lumen.</string>
+
+    <string name="tile_live">Live</string>
+    <plurals name="tile_watching">
+        <item quantity="one">%d watching</item>
+        <item quantity="other">%d watching</item>
+    </plurals>
+    <string name="tile_already_added">Lumen is already in Quick Settings.</string>
 </resources>

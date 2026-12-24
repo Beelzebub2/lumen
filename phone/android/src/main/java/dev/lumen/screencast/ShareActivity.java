@@ -20,14 +20,7 @@ public class ShareActivity extends Activity {
         if (text == null || text.toString().trim().isEmpty()) {
             message = getString(R.string.share_nothing);
         } else {
-            int sent = Bridge.textShared(text.toString());
-            if (sent < 0) {
-                message = getString(R.string.share_link_off);
-            } else if (sent == 0) {
-                message = getString(R.string.share_waiting);
-            } else {
-                message = getResources().getQuantityString(R.plurals.share_sent, sent, sent);
-            }
+            message = PhoneLink.describeShared(Bridge.textShared(text.toString(), false), R.string.share_waiting);
         }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         finish();

@@ -4,6 +4,13 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- A Lumen button in the phone's Quick Settings: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching, and holding it opens Lumen.
+- Widgets for the phone's home screen. **Your PC** shows whether your PC is linked or watching, with buttons to go live, play the PC's sound and copy to the PC. **Go live** and **PC sound** are one button each. They change shape with their size.
+- **Copy to PC** in the **Your PC** widget sends what you copied last, text or a picture, to your linked PCs. It works with clipboard sync off too.
+- **Settings > Shortcuts** in the phone app adds the button and the widgets for you.
+
 ### Changed
 
 - The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.

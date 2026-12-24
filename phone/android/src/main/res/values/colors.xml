@@ -2,4 +2,14 @@
 <resources>
     <color name="lumen_background">#FF0E0D0B</color>
     <color name="lumen_accent">#FFEDB86F</color>
+    <!-- The rest of the theme the widgets use: theme.rs in lumen-kit. -->
+    <color name="lumen_on_accent">#FF2B1C08</color>
+    <color name="lumen_surface">#FF171613</color>
+    <color name="lumen_high">#FF2A2823</color>
+    <color name="lumen_text">#FFF4F1EA</color>
+    <color name="lumen_muted">#FFABA69C</color>
+    <color name="lumen_faint">#FF88837A</color>
+    <color name="lumen_live">#FFEB6E63</color>
+    <color name="lumen_danger">#FFF07C70</color>
+    <color name="lumen_on_danger">#FF2C0C08</color>
 </resources>

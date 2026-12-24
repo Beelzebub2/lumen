@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- widget_button_wide as it looks for the PC's sound, in the list to pick widgets from. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:gravity="center_vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingVertical="4dp">
+
+    <ImageView
+        android:id="@+id/icon"
+        style="@style/WidgetIcon"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_speaker" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/title"
+            style="@style/WidgetName"
+            android:text="@string/widget_sound" />
+
+        <TextView
+            android:id="@+id/detail"
+            style="@style/WidgetDetail"
+            android:text="@string/widget_sample_sound" />
+    </LinearLayout>
+</LinearLayout>

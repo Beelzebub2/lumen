@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use jni::objects::{JClass, JValue};
+use jni::objects::{JClass, JString, JValue};
 use jni::sys::jboolean;
 use jni::JNIEnv;
 use lumen_kit::sound::{Layout, Player, BLOCK_FRAMES, CHANNELS, RATE};
@@ -13,6 +13,7 @@ use lumen_link::Message;
 
 use crate::audio_out::{AudioOut, Wanted};
 use crate::core::{self, Core, Out, SpeakerPc};
+use crate::glance::{self, Glance, Sound};
 use crate::jvm;
 use crate::ui::Speaking;
 
@@ -309,6 +310,23 @@ impl Output {
             }),
         )
     }
+}
+
+/// A tap on a widget: plays a linked PC's sound here. Returns null once it is on its way, else why it can't.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_playSound<'a>(env: JNIEnv<'a>, _class: JClass<'a>) -> JString<'a> {
+    let Some(core) = core::get() else { return JString::default() };
+    let view = crate::android::core_view(core);
+    let glance = Glance::of(&view);
+    if glance.sound == Sound::Away {
+        return env.new_string(glance.sound_detail).unwrap_or_default();
+    }
+    if view.speaker.is_some() {
+        play_now();
+    } else if let Some(pc) = glance::player(&view) {
+        tell(core, &pc.id, true);
+    }
+    JString::default()
 }
 
 /// SpeakerService runs in the foreground: sound may play now.

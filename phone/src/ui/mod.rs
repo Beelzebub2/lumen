@@ -40,6 +40,7 @@ pub enum Screen {
     Notifications,
     Apps,
     Clipboard,
+    Shortcuts,
     About,
 }
 
@@ -55,6 +56,7 @@ impl Screen {
             Screen::Notifications => "Notifications",
             Screen::Apps => "Choose apps",
             Screen::Clipboard => "Clipboard",
+            Screen::Shortcuts => "Shortcuts",
             Screen::About => "About",
         }
     }
@@ -212,6 +214,8 @@ pub struct View {
     pub control: Control,
     /// Android keeps accessibility off for apps from a file until the person allows restricted settings.
     pub restricted_settings: bool,
+    /// Android can add Lumen's Quick Settings tile when Lumen asks.
+    pub adds_tile: bool,
     pub meter: Meter,
     pub status: Option<Status>,
     /// What this phone looks like, for the picture of it.
@@ -231,6 +235,17 @@ pub struct View {
 }
 
 pub type Change = Box<dyn FnOnce(&mut Settings) + Send>;
+
+/// What the person can put outside Lumen. Widgets.java knows the numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    /// The Quick Settings tile.
+    Tile = 0,
+    /// The widgets.
+    Pc = 1,
+    Share = 2,
+    Sound = 3,
+}
 
 pub enum Action {
     Share,
@@ -258,6 +273,8 @@ pub enum Action {
     AppInfo,
     /// Ask Android to let Lumen run unrestricted in the background.
     BatteryOptimization,
+    /// Ask Android to add the tile or a widget.
+    Add(Shortcut),
 }
 
 fn change(action: &mut Option<Action>, change: impl FnOnce(&mut Settings) + Send + 'static) {

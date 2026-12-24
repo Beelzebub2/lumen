@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
+use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Shortcut, Update, View, GAP, ROUND};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -41,6 +41,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
                 Screen::Notifications => notifications(ui, &page, nav, view, now, &mut action),
                 Screen::Apps => apps(ui, &page, nav, view, &mut action),
                 Screen::Clipboard => clipboard(ui, &page, view, &mut action),
+                Screen::Shortcuts => shortcuts(ui, &page, view, &mut action),
                 Screen::About => about(ui, &page, view, &mut action),
                 Screen::Home => {}
             }
@@ -69,6 +70,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Notifications => "Read and answer them on your PC.",
         Screen::Apps => "Whose notifications show on your PC.",
         Screen::Clipboard => "Copy on one, paste on the other.",
+        Screen::Shortcuts => "Use Lumen without opening it.",
     };
     if screen == Screen::About {
         return;
@@ -109,6 +111,9 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     card.end(ui);
     page.space(ui, APART);
     let mut card = Card::begin(ui, page);
+    if card.link(ui, "shortcuts", &icons::APPS, "Shortcuts", "Widgets and a Quick Settings button") {
+        nav.open(Screen::Shortcuts, now);
+    }
     if card.link(ui, "about", &icons::INFO, "About", &about_summary(view)) {
         nav.open(Screen::About, now);
     }
@@ -448,6 +453,34 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
         "Lumen notices a copy by the button you tap or a message such as “Copied”. If an app shows neither, the copy goes out when you open Lumen."
     };
     page.note(ui, note, theme::FAINT);
+}
+
+fn shortcuts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    page.subheading(ui, "Quick Settings");
+    let mut card = Card::begin(ui, page);
+    if view.adds_tile {
+        let detail = "Go live and stop from the panel you pull down from the top.";
+        if card.icon(&icons::PRESENT, false).button(ui, "tile", "Lumen button", detail, "Add", true) {
+            *action = Some(Action::Add(Shortcut::Tile));
+        }
+    } else {
+        let detail = "Go live and stop from the panel you pull down from the top. To add it, edit the panel there and drag Lumen in.";
+        card.icon(&icons::PRESENT, false).text(ui, "Lumen button", detail);
+    }
+    card.end(ui);
+    page.space(ui, APART);
+    page.subheading(ui, "Home screen widgets");
+    let mut card = Card::begin(ui, page);
+    for (shortcut, id, icon, title, detail) in [
+        (Shortcut::Pc, "pc", &icons::DESKTOP, "Your PC", "Whether it is linked, with buttons to go live, play its sound and copy to it."),
+        (Shortcut::Share, "share", &icons::PRESENT, "Go live", "One button that starts and stops sharing."),
+        (Shortcut::Sound, "sound", &icons::SPEAKER, "PC sound", "One button that plays a linked PC's sound here."),
+    ] {
+        if card.icon(icon, false).button(ui, id, title, detail, "Add", true) {
+            *action = Some(Action::Add(shortcut));
+        }
+    }
+    card.end(ui);
 }
 
 fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {

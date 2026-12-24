@@ -128,8 +128,8 @@ pub struct LinkState {
     pub last_clip_hash: Option<u64>,
     /// Most recent copy queued while no PC was linked, kept briefly in memory for the next reconnect.
     pub pending_clip: Option<(Instant, lumen_link::message::Clip, u64)>,
-    /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
-    pub shared: Option<(Instant, String)>,
+    /// Text the person sent on purpose while no PC was linked, and when: the next PC to link gets it, for a while.
+    pub shared: Option<(Instant, lumen_link::message::Clip)>,
     /// Last notification sent to Android's LinkService, to avoid redundant JNI calls.
     pub service_notice: Option<(bool, String, String)>,
     /// Port currently announced over mDNS, or `None` when not announced.
@@ -183,6 +183,8 @@ pub fn start(files: PathBuf, name: String) {
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
     crate::link::sync_service(core);
+    core.on_change(move || crate::widgets::refresh(core));
+    crate::widgets::refresh(core);
     log::info!("Core started for {}", core.name);
 }
 

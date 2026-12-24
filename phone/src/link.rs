@@ -312,9 +312,9 @@ impl Link<'_> {
                 }
                 if first && wants.clipboard {
                     let shared = core.link_state_mut(|state| state.shared.take());
-                    if let Some((when, text)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
+                    if let Some((when, clip)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
-                        self.send(&Message::Clip(Clip::text(text, false))).await?;
+                        self.send(&Message::Clip(clip)).await?;
                     } else {
                         let takes_pictures = self.takes_pictures(core);
                         let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures, &settings));
@@ -699,10 +699,10 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     sent.and_then(|names| env.new_string(names).ok()).unwrap_or_default()
 }
 
-/// Text from the share sheet's "Send to PC". Returns how many PCs it went to: -1 when Link is off, 0 when no PC
-/// is linked (the next one to link within 30 seconds gets it).
+/// Text the person sends on purpose, from the share sheet's "Send to PC" or a widget. Returns how many PCs it went to:
+/// -1 when Link is off, 0 when no PC is linked (the next one to link within 30 seconds gets it).
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, _class: JClass, text: JString) -> jint {
+extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, _class: JClass, text: JString, sensitive: jboolean) -> jint {
     let Some(core) = core::get() else { return -1 };
     let text = string(&mut env, &text);
     if !core.store.get().link {
@@ -711,12 +711,26 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, 
     if text.trim().is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
         return 0;
     }
+    let clip = Clip::text(text, sensitive != 0);
     let linked = core.state().linked.len();
     if linked == 0 {
-        core.link_state_mut(|state| state.shared = Some((Instant::now(), text)));
+        core.link_state_mut(|state| state.shared = Some((Instant::now(), clip)));
         return 0;
     }
-    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip::text(text, false))) });
+    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(clip)) });
+    linked as jint
+}
+
+/// A picture's file the person sends on purpose. Returns how many PCs it went to: -1 when Link is off, 0 when none
+/// that takes pictures is linked. It doesn't wait for one.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_pictureShared(env: JNIEnv, _class: JClass, picture: JByteArray, sensitive: jboolean) -> jint {
+    let Some(core) = core::get().filter(|core| core.store.get().link) else { return -1 };
+    let Some(clip) = env.convert_byte_array(&picture).ok().and_then(|file| Clip::picture(&file, sensitive != 0)) else { return 0 };
+    let linked = core.state().linked.iter().filter(|linked| linked.pictures).count();
+    if linked > 0 {
+        let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(clip)) });
+    }
     linked as jint
 }
 

@@ -80,7 +80,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut quiet = listing.clone();
     quiet.settings.notifications = false;
 
-    use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
+    use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing, Shortcuts};
     vec![
         ("home-new", vec![], fresh.clone()),
         ("home", vec![], home.clone()),
@@ -106,6 +106,8 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
         ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
+        ("shortcuts", vec![Settings, Shortcuts], View { adds_tile: true, ..home.clone() }),
+        ("shortcuts-by-hand", vec![Settings, Shortcuts], home.clone()),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),
         ("about-failed", vec![Settings, About], checked(Check::Failed)),
