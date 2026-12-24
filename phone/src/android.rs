@@ -421,7 +421,7 @@ impl Phone {
                 core.change_settings(change);
                 let now = core.store.get();
                 // Turning one on asks Android right away.
-                let on = |settings: &crate::store::Settings| [settings.photos, settings.storage, settings.texts, settings.calls];
+                let on = |settings: &crate::store::Settings| [settings.photos, settings.storage, settings.texts, settings.calls, settings.wallpaper];
                 let turned_on = Need::ALL.into_iter().find(|need| on(&now)[*need as usize] && !on(&before)[*need as usize]);
                 if let Some(need) = turned_on.filter(|need| !said.allowed[*need as usize]) {
                     self.said = None;

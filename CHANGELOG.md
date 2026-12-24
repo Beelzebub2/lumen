@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
+
 ## [1.10.0] - 2026-12-24
 
 ### Added

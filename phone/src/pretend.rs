@@ -128,6 +128,7 @@ impl Phone for Pretend {
             What::Photo { id } => self.folders().open(&camera(id)),
             // The picture itself: a PC makes it as small as it wants it.
             What::Thumbnail { id, .. } => Ok(Opened { shown: false, ..self.folders().open(&camera(id))? }),
+            What::Wallpaper { id, .. } => Ok(Opened { shown: false, ..self.folders().open(&self.root.join(format!("wallpaper-{id}.jpg")).display().to_string())? }),
             What::Offered { id } => self.folders().open(&self.root.join("Download").join(id).display().to_string()),
             What::Unknown => Err(Failure::new(Why::Failed)),
         }

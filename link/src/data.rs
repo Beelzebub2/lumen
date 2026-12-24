@@ -70,6 +70,9 @@ pub enum What {
     Photo { id: String },
     /// A smaller picture of a photo or video: a JPEG that fits in a square of `side` pixels, 2048 at most.
     Thumbnail { id: String, side: u32 },
+    /// The wallpaper with this number (`crate::message::Look`): a JPEG in the shape of the screen held upright that fits
+    /// in a square of `side` pixels, 2048 at most.
+    Wallpaper { id: u32, side: u32 },
     /// A file in the phone's storage.
     Path { path: String },
     #[serde(other)]
@@ -357,6 +360,7 @@ mod tests {
         };
         there_and_back(Ask::Photos { before: None, count: 60 }, r#"{"type":"photos","count":60}"#);
         there_and_back(Ask::Get { what: What::Thumbnail { id: "3".into(), side: 256 } }, r#"{"type":"get","what":{"of":"thumbnail","id":"3","side":256}}"#);
+        there_and_back(Ask::Get { what: What::Wallpaper { id: 3, side: 256 } }, r#"{"type":"get","what":{"of":"wallpaper","id":3,"side":256}}"#);
         there_and_back(
             Ask::Put { name: "a".into(), size: 1, to: Place::Downloads { folder: String::new() }, modified: None },
             r#"{"type":"put","name":"a","size":1,"to":{"in":"downloads"}}"#,

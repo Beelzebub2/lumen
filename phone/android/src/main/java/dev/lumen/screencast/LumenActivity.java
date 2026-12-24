@@ -84,12 +84,12 @@ public class LumenActivity extends NativeActivity {
         if (activity != null) activity.runOnUiThread(() -> activity.startActivity(RemoteActivity.open(activity, pc)));
     }
 
-    /** Asks Android for what a PC may see: "photos", "storage", "texts" or "calls". */
+    /** Asks Android for what a PC may see: "photos", "storage", "texts", "calls" or "wallpaper". */
     static void allow(String what) {
         LumenActivity activity = shown;
         if (activity == null) return;
         activity.runOnUiThread(() -> {
-            if (what.equals("storage") && Build.VERSION.SDK_INT >= 30) {
+            if (what.equals("storage") && Build.VERSION.SDK_INT >= 30 || what.equals("wallpaper") && Build.VERSION.SDK_INT >= 33) {
                 activity.openStorageAccess();
                 return;
             }

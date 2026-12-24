@@ -51,7 +51,7 @@ impl Photos {
     }
 
     pub fn page(&mut self, ui: &mut Ui, page: &Page, who: Vec<Who>, chosen: &mut Option<String>, requests: &mut Vec<Request>) {
-        self.textures.begin();
+        self.textures.begin(ui);
         let top = ui.cursor().min.y;
         page.heading(ui, "Photos", "The photos and videos on your phone. Nothing is copied here until you save it.");
         let Some(phone) = parts::choose(ui, page, who, chosen) else { return };
@@ -163,7 +163,7 @@ impl Photos {
 
         ui.painter().rect_filled(rect, CornerRadius::same(10), RAISED);
         let side = if ui.pixels_per_point() * rect.width() > 200.0 { 448 } else { 256 };
-        match self.textures.get(ui, &phone.id, &photo.id, side) {
+        match self.textures.get(ui, &phone.id, What::Thumbnail { id: photo.id.clone(), side }) {
             Some(Some(texture)) => fill(ui, rect, &texture, 10, Color32::from_gray(if picked { 170 } else { 255 })),
             Some(None) => icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(26.0, 26.0)), &icons::PICTURE, FAINT, 1.6),
             None => {}
@@ -257,8 +257,8 @@ impl Photos {
 
             // The picture, as large as fits: the small one until the large one is here.
             let room = Rect::from_min_max(area.min + vec2(16.0, 60.0), area.max - vec2(16.0, 16.0));
-            let large = self.textures.get(ui, &self.phone, &photo.id, OPEN_SIDE);
-            let small = [448, 256].into_iter().find_map(|side| self.textures.held(&self.phone, &photo.id, side));
+            let large = self.textures.get(ui, &self.phone, What::Thumbnail { id: photo.id.clone(), side: OPEN_SIDE });
+            let small = [448, 256].into_iter().find_map(|side| self.textures.held(&self.phone, What::Thumbnail { id: photo.id.clone(), side }));
             let size = vec2(photo.width.max(1) as f32, photo.height.max(1) as f32);
             match large.clone().flatten().or(small) {
                 Some(texture) => {

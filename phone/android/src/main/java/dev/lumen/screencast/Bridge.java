@@ -67,6 +67,7 @@ public final class Bridge {
         context = appContext.getApplicationContext();
         PhoneLink.init(context);
         start(context);
+        PhoneWallpaper.watch(context);
         PhoneLink.reportStatus();
     }
 
@@ -410,7 +411,7 @@ public final class Bridge {
 
     /**
      * The screen's size, corners and camera cutouts as the screen is turned now, with that turn, and the wallpaper's
-     * main colours. As JSON; null when Android does not say.
+     * main colours, and its number when Lumen may read it. As JSON; null when Android does not say.
      */
     static String look() {
         Display display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
@@ -427,7 +428,7 @@ public final class Bridge {
             }
         }
         JSONArray colors = new JSONArray();
-        // The colours need no permission; the wallpaper itself is not for apps to read.
+        // The colours need no permission; the picture does.
         WallpaperColors wallpaper = WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
         if (wallpaper != null) {
             for (Color color : new Color[] {wallpaper.getPrimaryColor(), wallpaper.getSecondaryColor(), wallpaper.getTertiaryColor()}) {
@@ -444,6 +445,7 @@ public final class Bridge {
                     .putOpt("corner", cornerRadius(display))
                     .put("cutouts", cutouts)
                     .put("colors", colors)
+                    .putOpt("wallpaper", PhoneWallpaper.number(context))
                     .toString();
         } catch (JSONException impossible) {
             return null;
@@ -606,7 +608,7 @@ public final class Bridge {
         PhoneCalls.watch(context, calls);
     }
 
-    /** Whether Android allows "photos", "storage", "texts" or "calls". */
+    /** Whether Android allows "photos", "storage", "texts", "calls" or "wallpaper". */
     static boolean allowed(String what) {
         return PhoneFiles.allowed(context, what);
     }
@@ -653,6 +655,13 @@ public final class Bridge {
     static byte[] thumbnail(String id, int side) {
         return PhoneFiles.thumbnail(context, id, side);
     }
+
+    static byte[] wallpaper(String number, int side) {
+        return PhoneWallpaper.picture(context, number, side);
+    }
+
+    /** The home screen has another wallpaper, or its colours changed. */
+    static native void wallpaperChanged();
 
     static String conversations(String count) {
         return PhoneTexts.conversations(context, count);

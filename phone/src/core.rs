@@ -48,6 +48,8 @@ pub struct Core {
     settings_changed: watch::Sender<u64>,
     /// Counts network changes reported by Android, so active links probe immediately.
     network_epoch: watch::Sender<u64>,
+    /// Counts when this phone may look different: another wallpaper, or one that PCs may now see.
+    look_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -191,6 +193,7 @@ pub fn start(files: PathBuf, name: String) {
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
         network_epoch: watch::channel(0).0,
+        look_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -294,6 +297,14 @@ impl Core {
         self.network_epoch.send_modify(|count| *count += 1);
         crate::link::sync_service(self);
         self.notify();
+    }
+
+    pub fn watch_look(&self) -> watch::Receiver<u64> {
+        self.look_epoch.subscribe()
+    }
+
+    pub fn look_changed(&self) {
+        self.look_epoch.send_modify(|count| *count += 1);
     }
 
     pub fn sharing(&self) -> bool {
