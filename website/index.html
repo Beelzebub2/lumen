@@ -6,20 +6,20 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0e0d0b">
   <title>Lumen: your phone, on your PC</title>
-  <meta name="description" content="See and control an Android phone from Windows or Linux, answer its notifications, share one clipboard and use it as a speaker. Over your own Wi-Fi, free and open source.">
+  <meta name="description" content="See and control an Android phone from Windows or Linux. Answer its texts and notifications, send files both ways and share one clipboard. Free and open source.">
   <link rel="canonical" href="https://lumen.rrmtools.uk/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lumen.rrmtools.uk/">
   <meta property="og:title" content="Lumen: your phone, on your PC">
-  <meta property="og:description" content="See and control an Android phone from Windows or Linux. Notifications, clipboard and sound included. Free and open source.">
-  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/share-card.jpg">
+  <meta property="og:description" content="See and control an Android phone from Windows or Linux. Texts, notifications, files, clipboard and sound included. Free and open source.">
+  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/share-lumen.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="“Your phone, on your PC.” Below it, Lumen on a PC, a window with a phone's screen, and the phone beside it.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
   <link rel="preload" href="/assets/geist.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/site.css?v=3">
+  <link rel="stylesheet" href="/site.css?v=4">
   <script src="/site.js?v=2" defer data-cfasync="false"></script>
   <script src="/scene.js?v=2" defer data-cfasync="false"></script>
 </head>
@@ -32,6 +32,14 @@
   <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5.5" y="4.5" width="13" height="16.5" rx="2.2"/><rect x="9" y="3" width="6" height="3.5" rx="1.2"/><path d="M9 12h6M9 15.5h4"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3.2L9 6h6l1.8 2.5H20V19H4z"/><circle cx="12" cy="13.2" r="3.3"/></symbol>
   <symbol id="i-ring" viewBox="0 0 24 24"><rect x="8" y="3.5" width="8" height="15" rx="2"/><path d="M4.5 8.5v5M19.5 8.5v5M11 15.5h2"/></symbol>
+  <symbol id="i-record" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M5 19.5h14"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11.5h-9L7 20v-3.5H4zM8 9.3h8M8 12.4h5"/></symbol>
+  <symbol id="i-call" viewBox="0 0 24 24"><path d="M8.6 4.2l2 4.2-2 2a11 11 0 0 0 5 5l2-2 4.2 2v3.4a1.6 1.6 0 0 1-1.7 1.6A15.6 15.6 0 0 1 3.6 5.9a1.6 1.6 0 0 1 1.6-1.7z"/></symbol>
+  <symbol id="i-picture" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.4"/><circle cx="8.5" cy="9.8" r="1.6"/><path d="M4 17.5l5-4.5 3.2 2.8 4.3-4.6 4 3.8"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 18.5v-13h6l2 2.5h9v10.5z"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><circle cx="7" cy="17.5" r="2.5"/><circle cx="17" cy="15.5" r="2.5"/><path d="M9.5 17.5V6.5l10-2v11"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01M8 14h8"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.4 12.6l4.35 4.35 8.85-9.6"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
 </svg>
@@ -55,7 +63,7 @@
       <div class="hero-copy">
         <h1>Your phone, <span class="nowrap">on your PC.</span></h1>
         <div class="hero-side">
-          <p class="lede">See it, hear it and use it with your mouse and keyboard. Answer its notifications and share one clipboard. All over your own Wi-&#8288;Fi, with no account.</p>
+          <p class="lede">See it, hear it and use it with your mouse and keyboard. Answer its texts and notifications, send files both ways and share one clipboard. All over your own Wi-&#8288;Fi, with no account.</p>
           <div class="actions">
             <a class="button primary" href="/downloads/">Download</a>
             <a class="button ghost" href="#screen">See what it does</a>
@@ -66,9 +74,9 @@
       <figure class="scene" data-scene>
         <div class="monitor">
           <img class="monitor-wall" src="/assets/wall-pc.webp" width="1800" height="1125" alt="" fetchpriority="high">
-          <img class="app-window scene-app" src="/assets/app-phone.webp" width="1260" height="1002" alt="Lumen on a PC, open on a phone called Galaxy S25: its battery, buttons for its screen, the PC's sound and ringing it, and its latest notifications. Two more phones are listed beside it.">
+          <img class="app-window scene-app" src="/assets/app-song.webp" width="1260" height="1002" alt="Lumen on a PC, open on a phone called Galaxy S25: its battery, buttons for its screen, the PC's sound and ringing it, the song it plays, and its latest notifications. Beside it are two more phones and pages for messages, photos and files.">
           <div class="viewer">
-            <img src="/assets/viewer-window.webp" width="754" height="1489" alt="The phone's screen in a window of its own on the PC, with buttons for volume, Back, Home, Recents and the keyboard beside it.">
+            <img src="/assets/phone-window.webp" width="754" height="1489" alt="The phone's screen in a window of its own on the PC, with buttons beside it for volume, Back, Home, Recents, the keyboard and recording.">
             <div class="screen" data-screen>
               <img class="screen-wall" src="/assets/wall-phone.webp" width="600" height="1301" alt="" draggable="false">
               <div class="screen-pages">
@@ -128,9 +136,11 @@
       </div>
 
       <ul class="quick reveal">
-        <li><svg class="i"><use href="#i-speaker"/></svg><h3>The sound comes too</h3><p>Music, videos and games play on the PC. Calls and the microphone are never sent.</p></li>
+        <li><svg class="i"><use href="#i-speaker"/></svg><h3>The sound comes too</h3><p>Music, videos and games play on the PC. The microphone and the sound of calls are never sent.</p></li>
         <li><svg class="i"><use href="#i-phone"/></svg><h3>It opens by itself</h3><p>Go live on a saved phone and its window appears on the PC, with no PIN to type.</p></li>
         <li><svg class="i"><use href="#i-window"/></svg><h3>It stays where you put it</h3><p>Any size, on top of other windows or full screen. It turns when the phone turns.</p></li>
+        <li><svg class="i"><use href="#i-record"/></svg><h3>Record it</h3><p>One button saves the screen and its sound as a video on the PC, in the quality you see.</p></li>
+        <li><svg class="i"><use href="#i-drop"/></svg><h3>Drop files on it</h3><p>Files and whole folders land in the phone's Download folder.</p></li>
         <li><svg class="i"><use href="#i-desktop"/></svg><h3>A browser works too</h3><p>Open the address the phone shows and type its PIN. Nothing to install on the PC.</p></li>
       </ul>
     </div>
@@ -150,7 +160,7 @@
             <p>They show up on the PC with their buttons, and with a reply box on Windows and KDE. Pick the apps on the phone. Codes and private messages stay hidden until you allow them.</p>
           </div>
           <div class="tile-shot">
-            <img class="app-window" src="/assets/app-recent.webp" width="1440" height="1002" alt="The Notifications page on the PC: the latest from every phone, each with its app, the phone it came from and a button to dismiss it." loading="lazy">
+            <img class="app-window" src="/assets/app-latest.webp" width="1440" height="1002" alt="The Notifications page on the PC: the latest from every phone, each with its app, the phone it came from and a button to dismiss it." loading="lazy">
             <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-pick-apps.webp" width="600" height="1301" alt="Choose apps on the phone: a list of apps, each with a switch." loading="lazy"></div></div>
           </div>
         </article>
@@ -182,6 +192,34 @@
             <p>See its battery on the PC, and ring it at full volume even when it is on silent.</p>
           </div>
         </article>
+        <article class="tile tile-more reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-chat"/></svg>
+            <h3>Text from your keyboard</h3>
+            <p>Read the phone's text messages on the PC and write to anyone in its contacts. The phone sends them with its own number.</p>
+          </div>
+        </article>
+        <article class="tile tile-more reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-call"/></svg>
+            <h3>See who's calling</h3>
+            <p>Answer, decline or silence a call from the PC, or start one. You still talk on the phone.</p>
+          </div>
+        </article>
+        <article class="tile tile-more reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-picture"/></svg>
+            <h3>All its photos and folders</h3>
+            <p>Look through them on the PC, copy a photo or save as many as you like. Nothing is copied until you ask for it.</p>
+          </div>
+        </article>
+        <article class="tile tile-more reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <h3>Send files both ways</h3>
+            <p>Choose files on the PC, or share them from any app on the phone. Web pages work too, and open on the other side.</p>
+          </div>
+        </article>
       </div>
     </div>
   </section>
@@ -194,7 +232,7 @@
       <div class="back">
         <article class="back-row reveal">
           <div class="back-shot back-shot-wide">
-            <div class="handset handset-wide"><div class="handset-body"><img class="screen" src="/assets/pc-screen.webp" width="1300" height="600" alt="A phone on its side that shows a PC's desktop with two of Lumen's windows open." loading="lazy"></div></div>
+            <div class="handset handset-wide"><div class="handset-body"><img class="screen" src="/assets/pc-windows.webp" width="1300" height="600" alt="A phone on its side that shows a PC's desktop with two of Lumen's windows open." loading="lazy"></div></div>
           </div>
           <div class="back-copy">
             <h3>Your PC, full screen on the phone</h3>
@@ -203,12 +241,28 @@
         </article>
         <article class="back-row back-row-flip reveal">
           <div class="back-shot">
-            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-playing.webp" width="600" height="1301" alt="Lumen's home screen on the phone, linked with a PC called Desk PC and playing its sound, with buttons to go live and for notifications, clipboard and control." loading="lazy"></div></div>
+            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-song.webp" width="600" height="1301" alt="Lumen's home screen on the phone, linked with a PC called Desk PC and playing its sound: the song that plays, with buttons to pause and skip it, a button to go live, and tiles for notifications and the clipboard." loading="lazy"></div></div>
           </div>
           <div class="back-copy">
             <h3>Your phone as the PC's speaker</h3>
             <p>What the PC plays comes out of the phone, or the headphones plugged into it. The PC keeps its own speakers and microphone, so calls stay on your headset.</p>
             <p>Films and games in 5.1 or 7.1 keep every channel on phones that can place them around you.</p>
+          </div>
+        </article>
+      </div>
+      <div class="pair">
+        <article class="tile reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-keyboard"/></svg>
+            <h3>A remote for the PC</h3>
+            <p>Your phone becomes a touchpad and a keyboard. Turn slides with its volume buttons, or start programs you picked on the PC. Off until you turn it on there.</p>
+          </div>
+        </article>
+        <article class="tile reveal">
+          <div class="tile-copy">
+            <svg class="i"><use href="#i-music"/></svg>
+            <h3>Pause it from either one</h3>
+            <p>Each shows what plays on the other, with pause and skip. Music on the PC pauses while the phone rings, and goes on after the call.</p>
           </div>
         </article>
       </div>
@@ -219,12 +273,14 @@
     <div class="wrap private">
       <div class="part-head reveal">
         <h2 id="private-title">Straight from your phone to your PC</h2>
-        <p>There is no Lumen server. The picture, the sound, the notifications and what you copy go directly between the two, encrypted.</p>
+        <p>There is no Lumen server. The picture, the sound, your messages, your files and what you copy go directly between the two, encrypted.</p>
       </div>
       <dl class="facts reveal">
         <div><dt>A PIN first, then a key</dt><dd>A new PC needs the 6 digits on the phone. A saved one gets a key of its own, which you can take back on the phone.</dd></div>
-        <div><dt>Never the microphone</dt><dd>Lumen captures what the phone plays. It never opens the microphone, and calls are left out.</dd></div>
+        <div><dt>Never the microphone</dt><dd>Lumen captures what the phone plays. It never opens the microphone, and the sound of calls is left out.</dd></div>
         <div><dt>Wrong guesses lock it</dt><dd>After five wrong PINs from one address, the phone takes no more for a minute.</dd></div>
+        <div><dt>Off until you allow it</dt><dd>Photos, folders, texts and calls each have a switch on the phone, and Android asks you too. A PC can't change or delete your files.</dd></div>
+        <div><dt>Forgotten when you quit</dt><dd>Texts, notifications and the small pictures of your photos are kept in the PC's memory only, never on its disk.</dd></div>
         <div><dt>Open source</dt><dd>The code is on <a href="https://github.com/Beelzebub2/lumen">GitHub</a> under the <span class="nowrap">GPL-3.0</span>. The apps contact GitHub to look for updates, and nobody else.</dd></div>
       </dl>
     </div>
@@ -246,13 +302,20 @@
             <tr><th scope="row">Connects without a PIN once saved</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td></tr>
             <tr><th scope="row">Finds phones and opens them by itself</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Phone window on top of others</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>On X11</td><td>Picture in picture</td></tr>
+            <tr><th scope="row">Recording the phone's screen</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Notifications, with their buttons</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Reply box in notifications</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>On KDE</td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Text messages and calls</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">One clipboard, text and pictures</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Screenshots to the PC</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">The phone's photos and folders</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Files and web pages, both ways</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Dropping files on a window</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>On X11</td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Battery, and ringing the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">The PC's sound on the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">The PC's screen on the phone</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">Pausing what the other one plays</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td class="no"><span class="sr">No</span></td></tr>
+            <tr><th scope="row">The phone as a remote</th><td><svg class="i yes" role="img" aria-label="Yes"><use href="#i-check"/></svg></td><td>X11, GNOME, KDE</td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">Panel in the Start menu</th><td>Windows 11</td><td class="no"><span class="sr">No</span></td><td class="no"><span class="sr">No</span></td></tr>
             <tr><th scope="row">New versions</th><td>Installs them</td><td>Tells you</td><td>Always current</td></tr>
           </tbody>

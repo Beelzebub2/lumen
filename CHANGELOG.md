@@ -7,6 +7,16 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Added
 
 - **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, folders, text messages and the phone as a remote work at home only. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
+
+### Fixed
+
+- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
+- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
+
+## [1.10.0] - 2026-12-24
+
+### Added
+
 - Send files both ways. On the PC, choose them on the new **Files** page or drop them on Lumen's window or the phone's screen; folders go too. On the phone, share them from any app with **Send to PC**.
 - Open a web page on the other device: share it with **Send to PC** on the phone, or type its address on the PC's **Files** page.
 - A **Photos** page shows the phone's photos and videos on the PC. Copy a photo, or save as many as you like.
@@ -29,11 +39,6 @@ Photos, folders, text messages and calls stay off until you turn each on under *
 - The PIN page of a phone's window, and Lumen Setup, match the rest.
 - The desktop app needs much less of the processor while a phone's screen is open: only the picture is drawn again when only the picture changed, and next to nothing is drawn while the phone's screen stands still. Before, the whole window was drawn again as often as the monitor can show, for as long as it was open. On Windows, a minimized phone window draws nothing.
 - The setup window, the list of phones while one shares its screen, and a window that waits for its phone need less of the processor too.
-
-### Fixed
-
-- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
-- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 
 ## [1.9.0] - 2026-12-23
 
@@ -182,7 +187,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/Beelzebub2/lumen/compare/v1.6.0...v1.7.0
