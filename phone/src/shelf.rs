@@ -243,7 +243,7 @@ impl Phone for Android {
             }
             What::Thumbnail { id, side } => {
                 self.allowed(|settings| settings.photos)?;
-                let side = (*side).clamp(32, 1024) as jint;
+                let side = (*side).clamp(32, 2048) as jint;
                 let picture = jvm::with_env(|env| {
                     let class = jvm::bridge(env)?;
                     let id = env.new_string(id)?;

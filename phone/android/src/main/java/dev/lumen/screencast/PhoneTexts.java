@@ -159,10 +159,17 @@ final class PhoneTexts {
                 String snippet = found.getString(4);
                 // A picture message has a subject here, badly encoded, or nothing.
                 if (snippet == null || snippet.isEmpty() || snippet.indexOf('\ufffd') >= 0) snippet = latest(context, thread);
-                list.put(conversation(thread, people, snippet, found.getLong(1), found.getInt(5) == 0));
+                list.put(conversation(thread, people, snippet, found.getLong(1), found.getInt(5) == 0 && !answered(resolver, thread)));
             }
         }
         return list;
+    }
+
+    /** The latest text went from here. Lumen may not mark texts as read, so one that is answered from a PC stays unread to Android. */
+    private static boolean answered(ContentResolver resolver, String thread) {
+        try (Cursor found = resolver.query(SMS, new String[] { "type" }, "thread_id = ? AND type != " + DRAFT, new String[] { thread }, "date DESC LIMIT 1")) {
+            return found != null && found.moveToFirst() && found.getInt(0) != 1;
+        }
     }
 
     private static JSONArray threadsFromTexts(Context context, int most) throws JSONException {

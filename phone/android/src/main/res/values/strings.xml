@@ -47,7 +47,7 @@
     <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send to your PCs.</string>
     <string name="share_which">Send to</string>
     <string name="share_opened">Opened on %1$s</string>
-    <string name="share_old_pc">Update Lumen on your PC to send files to it.</string>
+    <string name="share_old_pc">That PC doesn\'t take files. Turn on Take files in Lumen there, under Files, or update it.</string>
     <string name="share_unreadable">That could not be opened.</string>
     <string name="share_files_waiting">No PC is linked right now. The first one to link in the next 30 seconds gets it.</string>
     <plurals name="share_files_sent">

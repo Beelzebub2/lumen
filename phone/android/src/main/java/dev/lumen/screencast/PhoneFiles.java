@@ -14,6 +14,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -52,6 +54,8 @@ final class PhoneFiles {
     private static final int DONE_NOTIFICATION = 8;
     /** Files that arrive this soon after each other share a notification. */
     private static final long TOGETHER_MS = 6_000;
+    /** The largest thumbnails that Android keeps, about: it answers with one of these when asked for more. */
+    private static final int THUMBNAIL_SIDE = 512;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     /** Files on their way, by Rust's number: how the notification describes them. Main thread only. */
@@ -303,12 +307,43 @@ final class PhoneFiles {
     /** A JPEG of a photo or video that fits in a square of `side` pixels; null when there is none. */
     static byte[] thumbnail(Context context, String id, int side) {
         try {
-            Bitmap picture = context.getContentResolver().loadThumbnail(photo(id), new Size(side, side), null);
+            Bitmap picture = side > THUMBNAIL_SIDE ? large(context, id, side) : null;
+            if (picture == null) picture = context.getContentResolver().loadThumbnail(photo(id), new Size(side, side), null);
             ByteArrayOutputStream file = new ByteArrayOutputStream(32 * 1024);
             picture.compress(Bitmap.CompressFormat.JPEG, 82, file);
             picture.recycle();
             return file.toByteArray();
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    /**
+     * The picture itself, upright and made to fit, for a side that Android's thumbnails are too small for. Null for what
+     * can't be read this way, such as some raw photos.
+     */
+    private static Bitmap large(Context context, String id, int side) {
+        Uri uri = photo(id);
+        ContentResolver resolver = context.getContentResolver();
+        try {
+            String type = resolver.getType(uri);
+            if (type != null && type.startsWith("video/")) {
+                MediaMetadataRetriever video = new MediaMetadataRetriever();
+                try {
+                    video.setDataSource(context, uri);
+                    return video.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, side, side);
+                } finally {
+                    video.release();
+                }
+            }
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri), (decoder, info, source) -> {
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                int width = info.getSize().getWidth(), height = info.getSize().getHeight();
+                float scale = (float) side / Math.max(width, height);
+                if (scale < 1) decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+            });
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            Log.w(TAG, "Could not make a large picture", e);
             return null;
         }
     }

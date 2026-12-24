@@ -68,7 +68,7 @@ pub enum What {
     /// A file the person sent from the phone (`crate::message::Offered`).
     Offered { id: String },
     Photo { id: String },
-    /// A small picture of a photo or video: a JPEG that fits in a square of `side` pixels.
+    /// A smaller picture of a photo or video: a JPEG that fits in a square of `side` pixels, 2048 at most.
     Thumbnail { id: String, side: u32 },
     /// A file in the phone's storage.
     Path { path: String },
