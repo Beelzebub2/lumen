@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Event, ImeEvent, Key, MouseWheelUnit, PointerButton, Pos2, Rect};
+use egui::{Event, ImeEvent, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
 use serde_json::{json, Value};
 
 /// Wheel turns are gathered this long and sent as one scroll.
@@ -33,6 +33,18 @@ impl Outgoing {
 
 pub fn key(key: &str) -> Outgoing {
     Outgoing::keep(json!({ "type": "key", "key": key }))
+}
+
+/// A key as it is pressed on a keyboard: with Shift it selects, with Ctrl it goes by words.
+fn key_with(key: &str, modifiers: Modifiers) -> Outgoing {
+    let mut message = json!({ "type": "key", "key": key });
+    if modifiers.shift {
+        message["shift"] = json!(true);
+    }
+    if modifiers.command {
+        message["ctrl"] = json!(true);
+    }
+    Outgoing::keep(message)
 }
 
 #[derive(Default)]
@@ -192,10 +204,6 @@ pub fn typing(events: &[Event], out: &mut Vec<Outgoing>) -> bool {
                 flush(&mut text, out);
                 return true;
             }
-            Event::Key { key: Key::Backspace, pressed: true, .. } => {
-                flush(&mut text, out);
-                out.push(key("backspace"));
-            }
             Event::Key { key: Key::Enter, pressed: true, modifiers, .. } => {
                 if modifiers.shift {
                     text.push('\n');
@@ -203,6 +211,34 @@ pub fn typing(events: &[Event], out: &mut Vec<Outgoing>) -> bool {
                     flush(&mut text, out);
                     out.push(key("enter"));
                 }
+            }
+            Event::Copy => {
+                flush(&mut text, out);
+                out.push(key("copy"));
+            }
+            Event::Cut => {
+                flush(&mut text, out);
+                out.push(key("cut"));
+            }
+            Event::Key { key: Key::A, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => {
+                flush(&mut text, out);
+                out.push(key("select_all"));
+            }
+            Event::Key { key: pressed_key, pressed: true, modifiers, .. } if !modifiers.alt => {
+                let name = match pressed_key {
+                    Key::Backspace => "backspace",
+                    Key::Delete => "delete",
+                    Key::ArrowLeft => "left",
+                    Key::ArrowRight => "right",
+                    Key::ArrowUp => "up",
+                    Key::ArrowDown => "down",
+                    Key::Home => "line_start",
+                    Key::End => "line_end",
+                    Key::Tab => "tab",
+                    _ => continue,
+                };
+                flush(&mut text, out);
+                out.push(key_with(name, *modifiers));
             }
             _ => {}
         }
@@ -321,6 +357,36 @@ mod tests {
         assert_eq!(out[0].message, json!({ "type": "scroll", "x": 0.5, "y": 0.5, "dx": 0.0, "dy": 0.25 }));
         assert!(out[0].droppable);
         assert_eq!(pointer.deadline(), None);
+    }
+
+    #[test]
+    fn editing_keys_go_with_what_is_held() {
+        let press = |key: Key, modifiers: Modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let mut out = Vec::new();
+        let events = [
+            Event::Text("ab".into()),
+            press(Key::ArrowLeft, Modifiers::SHIFT),
+            press(Key::ArrowLeft, ctrl | Modifiers::SHIFT),
+            press(Key::Tab, Modifiers::NONE),
+            press(Key::A, ctrl),
+            Event::Copy,
+            press(Key::A, Modifiers::NONE),
+            press(Key::ArrowLeft, Modifiers::ALT),
+        ];
+        assert!(!typing(&events, &mut out));
+        let messages: Vec<Value> = out.into_iter().map(|outgoing| outgoing.message).collect();
+        assert_eq!(
+            messages,
+            vec![
+                json!({ "type": "text", "text": "ab" }),
+                json!({ "type": "key", "key": "left", "shift": true }),
+                json!({ "type": "key", "key": "left", "shift": true, "ctrl": true }),
+                json!({ "type": "key", "key": "tab" }),
+                json!({ "type": "key", "key": "select_all" }),
+                json!({ "type": "key", "key": "copy" }),
+            ]
+        );
     }
 
     #[test]

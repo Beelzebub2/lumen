@@ -132,12 +132,17 @@ async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: 
     let mut encoder = Encoder::new(Layout::Stereo, 128_000).ok_or("no Opus encoder")?;
     let (start, mut shown, mut heard) = (tokio::time::Instant::now(), 0u64, 0u64);
     while !peer.ended {
+        let mut open = false;
         let wake = peer.drive(&mut |happening| match happening {
+            Happening::ControlOpen => open = true,
             Happening::Connected => println!("the viewer watches"),
             Happening::Keyframe => println!("the viewer asks for a key frame"),
             Happening::Control(message) => println!("from the viewer: {message}"),
             _ => {}
         });
+        if open {
+            peer.send_control(&json!({ "type": "control", "state": "on" }));
+        }
         let picture_at = start + Duration::from_micros(shown * 1_000_000 / 30);
         let sound_at = start + Duration::from_millis(heard * 20);
         tokio::select! {

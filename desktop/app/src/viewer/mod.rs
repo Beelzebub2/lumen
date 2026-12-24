@@ -1448,6 +1448,12 @@ impl State {
             self.pointer.events(&events, hover, picture_response.hovered(), pic, Instant::now(), &mut out);
             self.send_control(out);
             if self.typing {
+                // The picture has the keyboard: Tab and the arrows are for the phone, not for going round the buttons.
+                ui.memory_mut(|memory| {
+                    memory.request_focus(picture_response.id);
+                    let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+                    memory.set_focus_lock_filter(picture_response.id, filter);
+                });
                 // Lets the input method (for accents, Chinese, Japanese…) open its window over the picture.
                 let cursor = Rect::from_center_size(pos2(pic.center().x, pic.max.y - 40.0), vec2(2.0, 20.0));
                 ui.ctx().output_mut(|output| {
@@ -1459,7 +1465,11 @@ impl State {
                     })
                 });
             }
-        } else if picture_response.double_clicked() {
+        }
+        if !self.typing && picture_response.has_focus() {
+            picture_response.surrender_focus();
+        }
+        if !controlling && picture_response.double_clicked() {
             self.toggle_fullscreen(window);
         }
 

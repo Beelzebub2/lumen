@@ -299,8 +299,8 @@ public final class Bridge {
         ControlService.scroll(x, y, dx, dy);
     }
 
-    static void controlKey(long viewer, String key) {
-        ControlService.key(viewer, key);
+    static void controlKey(long viewer, String key, boolean shift, boolean ctrl) {
+        ControlService.key(viewer, key, shift, ctrl);
     }
 
     static void controlType(long viewer, String text) {
