@@ -117,6 +117,12 @@ fn item(settings: &Settings, entry: &Entry, locked: bool, presenting: bool, icon
     })
 }
 
+/// By when the phones got them: one that links later brings notifications older than those already here. Those without a
+/// time came just now.
+fn newest_first(items: &mut [Item]) {
+    items.sort_by_key(|item| std::cmp::Reverse(if item.time == 0 { u64::MAX } else { item.time }));
+}
+
 /// A notification as the Start menu's panel lists it, or `None` for one that must not show now.
 fn recent(settings: &Settings, notification: &Notification, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Recent> {
     let (title, text) = listed(settings, notification, locked, presenting)?;
@@ -520,7 +526,9 @@ impl Hub {
             let icon = icons.entry(&entry.notification.app).or_insert_with(|| self.icon_path(&entry.notification.app)).clone();
             item(settings, entry, self.locked, self.presenting, icon)
         });
-        entries.collect()
+        let mut items: Vec<Item> = entries.collect();
+        newest_first(&mut items);
+        items
     }
 
     /// Apps that posted, newest first, for muting: package name and name.
@@ -729,6 +737,14 @@ mod tests {
         assert_eq!(list(&settings, notification(), false), said("Chat", "Chat", "New notification"));
         settings.notifications = false;
         assert_eq!(list(&settings, notification(), false), None, "off");
+    }
+
+    #[test]
+    fn the_window_lists_the_newest_first_whichever_phone_came_last() {
+        let at = |phone: &str, time: u64| item(&Settings::default(), &Entry { phone: phone.into(), notification: Notification { time, ..notification() } }, false, false, None).unwrap();
+        let mut items = vec![at("tablet", 500), at("phone", 900), at("phone", 0), at("phone", 300)];
+        newest_first(&mut items);
+        assert_eq!(items.iter().map(|item| item.time).collect::<Vec<_>>(), [0, 900, 500, 300]);
     }
 
     #[test]
