@@ -16,6 +16,7 @@ mod media;
 mod net;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
+mod scene;
 mod shared;
 mod start;
 mod store;
@@ -125,8 +126,8 @@ impl App {
     fn view(&self) -> View {
         let settings = self.shared.store.get();
         let links = self.saved_links(&settings);
-        let (apps, history) = match &self.hub {
-            Some(hub) => (hub.apps(), hub.history.len()),
+        let (apps, feed, history) = match &self.hub {
+            Some(hub) => (hub.apps(), hub.feed(&settings), hub.history.len()),
             None => Default::default(),
         };
         let update = self.shared.updater.state();
@@ -134,7 +135,7 @@ impl App {
         #[cfg(debug_assertions)]
         let update = std::env::var("LUMEN_UPDATE_READY").map_or(update, |version| update::UpdateState::Ready { version });
         let doing = self.hub.as_ref().map(|hub| hub.doing.clone()).unwrap_or_default();
-        View { open: self.open_ids(), links, doing, apps, history, update, start: self.start.as_ref().map(StartPanel::status) }
+        View { open: self.open_ids(), links, doing, apps, feed, history, update, start: self.start.as_ref().map(StartPanel::status) }
     }
 
     fn saved_links(&self, settings: &Settings) -> BTreeMap<String, PhoneLink> {
@@ -168,7 +169,12 @@ impl App {
                         viewer.shell.show();
                     }
                 }
-                None => self.show_main(event_loop, Some(Tab::Phones)),
+                None => {
+                    if let Some(main) = &mut self.main {
+                        main.select(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Phones));
+                }
             },
             StartEvent::Act(Act::Ring(phone)) => {
                 if let Some(hub) = &self.hub {
@@ -296,6 +302,12 @@ impl App {
                     self.shared.links.wake();
                     if self.shared.store.get().link {
                         self.shared.discovery.nudge();
+                    }
+                    self.refresh();
+                }
+                Request::Dismiss(phone, key) => {
+                    if let Some(hub) = &mut self.hub {
+                        hub.dismiss(phone, key);
                     }
                     self.refresh();
                 }
@@ -445,10 +457,12 @@ impl ApplicationHandler<UserEvent> for App {
                     // For testing a debug build: LUMEN_PAGE=clipboard opens the window at that page.
                     #[cfg(debug_assertions)]
                     match std::env::var("LUMEN_PAGE").unwrap_or_default().as_str() {
+                        "add" => main.open_tab(Tab::Add),
                         "messages" => main.open_tab(Tab::Messages),
                         "photos" => main.open_tab(Tab::Photos),
                         "files" => main.open_tab(Tab::Files),
                         "notifications" => main.open_tab(Tab::Notifications),
+                        "options" => main.open_notification_options(),
                         "clipboard" => main.open_tab(Tab::Clipboard),
                         "screen" => main.open_tab(Tab::Screen),
                         "settings" => main.open_tab(Tab::Settings),

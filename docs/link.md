@@ -12,15 +12,15 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | --- | --- | --- |
 | Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone | Shows them as the PC's own notifications, with the phone's buttons and a reply box; dismissing one on the PC dismisses it on the phone, and the other way round |
 | Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
-| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's card in Lumen's window and in the notification-area menu |
+| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in Lumen's window and in the notification-area menu |
 | Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
-| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's card, and in the notification-area menu |
+| Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's page, and in the notification-area menu |
 | Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Files | Keeps what a PC sends in `Download/Lumen`; "Send to PC" in the share sheet offers files to a PC | Sends files and folders, chosen or dropped on a window; fetches what a phone offers into a `Lumen` folder in the downloads |
 | Web pages | Opens a page a PC sends, or shows a notification while Android doesn't let it; shares pages with "Send to PC" | Opens a page a phone sends in the default browser |
 | Photos and folders | Lists photos, videos and folders, and sends the files asked for | Shows them on the Photos and Files pages; saves copies |
 | Text messages | Lists conversations and texts, finds contacts, sends new texts with its own number | The Messages page |
-| Calls | Says who calls; answers, declines, silences and starts calls. The sound stays on the phone | A notification with buttons, and the call on the phone's card |
+| Calls | Says who calls; answers, declines, silences and starts calls. The sound stays on the phone | A notification with buttons, and the call on the phone's page |
 | Music and videos | Says what plays, and plays, pauses, skips and seeks when asked | The same, for the phone to control; pauses its own while the phone is in a call |
 | Remote | A touchpad, keyboard, slide and media buttons, and the PC's commands | Moves the pointer, presses keys and runs the commands set up on it |
 | Screen | Unchanged: Go live, Show this PC, control | Unchanged; can record what it shows |
@@ -77,8 +77,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
 for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
-after entering the PIN during screen sharing, or straight from **Add phone** on the **Phones** page on the PC without sharing the
-screen. The main **Phones** list shows saved phones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
+after entering the PIN during screen sharing, or straight from **Add phone** on the PC without sharing the
+screen. The list of phones on the PC shows saved ones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
 the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
 phone and that PC know the hash. "key" below means that hash.
 
@@ -195,15 +195,26 @@ on Wayland, where the desktop asks the person once. Everything held down is let 
   services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
   background links.
 
-## Settings on the phone
+## The screens on the phone
 
-The gear on the phone's home screen opens Settings; Back goes up a page, and on the home screen leaves Lumen
-running behind other apps. Every switch takes effect at once:
+The phone app has three places, in a bar at the bottom (at the side while the phone is turned): Home, PCs and
+Settings. Back goes up a page, and on Home leaves Lumen running behind other apps.
 
-- Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, phone sound, and a
-  new PIN.
-- Saved PCs: each PC with "Linked now", "Watching now" or when it was last seen; forget one, or all after a
-  confirmation. Forgetting a PC, or turning Link off, ends its link at once.
+Home shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and the phone's
+picture on that PC while it watches. Under it are Go live, or what sharing sends with a button that stops it, and a tile
+for each thing the two share: notifications, the clipboard, the PC's sound, control from the PC, files and photos, and
+texts and calls. A tile's switch turns it on and off; the tile opens its settings. Above the tiles is what plays on a
+linked PC, with buttons to pause and skip it, and the remote for a PC that allows one. Until a PC is saved, Home shows
+the address and PIN for a new one. It offers notification access once a PC is saved, with "Not now" to hide the offer,
+and says so when Link is off.
+
+PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, buttons that play its sound
+here, open the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
+for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, ends its link at once.
+
+Every switch in Settings takes effect at once:
+
+- Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, and phone sound.
 - Control from your PC: set up Android's accessibility service, then allow control or not.
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
@@ -216,30 +227,27 @@ running behind other apps. Every switch takes effect at once:
 - Texts and calls: text messages and calls.
 - About: version and what Lumen does with the data.
 
-The home screen shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and
-the phone's picture on that PC while it watches. Under it are the saved PCs, busy ones first, with buttons to play a
-PC's sound or see its screen, and the address and PIN for a new PC. It offers notification access once a PC is saved,
-with "Not now" to hide the offer, and says so when Link is off.
-
 ## The window on the PC
 
-Everything but a phone's screen is in one window, with its pages at the side:
+Everything but a phone's screen is in one window. Its side lists the saved phones, by name, and the pages:
 
-- Phones: a card for each phone, live or saved, with its battery and state; open its screen, use it as the PC's
-  speaker, ring it. Its options hold its address, whether it links, and forgetting it. Below the phones: open saved
-  phones when they go live, and link saved phones at all.
+- A page for each phone, in the light of its wallpaper: its battery and state; who calls, with buttons to answer and
+  decline; open its screen, play this PC's sound on it, ring it; what plays on it; its latest notifications; whether it
+  links, its address, and forgetting it.
+- Add phone: the phones on this network that aren't saved, each with a PIN to enter, and adding one by its address.
 - Messages: the phone's conversations, and writing to someone new.
 - Photos: the phone's photos and videos; look at one, copy it, save some.
 - Files: take files and web pages from phones, send files and a web page, what is on its way, and the phone's folders.
-- Notifications: say when the phone rings; show texts; show phone notifications; hide their text; show nothing while presenting or in focus mode,
-  or while showing this PC on the phone; hide text while the PC is locked; play a sound; muted apps; clear the
-  list.
+- Notifications: Recent lists what the phones sent, as far as the privacy settings let it show, with a button that
+  dismisses each and one that clears the list. Options: show phone notifications; say when the phone rings; show texts;
+  hide their text; show nothing while presenting or in focus mode, or while showing this PC on the phone; hide text while
+  the PC is locked; play a sound; muted apps.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
 - Screen and sound: control by default, statistics, the phone's sound and its volume; control what plays, and pause it
   during a call.
-- Settings: start Lumen when you sign in, keep it running in the notification area when its window is closed, the
-  phone as a remote and its commands, the version and licences, what is stored and where, and a button that forgets
-  every phone and setting.
+- Settings: link saved phones at all, and open their screens when they go live; start Lumen when you sign in, keep it
+  running in the notification area when its window is closed; the phone as a remote and its commands; the version and
+  licences, what is stored and where, and a button that forgets every phone and setting.
 
 A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 

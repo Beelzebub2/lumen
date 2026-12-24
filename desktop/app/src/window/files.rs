@@ -7,7 +7,7 @@ use lumen_link::data::{Entry, What};
 use lumen_link::message::{features, page as web_page};
 
 use super::parts::{self, line, Clock, Who};
-use super::Request;
+use super::{Request, APART};
 use crate::shared::Shared;
 use crate::sync::files::{bytes, State, Transfer};
 use crate::system;
@@ -69,16 +69,16 @@ impl Pages {
             self.transfers(ui, page);
         }
 
-        page.space(ui, 22.0);
+        page.space(ui, APART);
         page.subheading(ui, "From your phones");
         let mut card = Card::begin(ui, page);
         let into = format!("What you share with Send to PC on the phone is saved in {}.", system::downloads_dir().display());
-        if let Some(on) = card.switch(ui, "take-files", "Take files", &into, settings.files, settings.link) {
+        if let Some(on) = card.icon(&icons::DOWNLOAD, false).switch(ui, "take-files", "Take files", &into, settings.files, settings.link) {
             self.shared.store.update(|settings| settings.files = on);
             requests.push(Request::Changed);
         }
         let detail = "A web address you share with Send to PC opens in this PC's browser.";
-        if let Some(on) = card.switch(ui, "take-links", "Open web pages", detail, settings.open_links, settings.link) {
+        if let Some(on) = card.icon(&icons::LINK, false).switch(ui, "take-links", "Open web pages", detail, settings.open_links, settings.link) {
             self.shared.store.update(|settings| settings.open_links = on);
             requests.push(Request::Changed);
         }
@@ -106,7 +106,7 @@ impl Pages {
             self.web_page(ui, &mut card, page, phone, requests);
         }
         card.end(ui);
-        page.space(ui, 22.0);
+        page.space(ui, APART);
     }
 
     fn web_page(&mut self, ui: &mut Ui, card: &mut Card, page: &Page, phone: &Who, requests: &mut Vec<Request>) {
@@ -167,7 +167,7 @@ impl Pages {
             }
         }
         card.end(ui);
-        page.space(ui, 22.0);
+        page.space(ui, APART);
     }
 
     fn transfer(&self, ui: &mut Ui, card: &mut Card, page: &Page, transfer: &Transfer) {

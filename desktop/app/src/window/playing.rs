@@ -1,4 +1,4 @@
-//! In a phone's card: who calls, and what plays there.
+//! On a phone's page: who calls, and what plays there.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};

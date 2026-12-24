@@ -462,12 +462,12 @@ impl Messages {
         let mark: Option<(Option<String>, f32)> = ui.data(|data| data.get_temp(salt.with("first")));
         if let Some((known, height)) = &mark {
             if known.is_some() && *known != first && out.content_size.y > *height {
-                ui.data_mut(|data| data.insert_temp(salt.with("jump"), out.state.offset().y + out.content_size.y - height));
+                ui.data_mut(|data| data.insert_temp(salt.with("jump"), out.state.clamped_offset().y + out.content_size.y - height));
                 ui.ctx().request_discard("older texts came");
             }
         }
         ui.data_mut(|data| data.insert_temp(salt.with("first"), (first, out.content_size.y)));
-        if list.more && !list.loading && list.trouble.is_none() && out.state.offset().y < 400.0 {
+        if list.more && !list.loading && list.trouble.is_none() && out.state.clamped_offset().y < 400.0 {
             self.shared.shelf.older_texts(&phone.id, &conversation.id);
         }
     }
