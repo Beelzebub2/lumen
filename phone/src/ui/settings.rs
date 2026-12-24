@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Screen, Update, View, GAP, ROUND};
+use super::{ago, change, check_card, column, entry, light, spaced_pin, update_card, Action, Control, Nav, Need, Screen, Update, View, GAP, ROUND};
 use crate::store::{self, Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -41,6 +41,8 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
                 Screen::Notifications => notifications(ui, &page, nav, view, now, &mut action),
                 Screen::Apps => apps(ui, &page, nav, view, &mut action),
                 Screen::Clipboard => clipboard(ui, &page, view, &mut action),
+                Screen::Files => files(ui, &page, view, &mut action),
+                Screen::Texts => texts(ui, &page, view, &mut action),
                 Screen::About => about(ui, &page, view, &mut action),
                 Screen::Home => {}
             }
@@ -69,6 +71,8 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Notifications => "Read and answer them on your PC.",
         Screen::Apps => "Whose notifications show on your PC.",
         Screen::Clipboard => "Copy on one, paste on the other.",
+        Screen::Files => "Send files both ways, and open what is on this phone on your PC.",
+        Screen::Texts => "Text and answer calls from your PC, with this phone and its number.",
     };
     if screen == Screen::About {
         return;
@@ -105,6 +109,12 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     }
     if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", clipboard_summary(view)) {
         nav.open(Screen::Clipboard, now);
+    }
+    if card.link(ui, "files", &icons::FOLDER, "Files and photos", &files_summary(view)) {
+        nav.open(Screen::Files, now);
+    }
+    if card.link(ui, "texts", &icons::CHAT, "Texts and calls", &texts_summary(view)) {
+        nav.open(Screen::Texts, now);
     }
     card.end(ui);
     page.space(ui, APART);
@@ -269,6 +279,20 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     }
     if card.link(ui, "clipboard", &icons::CLIPBOARD, "Clipboard", clipboard_summary(view)) {
         nav.open(Screen::Clipboard, now);
+    }
+    if card.link(ui, "files", &icons::FOLDER, "Files and photos", &files_summary(view)) {
+        nav.open(Screen::Files, now);
+    }
+    if card.link(ui, "texts", &icons::CHAT, "Texts and calls", &texts_summary(view)) {
+        nav.open(Screen::Texts, now);
+    }
+    let detail = if view.notification_access || !settings.media {
+        "Linked PCs show what plays on this phone, and can pause and skip it."
+    } else {
+        "Linked PCs can pause and skip what plays here, once Lumen may read notifications."
+    };
+    if let Some(on) = card.icon(&icons::MUSIC, false).switch(ui, "media", "Music and videos", detail, settings.media, settings.link) {
+        change(action, move |settings| settings.media = on);
     }
     let detail = "Linked PCs show the battery level and whether Do Not Disturb is on.";
     if let Some(on) = card.icon(&icons::BATTERY, false).switch(ui, "status", "Battery and Do Not Disturb", detail, settings.status, settings.link) {
@@ -450,6 +474,79 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     page.note(ui, note, theme::FAINT);
 }
 
+/// Something a PC may see once the person turns it on here and Android allows it.
+#[allow(clippy::too_many_arguments)]
+fn guarded(
+    ui: &mut Ui,
+    card: &mut Card,
+    view: &View,
+    action: &mut Option<Action>,
+    need: Need,
+    icon: &'static icons::Icon,
+    (title, detail): (&str, &str),
+    on: bool,
+    set: fn(&mut Settings, bool),
+) {
+    let link = view.settings.link;
+    if let Some(on) = card.icon(icon, on && link && view.allows(need)).switch(ui, need.id(), title, detail, on, link) {
+        change(action, move |settings| set(settings, on));
+        return;
+    }
+    if on && link && !view.allows(need) {
+        let detail = "Android asks you once whether Lumen may.";
+        let asked = entry(ui, card, &format!("{}-allow", need.id()), (&icons::SHIELD, true), "Needs Android's permission", detail, &[(None, "Allow", Kind::Primary)]);
+        if asked.1.is_some() {
+            *action = Some(Action::Allow(need));
+        }
+    }
+}
+
+fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let detail = "What a linked PC sends is saved in Download, in the folder Lumen.";
+    if let Some(on) = card.icon(&icons::DOWNLOAD, settings.files && settings.link).switch(ui, "files", "Take files from your PCs", detail, settings.files, settings.link) {
+        change(action, move |settings| settings.files = on);
+    }
+    let detail = "A linked PC can open a web page here. Android may show it as a notification to tap.";
+    if let Some(on) = card.icon(&icons::LINK, settings.open_links && settings.link).switch(ui, "links", "Open links from your PCs", detail, settings.open_links, settings.link) {
+        change(action, move |settings| settings.open_links = on);
+    }
+    card.end(ui);
+    page.note(ui, "To send a file or a link to a PC, share it from any app and choose Send to PC.", theme::MUTED);
+    page.space(ui, APART);
+    page.subheading(ui, "What your PCs can look through");
+    let mut card = Card::begin(ui, page);
+    let detail = "Linked PCs show your photos and videos, and can save a copy.";
+    guarded(ui, &mut card, view, action, Need::Photos, &icons::PICTURE, ("Photos and videos", detail), settings.photos, |settings, on| settings.photos = on);
+    let detail = "Linked PCs can open every folder you see in Android's Files app, copy from it and put files there. They can't delete or change any.";
+    guarded(ui, &mut card, view, action, Need::Storage, &icons::FOLDER, ("All files", detail), settings.storage, |settings, on| settings.storage = on);
+    card.end(ui);
+    link_off(ui, page, view);
+}
+
+fn texts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+    let settings = &view.settings;
+    let mut card = Card::begin(ui, page);
+    let detail = "Read this phone's text messages on linked PCs, and send new ones. Your operator's prices apply.";
+    guarded(ui, &mut card, view, action, Need::Texts, &icons::CHAT, ("Text messages", detail), settings.texts, |settings, on| settings.texts = on);
+    let detail = "Linked PCs show who calls, and can answer, decline, silence and start calls. You talk on this phone.";
+    guarded(ui, &mut card, view, action, Need::Calls, &icons::CALL, ("Calls", detail), settings.calls, |settings, on| settings.calls = on);
+    let refused = (settings.texts && !view.allows(Need::Texts)) || (settings.calls && !view.allows(Need::Calls));
+    if settings.link && refused {
+        restricted(ui, &mut card, view, action);
+    }
+    card.end(ui);
+    link_off(ui, page, view);
+    page.note(ui, "Pictures in messages stay on this phone. Groups can be read on your PC and answered here.", theme::FAINT);
+}
+
+fn link_off(ui: &mut Ui, page: &Page, view: &View) {
+    if !view.settings.link {
+        page.note(ui, "Link is off, so PCs reach none of this.", theme::AMBER);
+    }
+}
+
 fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 214.0), Sense::hover());
     let middle = page.left + page.width / 2.0;
@@ -540,6 +637,40 @@ fn apps_summary(settings: &Settings) -> String {
     }
 }
 
+/// What is on, by name, or that Android has yet to allow it.
+fn summary<const N: usize>(view: &View, parts: [(bool, Option<Need>, &str); N]) -> String {
+    if !view.settings.link {
+        return "Off while Link is off".into();
+    }
+    if parts.iter().any(|(on, need, _)| *on && need.is_some_and(|need| !view.allows(need))) {
+        return "Needs your permission".into();
+    }
+    let on: Vec<&str> = parts.iter().filter(|(on, ..)| *on).map(|(.., name)| *name).collect();
+    let mut text = on.join(", ");
+    if text.is_empty() {
+        return "Off".into();
+    }
+    text[..1].make_ascii_uppercase();
+    text
+}
+
+fn files_summary(view: &View) -> String {
+    let settings = &view.settings;
+    summary(
+        view,
+        [
+            (settings.files, None, "files"),
+            (settings.open_links, None, "links"),
+            (settings.photos, Some(Need::Photos), "photos"),
+            (settings.storage, Some(Need::Storage), "all files"),
+        ],
+    )
+}
+
+fn texts_summary(view: &View) -> String {
+    summary(view, [(view.settings.texts, Some(Need::Texts), "texts"), (view.settings.calls, Some(Need::Calls), "calls")])
+}
+
 fn clipboard_summary(view: &View) -> &'static str {
     match (view.settings.link, view.settings.clipboard, view.control) {
         (false, ..) => "Off while Link is off",
@@ -573,6 +704,12 @@ mod tests {
         assert_eq!(clipboard_summary(&view), "Sends copies when you open Lumen");
         view.control = Control::Off;
         assert_eq!(clipboard_summary(&view), "Syncing");
+        assert_eq!(files_summary(&view), "Files, links");
+        assert_eq!(texts_summary(&view), "Off");
+        view.settings.texts = true;
+        assert_eq!(texts_summary(&view), "Needs your permission");
+        view.allowed[Need::Texts as usize] = true;
+        assert_eq!(texts_summary(&view), "Texts");
         assert_eq!(spaced_pin("123456"), "123 456");
     }
 

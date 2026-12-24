@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
 use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
-use lumen_link::message::Look;
+use lumen_link::message::{Look, Player};
 
 /// Pixels a point takes, as on a sharp phone.
 const SCALE: f32 = 2.0;
@@ -45,7 +45,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     home.settings.pcs = vec![pc("a", "Desk PC", 0), pc("b", "Living room", 7_200_000), pc("c", "Work laptop with a rather long name", 260_000_000)];
     home.settings.notification_apps = [("a", "Calendar"), ("b", "Mail"), ("c", "Messages"), ("d", "My Bank")].map(|(app, name)| (app.to_string(), name.to_string())).into();
     home.settings.muted_apps = [("d".to_string(), "My Bank".to_string())].into();
-    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true }];
+    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, remote: true, player: None }];
 
     let mut live = View { sharing: true, viewers: vec!["Desk PC".into()], ..home.clone() };
     for second in 0..60 {
@@ -53,6 +53,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         live.meter.record(1, Sent { fps, bps: 18_400_000 });
     }
     let waiting = View { sharing: true, viewers: Vec::new(), ..fresh.clone() };
+    let song = Player { title: "Weightless".into(), artist: "Marconi Union".into(), app: "Spotify".into(), playing: true, next: true, previous: true, ..Player::default() };
+    let mut music = home.clone();
+    music.linked[0].player = Some(song);
+    let mut shared = home.clone();
+    (shared.settings.photos, shared.settings.storage, shared.settings.texts, shared.settings.calls) = (true, true, true, true);
+    let asking = View { restricted_settings: true, ..shared.clone() };
+    shared.allowed = [true; 4];
     let playing = View { speaker: Some(Speaker { id: "a".into(), name: "Desk PC".into(), speaking: Speaking::Playing }), ..home.clone() };
     let mut busy = View {
         presenting: Some("Living room".into()),
@@ -80,7 +87,8 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let mut quiet = listing.clone();
     quiet.settings.notifications = false;
 
-    use Screen::{About, Apps, Clipboard, Link, Notifications, Pcs, Settings, Sharing};
+    let away_files = away.clone();
+    use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Texts};
     vec![
         ("home-new", vec![], fresh.clone()),
         ("home", vec![], home.clone()),
@@ -105,6 +113,12 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("apps-quiet", vec![Settings, Notifications, Apps], quiet),
         ("apps-reading", vec![Settings, Notifications, Apps], home.clone()),
         ("clipboard", vec![Settings, Clipboard], home.clone()),
+        ("home-music", vec![], music),
+        ("files", vec![Settings, Files], shared.clone()),
+        ("files-asking", vec![Settings, Files], asking.clone()),
+        ("files-off", vec![Settings, Files], away_files),
+        ("texts", vec![Settings, Texts], shared),
+        ("texts-asking", vec![Settings, Texts], asking),
         ("clipboard-setup", vec![Settings, Clipboard], clipboard_setup),
         ("about", vec![Settings, About], checked(Check::Current(now - 300_000))),
         ("about-checking", vec![Settings, About], checked(Check::Checking)),

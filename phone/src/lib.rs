@@ -18,6 +18,7 @@ pub mod rate;
 pub mod releases;
 pub mod sizing;
 pub mod store;
+pub mod touch;
 pub mod ui;
 
 #[cfg(target_os = "android")]
@@ -44,6 +45,8 @@ mod present;
 mod share;
 #[cfg(target_os = "android")]
 mod server;
+#[cfg(target_os = "android")]
+mod shelf;
 #[cfg(target_os = "android")]
 mod signal;
 #[cfg(target_os = "android")]

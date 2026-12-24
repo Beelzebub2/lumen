@@ -591,6 +591,128 @@ public final class Bridge {
     /** Sends copied text, or a picture's file. Returns the names of the PCs it went to, null when it went nowhere. */
     static native String clipCopied(String text, byte[] picture, boolean sensitive);
 
+    // Files, photos, folders, texts, calls and players, for linked PCs. Rust has checked Lumen's settings.
+
+    /** What of this Lumen looks out for: players, texts and calls. */
+    static void watch(boolean media, boolean texts, boolean calls) {
+        PhoneMedia.watch(context, media);
+        PhoneTexts.watch(context, texts);
+        PhoneCalls.watch(context, calls);
+    }
+
+    /** Whether Android allows "photos", "storage", "texts" or "calls". */
+    static boolean allowed(String what) {
+        return PhoneFiles.allowed(context, what);
+    }
+
+    static void allow(String what) {
+        LumenActivity.allow(what);
+    }
+
+    /** Android may have allowed more, or less: what Lumen looks out for starts or stops. */
+    static native void accessChanged();
+
+    static String newDownload(String about) {
+        return PhoneFiles.create(context, about);
+    }
+
+    static String keepDownload(String uri) {
+        return PhoneFiles.keep(context, uri);
+    }
+
+    static void dropDownload(String uri) {
+        PhoneFiles.drop(context, uri);
+    }
+
+    static String roomIn(String path) {
+        return Long.toString(PhoneFiles.room(path));
+    }
+
+    static void transfer(long number, String pc, String name, boolean incoming, int percent, int state) {
+        PhoneFiles.transfer(context, number, pc, name, incoming, percent, state);
+    }
+
+    static String storagePlaces() {
+        return PhoneFiles.places(context);
+    }
+
+    static String photos(String before, String count) {
+        return PhoneFiles.photos(context, before, count);
+    }
+
+    static String openPhoto(String id) {
+        return PhoneFiles.open(context, id);
+    }
+
+    static byte[] thumbnail(String id, int side) {
+        return PhoneFiles.thumbnail(context, id, side);
+    }
+
+    static String conversations(String count) {
+        return PhoneTexts.conversations(context, count);
+    }
+
+    static String texts(String conversation, String before, String count) {
+        return PhoneTexts.texts(context, conversation, before, count);
+    }
+
+    static String sendText(String to, String text) {
+        return PhoneTexts.send(context, to, text);
+    }
+
+    static String people(String search) {
+        return PhoneTexts.people(context, search);
+    }
+
+    static void mediaDo(String player, String action, String at) {
+        PhoneMedia.act(player, action, Long.parseLong(at));
+    }
+
+    static void callDo(String action) {
+        PhoneCalls.act(context, action);
+    }
+
+    static void dial(String number) {
+        PhoneCalls.dial(context, number);
+    }
+
+    /** Opens a page a PC sent. */
+    static void openPage(String url, String pc) {
+        main.post(() -> PageOpener.open(context, url, pc));
+    }
+
+    static void openRemote(String pc) {
+        LumenActivity.openRemote(pc);
+    }
+
+    static native void mediaChanged(String json);
+
+    /** 1 while it rings, 2 in a call, 0 for neither. */
+    static native void callChanged(int state, String number, String name);
+
+    static native void textsChanged();
+
+    /** The linked PCs that open pages, or else take files, each as its ID and name on two lines. */
+    static native String[] pcsFor(boolean pages);
+
+    static native int linkedPcs();
+
+    /** Hands over open files for a PC: 1 when it was told, 0 when none is linked yet, -1 when Link is off. */
+    static native int filesShared(String pc, String[] names, long[] sizes, int[] files);
+
+    static native boolean isPage(String text);
+
+    static native void pageShared(String pc, String url);
+
+    /** Moves a PC's pointer, or turns its wheel. */
+    public static native void remoteMove(String pc, float dx, float dy, boolean scroll);
+
+    /** A key, a button, text, a command or a player's button for a PC, as the link writes it. */
+    public static native void remote(String pc, String json);
+
+    /** The PC's name, commands and player as JSON; null once it is away or takes no input from here. */
+    public static native String remoteState(String pc);
+
     /** Text from "Send to PC": how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
     static native int textShared(String text);
 }

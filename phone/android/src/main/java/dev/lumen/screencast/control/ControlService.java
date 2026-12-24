@@ -70,6 +70,11 @@ public class ControlService extends AccessibilityService {
 
     // Called by libLumen.so, from any thread.
 
+    /** While it runs, Android lets Lumen open other apps from the background. */
+    public static boolean isRunning() {
+        return running != null;
+    }
+
     public static void watchCopies(boolean on) {
         main.post(() -> {
             ControlService service = running;

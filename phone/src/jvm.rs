@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue, JValueOwned};
 use jni::sys::{jint, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
 
@@ -64,6 +64,33 @@ pub fn call(method: &str, signature: &str, args: &[JValue]) -> bool {
         Ok(())
     })
     .is_some()
+}
+
+/// Calls a method of Bridge that takes only texts, and returns nothing.
+pub fn tell(method: &str, texts: &[&str]) -> bool {
+    with_texts(method, texts, "V", |_, _| Ok(())).is_some()
+}
+
+/// Calls a method of Bridge that takes only texts, and returns one (None for null).
+pub fn ask(method: &str, texts: &[&str]) -> Option<String> {
+    with_texts(method, texts, "Ljava/lang/String;", |env, value| {
+        let value = value.l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&JString::from(value))?.into()))
+    })
+    .flatten()
+}
+
+fn with_texts<T>(method: &str, texts: &[&str], returns: &str, read: impl FnOnce(&mut JNIEnv, JValueOwned) -> jni::errors::Result<T>) -> Option<T> {
+    with_env(|env| {
+        let class = bridge(env)?;
+        let texts = texts.iter().map(|text| env.new_string(text)).collect::<Result<Vec<_>, _>>()?;
+        let args: Vec<_> = texts.iter().map(|text| JValue::Object(text)).collect();
+        let value = env.call_static_method(class, method, format!("({}){returns}", "Ljava/lang/String;".repeat(args.len())), &args)?;
+        read(env, value)
+    })
 }
 
 /// Calls a static method of Bridge that returns a boolean.
