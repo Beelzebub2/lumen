@@ -278,6 +278,19 @@ impl Viewer {
         &self.state.phone_id
     }
 
+    /// Files were dropped on the phone's screen, and this many of them go to it.
+    pub fn dropped(&mut self, takes: bool, count: usize) {
+        let name = &self.state.name;
+        let words = match (takes, count) {
+            (false, _) => format!("{name} has to be linked and take files from your PCs, in its Lumen settings"),
+            (true, 0) => "There was no file in that".to_string(),
+            (true, 1) => format!("Sending 1 file to {name}"),
+            (true, count) => format!("Sending {count} files to {name}"),
+        };
+        self.state.toast(&words);
+        self.shell.window.request_redraw();
+    }
+
     /// The phone moved to another address (found again after a restart of its server).
     pub fn set_address(&mut self, address: &str) {
         self.state.address = address.to_string();

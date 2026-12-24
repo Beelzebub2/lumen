@@ -203,3 +203,25 @@ impl Data {
         let _ = tokio::time::timeout(Duration::from_secs(1), self.ws.close(None)).await;
     }
 }
+
+/// A pretend phone that answers on this PC, and the way to it. Its storage is the folder `root`.
+#[cfg(test)]
+pub async fn pretend_phone(root: &std::path::Path) -> (std::sync::Arc<lumen::pretend::Pretend>, Door) {
+    use lumen::data::Phone;
+    use std::sync::Arc;
+    let phone = lumen::pretend::Pretend::new(root);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let door = Door { phone: "phone-1".into(), address: listener.local_addr().unwrap().to_string(), key: [7; 32], pc: "pc-1".into() };
+    let serving = Arc::clone(&phone);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let phone: Arc<dyn Phone> = Arc::clone(&serving) as Arc<dyn Phone>;
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let Some((pc, session)) = lumen::data::admit(&mut ws, "phone-1", |pc| (pc == "pc-1").then_some([7; 32])).await else { return };
+                let _ = lumen::data::serve(&mut ws, session, phone, &pc).await;
+            });
+        }
+    });
+    (phone, door)
+}

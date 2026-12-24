@@ -1,7 +1,7 @@
 //! Files on their way between this PC and its phones. Each phone gets one at a time each way, in the order they were
 //! asked for; the Files page shows them, and what came of them.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -66,6 +66,8 @@ struct Item {
     stop: Arc<Notify>,
     /// Files asked for together, to say once that they arrived.
     batch: u64,
+    /// It is opened here once it came.
+    open: bool,
 }
 
 #[derive(Default)]
@@ -86,6 +88,8 @@ pub struct Arrived {
     pub failed: usize,
     /// Why the first that failed did.
     pub why: Option<String>,
+    /// The person wants to see it now.
+    pub open: bool,
 }
 
 pub enum FilesEvent {
@@ -131,16 +135,21 @@ impl Files {
             };
             (name, size, Some(path.clone()), Job::Send { path, to })
         });
-        self.add(phone, false, jobs.collect())
+        self.add(phone, false, jobs.collect(), false)
     }
 
     /// Brings files from the phone into a folder of this PC.
     pub fn fetch(self: &Arc<Self>, phone: &str, files: Vec<(String, Option<u64>, What)>, into: &Path) -> usize {
         let jobs = files.into_iter().map(|(name, size, what)| (safe_name(&name), size, None, Job::Fetch { what, into: into.into() }));
-        self.add(phone, true, jobs.collect())
+        self.add(phone, true, jobs.collect(), false)
     }
 
-    fn add(self: &Arc<Self>, phone: &str, incoming: bool, jobs: Vec<(String, Option<u64>, Option<PathBuf>, Job)>) -> usize {
+    /// Brings one file from the phone to open it here right away.
+    pub fn fetch_to_open(self: &Arc<Self>, phone: &str, (name, size, what): (String, Option<u64>, What), into: &Path) {
+        self.add(phone, true, vec![(safe_name(&name), size, None, Job::Fetch { what, into: into.into() })], true);
+    }
+
+    fn add(self: &Arc<Self>, phone: &str, incoming: bool, jobs: Vec<(String, Option<u64>, Option<PathBuf>, Job)>, open: bool) -> usize {
         let count = jobs.len();
         if count == 0 {
             return 0;
@@ -152,7 +161,7 @@ impl Files {
             for (name, size, path, job) in jobs {
                 inner.next += 1;
                 let transfer = Transfer { id: inner.next, phone: phone.into(), name, incoming, size, done: 0, speed: None, state: State::Waiting, path };
-                inner.items.push_back(Item { transfer, job, stop: Arc::new(Notify::new()), batch });
+                inner.items.push_back(Item { transfer, job, stop: Arc::new(Notify::new()), batch, open });
             }
         }
         self.start(phone, incoming);
@@ -367,6 +376,7 @@ impl Files {
 impl Inner {
     /// What became of a batch, once all of it is over. What was only stopped is no news to the person who did it.
     fn arrived(&self, batch: u64) -> Option<Arrived> {
+        let open = self.items.iter().any(|item| item.batch == batch && item.open);
         let batch: Vec<&Transfer> = self.items.iter().filter(|item| item.batch == batch).map(|item| &item.transfer).collect();
         if !batch.iter().all(|transfer| transfer.state.is_over()) {
             return None;
@@ -379,7 +389,7 @@ impl Inner {
         let why = whys.next();
         let failed = whys.count() + usize::from(why.is_some());
         let first = batch.first()?;
-        (!files.is_empty() || failed > 0).then(|| Arrived { phone: first.phone.clone(), incoming: first.incoming, files, failed, why })
+        (!files.is_empty() || failed > 0).then(|| Arrived { phone: first.phone.clone(), incoming: first.incoming, files, failed, why, open })
     }
 }
 
@@ -507,22 +517,13 @@ pub fn bytes(count: u64) -> String {
     }
 }
 
-/// How many files are on their way for each phone.
-pub fn on_their_way(transfers: &[Transfer]) -> HashMap<String, usize> {
-    let mut count = HashMap::new();
-    for transfer in transfers.iter().filter(|transfer| !transfer.state.is_over()) {
-        *count.entry(transfer.phone.clone()).or_default() += 1;
-    }
-    count
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen::data::{Going, Phone};
+    use crate::sync::data::pretend_phone;
+    use lumen::data::Going;
     use lumen::pretend::Pretend;
     use lumen_link::data::{Answer, Ask, Why};
-    use tokio::net::TcpListener;
 
     /// A pretend phone that answers on this PC, and this PC's list of files for it, each in a folder of its own.
     struct Pair {
@@ -544,20 +545,7 @@ mod tests {
             let root = std::env::temp_dir().join(format!("lumen-files-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("pc")).unwrap();
-            let phone = Pretend::new(&root.join("phone"));
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let door = Door { phone: "phone-1".into(), address: listener.local_addr().unwrap().to_string(), key: [7; 32], pc: "pc-1".into() };
-            let serving = Arc::clone(&phone);
-            tokio::spawn(async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    let phone: Arc<dyn Phone> = Arc::clone(&serving) as Arc<dyn Phone>;
-                    tokio::spawn(async move {
-                        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                        let Some((pc, session)) = lumen::data::admit(&mut ws, "phone-1", |pc| (pc == "pc-1").then_some([7; 32])).await else { return };
-                        let _ = lumen::data::serve(&mut ws, session, phone, &pc).await;
-                    });
-                }
-            });
+            let (phone, door) = pretend_phone(&root.join("phone")).await;
             let arrived = Arc::new(Mutex::new(Vec::new()));
             let (doors, news) = (door.clone(), Arc::clone(&arrived));
             let files = Files::new(

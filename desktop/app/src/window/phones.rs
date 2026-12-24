@@ -119,6 +119,7 @@ pub struct Phones {
         Receiver<(String, String, String, Result<String, PairError>)>,
     ),
     paired_changed: bool,
+    covers: super::playing::Covers,
 }
 
 impl Phones {
@@ -151,6 +152,7 @@ impl Phones {
             focus_pin: false,
             pair_results: channel(),
             paired_changed: false,
+            covers: Default::default(),
         }
     }
 
@@ -507,6 +509,14 @@ impl Phones {
                     self.pin_text.clear();
                     self.pin_error = None;
                     self.focus_pin = true;
+                }
+            }
+            if let Some(doing) = view.doing.get(&row.id) {
+                if let Some(call) = &doing.call {
+                    super::playing::call(ui, &mut card, &row.id, call, requests);
+                }
+                if let Some(heard) = &doing.media {
+                    super::playing::players(ui, &mut card, &row.id, heard, &mut self.covers, requests);
                 }
             }
             if let Some(address) = &row.pair_address {

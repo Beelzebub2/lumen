@@ -76,6 +76,7 @@ pub const WINDOW_RESTORE: Icon =
 pub const WINDOW_CLOSE: Icon = Icon(&[Path("M4 4l8 8M12 4l-8 8")], 16.0);
 pub const WINDOW_PIN: Icon = Icon(&[Path("M6 2.5h4l-.6 3.8 2.1 2.2H4.5l2.1-2.2z"), Path("M8 8.5v5")], 16.0);
 pub const CHEVRON: Icon = Icon(&[Path("M9.5 6l6 6-6 6")], 24.0);
+pub const CHEVRON_LEFT: Icon = Icon(&[Path("M14.5 6l-6 6 6 6")], 24.0);
 pub const COPY: Icon = Icon(&[Round { x: 8.5, y: 8.5, w: 11.5, h: 11.5, r: 2.4 }, Path("M15.5 5.5v-.5a1.5 1.5 0 0 0-1.5-1.5H5.5A2 2 0 0 0 3.5 5.5V14a1.5 1.5 0 0 0 1.5 1.5h.5")], 24.0);
 pub const SHARE: Icon = Icon(&[Path("M12 14.5V3.8M8 7.5l4-4 4 4"), Path("M7 11H5.5v9h13v-9H17")], 24.0);
 pub const STOP: Icon = Icon(&[FilledRound { x: 6.5, y: 6.5, w: 11.0, h: 11.0, r: 2.4 }], 24.0);

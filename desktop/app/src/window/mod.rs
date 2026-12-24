@@ -1,16 +1,22 @@
 //! Lumen's window. Everything but the phones' own screens is in it: the pages are listed on the left and the open
 //! one fills the rest. In a narrow window the list shrinks to its icons.
 
+mod files;
+mod messages;
+mod parts;
 mod phones;
+mod photos;
+mod playing;
 mod settings;
 
 pub use phones::looks;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use lumen_link::message::{features, CallAction, MediaAction};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
@@ -18,6 +24,7 @@ use crate::discovery::Phone;
 use crate::shared::Shared;
 use crate::start::Status;
 use crate::sync::link::PhoneLink;
+use crate::sync::Doing;
 use crate::ui::form::{Page, Sizes};
 use crate::ui::icons::{self, Icon};
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
@@ -33,18 +40,26 @@ const RAIL: f32 = 50.0;
 const RAIL_BELOW: f32 = 760.0;
 /// The widest a page's cards get.
 const COLUMN: f32 = 640.0;
+/// The widest the photos get.
+const WIDE: f32 = 1240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Phones,
+    Messages,
+    Photos,
+    Files,
     Notifications,
     Clipboard,
     Screen,
     Settings,
 }
 
-const TABS: [(Tab, &str, &Icon); 5] = [
+const TABS: [(Tab, &str, &Icon); 8] = [
     (Tab::Phones, "Phones", &icons::PHONE),
+    (Tab::Messages, "Messages", &icons::CHAT),
+    (Tab::Photos, "Photos", &icons::PICTURE),
+    (Tab::Files, "Files", &icons::FOLDER),
     (Tab::Notifications, "Notifications", &icons::BELL),
     (Tab::Clipboard, "Clipboard", &icons::CLIPBOARD),
     (Tab::Screen, "Screen and sound", &icons::SPEAKER),
@@ -65,6 +80,18 @@ pub enum Request {
     Changed,
     ClearNotifications,
     ForgetEverything,
+    /// Asks which files to send to this phone, into this folder of it.
+    ChooseFiles(String, Option<String>),
+    /// Opens a web page on this phone.
+    OpenPage(String, String),
+    /// Puts a photo of this phone on the clipboard.
+    CopyPhoto(String, String),
+    /// Does something with a player on this phone, at a place in what it plays.
+    Media(String, String, MediaAction, Option<u64>),
+    Call(String, CallAction),
+    Dial(String, String),
+    /// The phone may move the pointer and type here from now on, or no more.
+    Remote(bool),
 }
 
 /// What the window shows that lives elsewhere.
@@ -73,6 +100,8 @@ pub struct View {
     pub open: HashSet<String>,
     /// Each saved phone's link, when it has one.
     pub links: BTreeMap<String, PhoneLink>,
+    /// What plays on linked phones, and who calls.
+    pub doing: HashMap<String, Doing>,
     /// Apps that posted this session: package name and name.
     pub apps: BTreeMap<String, String>,
     /// How many notifications are listed this session.
@@ -90,11 +119,19 @@ pub struct MainWindow {
 }
 
 struct State {
+    shared: Arc<Shared>,
     tab: Tab,
     /// When the page last changed, for its entrance.
     since: Instant,
     phones: phones::Phones,
+    messages: messages::Messages,
+    photos: photos::Photos,
+    files: files::Pages,
     settings: settings::Pages,
+    /// The phone that Messages, Photos and Files are about, when there are several.
+    chosen: Option<String>,
+    /// Files are held over the window.
+    held: bool,
     /// The update was asked for: Lumen may be about to close.
     getting: bool,
 }
@@ -127,7 +164,13 @@ impl MainWindow {
             tab: Tab::Phones,
             since: Instant::now(),
             phones: phones::Phones::new(Arc::clone(&shared), shell.window.id()),
+            messages: messages::Messages::new(Arc::clone(&shared)),
+            photos: photos::Photos::new(Arc::clone(&shared)),
+            files: files::Pages::new(Arc::clone(&shared)),
             settings: settings::Pages::new(Arc::clone(&shared)),
+            chosen: None,
+            held: false,
+            shared: Arc::clone(&shared),
             getting: false,
         };
         Ok(MainWindow {
@@ -180,6 +223,19 @@ impl MainWindow {
         self.state.open(tab);
     }
 
+    /// Files are held over the window, or no more.
+    pub fn hold(&mut self, held: bool) {
+        self.state.held = held;
+        self.shell.window.request_redraw();
+    }
+
+    /// The phone that files dropped on the window go to.
+    pub fn drop_to(&mut self, view: &View) -> Option<String> {
+        self.state.held = false;
+        self.state.open(Tab::Files);
+        self.state.takes_files(view).map(|phone| phone.id)
+    }
+
     /// The update could not start, or goes on elsewhere: its button can be pressed again.
     pub fn update_over(&mut self) {
         self.state.getting = false;
@@ -218,23 +274,33 @@ impl State {
         if list.searching && self.tab == Tab::Phones {
             widgets::scan(ui, Rect::from_min_size(area.min, vec2(area.width(), 2.0)), 1.3, 0.35);
         }
+        let who = parts::linked(view, &self.shared.store.get());
+        if self.tab == Tab::Messages {
+            // It scrolls in parts.
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                ui.set_opacity(self.entrance(ui));
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                self.messages.page(ui, area, who, &mut self.chosen, requests);
+            });
+            return self.finish(ui, window, view, area, requests);
+        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().id_salt(("page", self.tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let width = ui.available_width();
                 let margin = if width < 560.0 { 20.0 } else { 36.0 };
-                let column = (width - 2.0 * margin).clamp(240.0, COLUMN);
+                let column = (width - 2.0 * margin).clamp(240.0, if self.tab == Tab::Photos { WIDE } else { COLUMN });
                 let page = Page { left: ui.cursor().min.x + (width - column) / 2.0, width: column, sizes: Sizes::MOUSE };
                 // The page rises in as it opens.
-                let t = theme::ease((self.since.elapsed().as_secs_f32() / theme::motion(0.3).max(0.001)).min(1.0));
-                if t < 1.0 {
-                    ui.ctx().request_repaint();
-                }
+                let t = self.entrance(ui);
                 ui.add_space(18.0 + 6.0 * (1.0 - t));
                 ui.scope(|ui| {
                     ui.set_opacity(t);
                     match self.tab {
                         Tab::Phones => self.phones.page(ui, &page, area.height(), view, list, requests),
+                        Tab::Photos => self.photos.page(ui, &page, who, &mut self.chosen, requests),
+                        Tab::Files => self.files.page(ui, &page, who, &mut self.chosen, requests),
+                        Tab::Messages => {}
                         Tab::Notifications => self.settings.notifications(ui, &page, view, requests),
                         Tab::Clipboard => self.settings.clipboard(ui, &page, requests),
                         Tab::Screen => self.settings.screen(ui, &page, requests),
@@ -244,7 +310,35 @@ impl State {
                 ui.add_space(32.0);
             });
         });
-        shell::resize_edges(ui, window, full);
+        self.finish(ui, window, view, area, requests);
+    }
+
+    /// How far the page is into view, as it opens.
+    fn entrance(&self, ui: &Ui) -> f32 {
+        let t = theme::ease((self.since.elapsed().as_secs_f32() / theme::motion(0.3).max(0.001)).min(1.0));
+        if t < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        t
+    }
+
+    /// What is over every page.
+    fn finish(&mut self, ui: &mut Ui, window: &Window, view: &View, area: Rect, requests: &mut Vec<Request>) {
+        if self.tab == Tab::Photos {
+            self.photos.over(ui, area, requests);
+        }
+        if self.held {
+            files::drop_here(ui, area, self.takes_files(view).map(|phone| phone.name).as_deref());
+        }
+        shell::resize_edges(ui, window, ui.max_rect());
+    }
+
+    /// The phone files go to when nothing says which: the one the pages are about, or else the first that takes them.
+    fn takes_files(&self, view: &View) -> Option<parts::Who> {
+        let phones = parts::linked(view, &self.shared.store.get());
+        let mut able: Vec<parts::Who> = phones.into_iter().filter(|phone| phone.can(features::FILES)).collect();
+        let at = able.iter().position(|phone| Some(&phone.id) == self.chosen.as_ref()).unwrap_or(0);
+        (!able.is_empty()).then(|| able.swap_remove(at))
     }
 
     fn open(&mut self, tab: Tab) {
@@ -252,7 +346,14 @@ impl State {
             self.tab = tab;
             self.since = Instant::now();
             self.phones.leave();
+            self.photos.leave();
+            self.files.leave();
             self.settings.leave();
+            match tab {
+                Tab::Photos => self.photos.enter(),
+                Tab::Files => self.files.enter(),
+                _ => {}
+            }
         }
     }
 
@@ -266,8 +367,13 @@ impl State {
         for (tab, label, icon) in TABS {
             let item = place(if tab == Tab::Settings { bottom } else { y });
             y += HEIGHT + 4.0;
-            let live = tab == Tab::Phones && list.live > 0;
-            if self.item(ui, item, tab, label, icon, narrow, live) {
+            // Seen from every page: a phone is sharing its screen, or files are on their way.
+            let dot = match tab {
+                Tab::Phones if list.live > 0 => Some(LIVE),
+                Tab::Files if self.shared.files.busy() => Some(AMBER),
+                _ => None,
+            };
+            if self.item(ui, item, tab, label, icon, narrow, dot) {
                 self.open(tab);
             }
         }
@@ -284,7 +390,13 @@ impl State {
         }
 
         if let UpdateState::Ready { version } = &view.update {
-            let clicked = if narrow {
+            // A low window has no room for more than its button.
+            let low = bottom - 12.0 - 98.0 < y;
+            let clicked = if low && !narrow {
+                let button = Rect::from_min_size(pos2(rect.min.x + side, bottom - 8.0 - HEIGHT), vec2(rect.width() - 2.0 * side, HEIGHT));
+                let label = if self.getting { WORDS.get.1 } else { WORDS.get.0 };
+                widgets::button_in(ui, button, label, &Look::small(Kind::Primary), !self.getting).clicked()
+            } else if narrow {
                 let button = Rect::from_min_size(pos2(rect.min.x + side, bottom - 8.0 - HEIGHT), vec2(HEIGHT, HEIGHT));
                 let look = IconLook { size: HEIGHT, icon: 18.0, radius: 11, stroke: 1.8, border: false, danger: false, on: true, dim: false };
                 let label = if self.getting { WORDS.get.1.to_string() } else { format!("{}: Lumen {version}", WORDS.get.0) };
@@ -307,7 +419,7 @@ impl State {
     }
 
     /// One page in the list. Returns true when it was picked.
-    fn item(&self, ui: &mut Ui, rect: Rect, tab: Tab, label: &str, icon: &Icon, narrow: bool, live: bool) -> bool {
+    fn item(&self, ui: &mut Ui, rect: Rect, tab: Tab, label: &str, icon: &Icon, narrow: bool, dot: Option<egui::Color32>) -> bool {
         let id = tab_id(tab);
         let selected = self.tab == tab;
         let response = ui.interact(rect, id, Sense::click());
@@ -327,10 +439,9 @@ impl State {
             let color = mix(MUTED, TEXT, hover.max(on));
             painter.text(pos2(rect.min.x + 42.0, rect.center().y), Align2::LEFT_CENTER, label, font, color);
         }
-        if live {
-            // A phone is sharing: seen from every page.
+        if let Some(color) = dot {
             let dot = if narrow { pos2(rect.max.x - 9.0, rect.min.y + 9.0) } else { pos2(rect.max.x - 16.0, rect.center().y) };
-            painter.circle_filled(dot, 3.5, LIVE);
+            painter.circle_filled(dot, 3.5, color);
         }
         widgets::focus_ring(ui, &response, rect, 10);
         let response = response.on_hover_cursor(CursorIcon::PointingHand);

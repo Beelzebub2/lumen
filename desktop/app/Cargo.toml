@@ -28,6 +28,10 @@ sha2 = "0.11"
 url = "2"
 getrandom = "0.3"
 png = "0.18"
+# When something was, on this PC's clock.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+# The small pictures of a phone's photos; on Linux, copied pictures too.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # The phone's own side of the data connection, to test this side against.
 [dev-dependencies]
@@ -60,6 +64,8 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemInformation",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_System_Registry",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
@@ -80,6 +86,8 @@ windows = { version = "0.62", features = [
   "UI_Notifications",
   "Data_Xml_Dom",
   "Foundation_Collections",
+  "Media_Control",
+  "Storage_Streams",
 ] }
 # The `implement` macro names this crate directly.
 windows-core = "0.62"
@@ -94,11 +102,10 @@ gstreamer-video = "0.25"
 pipewire = "0.10"
 # Notifications, the tray and the portals talk over D-Bus; everything here stays on async-io, as egui's accessibility does.
 zbus = "5"
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "screencast"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "remote_desktop", "screencast"] }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-x11rb = { version = "0.13", features = ["xfixes"] }
+x11rb = { version = "0.13", features = ["xfixes", "xtest"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

@@ -53,15 +53,29 @@ pub fn xdg(variable: &str, usual: &str) -> Option<PathBuf> {
 
 /// Where screenshots go: the user's Pictures folder, in a Lumen folder of its own.
 pub fn screenshots_dir() -> PathBuf {
-    let named = || {
-        let text = std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config")?.join("user-dirs.dirs")).ok()?;
-        pictures(&text, &home()?)
-    };
-    named().or_else(|| Some(home()?.join("Pictures"))).unwrap_or_else(std::env::temp_dir).join("Lumen")
+    lumens_folder("XDG_PICTURES_DIR", "Pictures")
 }
 
-fn pictures(dirs: &str, home: &Path) -> Option<PathBuf> {
-    let dir = value(dirs, "XDG_PICTURES_DIR")?;
+/// Where files from phones go: the user's Downloads folder, in a Lumen folder of its own.
+pub fn downloads_dir() -> PathBuf {
+    lumens_folder("XDG_DOWNLOAD_DIR", "Downloads")
+}
+
+/// Where recordings go: the user's Videos folder, in a Lumen folder of its own.
+pub fn recordings_dir() -> PathBuf {
+    lumens_folder("XDG_VIDEOS_DIR", "Videos")
+}
+
+fn lumens_folder(key: &str, usual: &str) -> PathBuf {
+    let named = || {
+        let text = std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config")?.join("user-dirs.dirs")).ok()?;
+        user_folder(&text, key, &home()?)
+    };
+    named().or_else(|| Some(home()?.join(usual))).unwrap_or_else(std::env::temp_dir).join("Lumen")
+}
+
+fn user_folder(dirs: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let dir = value(dirs, key)?;
     let dir = match dir.strip_prefix("$HOME") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None => PathBuf::from(dir),
@@ -163,9 +177,64 @@ pub fn local_time() -> [i32; 6] {
 
 /// Opens a page in the person's browser.
 pub fn open_page(address: &str) -> Result<(), String> {
-    let mut opener = std::process::Command::new("xdg-open").arg(address).spawn().map_err(|error| error.to_string())?;
-    std::thread::spawn(move || opener.wait());
+    start(std::process::Command::new("xdg-open").arg(address))
+}
+
+/// Opens a file with the program it belongs to, or a folder.
+pub fn open_file(path: &Path) -> Result<(), String> {
+    start(std::process::Command::new("xdg-open").arg(path))
+}
+
+/// Shows a file in its folder.
+pub fn show_file(path: &Path) -> Result<(), String> {
+    let shown = || -> Result<(), Box<dyn std::error::Error>> {
+        let address = url::Url::from_file_path(path).map_err(|()| "no whole path")?.to_string();
+        let bus = zbus::blocking::connection::Builder::session()?.method_timeout(std::time::Duration::from_secs(3)).build()?;
+        let files = zbus::blocking::Proxy::new(&bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1")?;
+        files.call_method("ShowItems", &(vec![address], ""))?;
+        Ok(())
+    };
+    // Every desktop can open the folder, but not every one can point at the file.
+    shown().or_else(|_| open_file(path.parent().unwrap_or(path)))
+}
+
+/// Runs a command as if it was typed in a terminal, without one.
+pub fn run_command(command: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut run = std::process::Command::new("sh");
+    run.args(["-c", command]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(home) = home() {
+        run.current_dir(home);
+    }
+    start(&mut run)
+}
+
+fn start(command: &mut std::process::Command) -> Result<(), String> {
+    let mut started = command.spawn().map_err(|error| error.to_string())?;
+    std::thread::spawn(move || started.wait());
     Ok(())
+}
+
+/// What the field for a command shows while it is empty.
+pub const COMMAND_HINT: &str = "Command, such as loginctl lock-session";
+
+/// Whether files can be dropped on Lumen's windows. The window library takes them only on X11.
+pub fn drops_files() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty())
+}
+
+/// Asks which files to send, in the desktop's own window. `chosen` hears them, or nothing when it was closed.
+pub fn choose_files(title: &str, chosen: impl FnOnce(Result<Vec<PathBuf>, String>) + Send + 'static) {
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    let title = title.to_string();
+    std::thread::spawn(move || {
+        let files = zbus::block_on(async { SelectedFiles::open_file().title(title.as_str()).modal(true).multiple(true).send().await?.response() });
+        chosen(match files {
+            Ok(files) => Ok(files.uris().iter().filter_map(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()).collect()),
+            Err(ashpd::Error::Response(_)) => Ok(Vec::new()),
+            Err(error) => Err(format!("This desktop has no window to choose files in: {error}")),
+        });
+    });
 }
 
 #[cfg(test)]
@@ -175,9 +244,9 @@ mod tests {
     #[test]
     fn folders_and_names_are_read_as_desktops_write_them() {
         let dirs = "# made by xdg-user-dirs\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/Imagens\"\n";
-        assert_eq!(pictures(dirs, Path::new("/home/ana")), Some("/home/ana/Imagens".into()));
-        assert_eq!(pictures("XDG_PICTURES_DIR=\"/data/pictures\"", Path::new("/home/ana")), Some("/data/pictures".into()));
-        assert_eq!(pictures("XDG_PICTURES_DIR=\"\"", Path::new("/home/ana")), None);
+        assert_eq!(user_folder(dirs, "XDG_PICTURES_DIR", Path::new("/home/ana")), Some("/home/ana/Imagens".into()));
+        assert_eq!(user_folder("XDG_PICTURES_DIR=\"/data/pictures\"", "XDG_PICTURES_DIR", Path::new("/home/ana")), Some("/data/pictures".into()));
+        assert_eq!(user_folder("XDG_PICTURES_DIR=\"\"", "XDG_PICTURES_DIR", Path::new("/home/ana")), None);
         assert_eq!(value("PRETTY_HOSTNAME=\"Ana's laptop\"\nICON_NAME=computer\n", "PRETTY_HOSTNAME").as_deref(), Some("Ana's laptop"));
         assert_eq!(value("ICON_NAME=computer", "PRETTY_HOSTNAME"), None);
     }

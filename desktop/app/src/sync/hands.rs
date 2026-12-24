@@ -1,0 +1,159 @@
+//! Moves the pointer and presses keys for a phone, as Windows lets any program do. Windows keeps them away from its own
+//! questions and from programs that run as administrator.
+
+use lumen_link::message::Button;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
+};
+
+use super::remote::Input;
+
+/// One notch of the wheel, as Windows counts it.
+const NOTCH: f32 = 120.0;
+
+#[derive(Default)]
+pub struct Hands {
+    /// Parts of the smallest turn of the wheel that are left over.
+    wheel: (f32, f32),
+}
+
+impl Hands {
+    /// Windows asks no one.
+    pub fn open(_token: Option<&str>) -> Result<(Hands, Option<String>), String> {
+        Ok((Hands::default(), None))
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, ..Default::default() } } }
+}
+
+fn key(key: VIRTUAL_KEY, down: bool) -> INPUT {
+    let mut flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+    // The keys that stand twice on a keyboard: these are the ones beside the letters, not those among the numbers.
+    if [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_DELETE, VK_LWIN].contains(&key) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } } }
+}
+
+fn letter(unit: u16, down: bool) -> INPUT {
+    let flags = if down { KEYEVENTF_UNICODE } else { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: unit, dwFlags: flags, ..Default::default() } } }
+}
+
+/// Windows takes none of it while a program run as administrator is in front, or during one of its own questions. That
+/// passes by itself, so it is no reason to stop.
+fn send(input: &[INPUT]) -> Result<(), String> {
+    if unsafe { SendInput(input, std::mem::size_of::<INPUT>() as i32) } == 0 {
+        log::debug!("Windows did not take that: {}", windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
+    if let ([letter], true) = (name.as_bytes(), name.len() == 1) {
+        // Letters and digits are their own numbers, in capitals.
+        return letter.is_ascii_alphanumeric().then(|| VIRTUAL_KEY(u16::from(letter.to_ascii_uppercase())));
+    }
+    if let Some(number) = name.strip_prefix('f').and_then(|number| number.parse::<u16>().ok()) {
+        return (1..=12).contains(&number).then(|| VIRTUAL_KEY(VK_F1.0 + number - 1));
+    }
+    Some(match name {
+        "enter" => VK_RETURN,
+        "backspace" => VK_BACK,
+        "delete" => VK_DELETE,
+        "tab" => VK_TAB,
+        "escape" => VK_ESCAPE,
+        "space" => VK_SPACE,
+        "up" => VK_UP,
+        "down" => VK_DOWN,
+        "left" => VK_LEFT,
+        "right" => VK_RIGHT,
+        "home" => VK_HOME,
+        "end" => VK_END,
+        "page-up" => VK_PRIOR,
+        "page-down" => VK_NEXT,
+        "super" => VK_LWIN,
+        "ctrl" => VK_CONTROL,
+        "alt" => VK_MENU,
+        "shift" => VK_SHIFT,
+        "volume-up" => VK_VOLUME_UP,
+        "volume-down" => VK_VOLUME_DOWN,
+        "mute" => VK_VOLUME_MUTE,
+        "play-pause" => VK_MEDIA_PLAY_PAUSE,
+        "next" => VK_MEDIA_NEXT_TRACK,
+        "previous" => VK_MEDIA_PREV_TRACK,
+        _ => return None,
+    })
+}
+
+impl Input for Hands {
+    fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        send(&[mouse(MOUSEEVENTF_MOVE, dx, dy, 0)])
+    }
+
+    fn scroll(&mut self, dx: f32, dy: f32) -> Result<(), String> {
+        let (x, y) = (self.wheel.0 + dx * NOTCH, self.wheel.1 - dy * NOTCH);
+        self.wheel = (x.fract(), y.fract());
+        let turns = [(MOUSEEVENTF_HWHEEL, x.trunc() as i32), (MOUSEEVENTF_WHEEL, y.trunc() as i32)];
+        let turns: Vec<INPUT> = turns.into_iter().filter(|(_, turn)| *turn != 0).map(|(wheel, turn)| mouse(wheel, 0, 0, turn)).collect();
+        if turns.is_empty() { Ok(()) } else { send(&turns) }
+    }
+
+    fn button(&mut self, button: Button, down: bool) -> Result<(), String> {
+        let flags = match (button, down) {
+            (Button::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (Button::Left, false) => MOUSEEVENTF_LEFTUP,
+            (Button::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (Button::Right, false) => MOUSEEVENTF_RIGHTUP,
+            (Button::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (Button::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+            (Button::Unknown, _) => return Ok(()),
+        };
+        send(&[mouse(flags, 0, 0, 0)])
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), String> {
+        let mut input = Vec::new();
+        for letter_typed in text.chars() {
+            match letter_typed {
+                '\n' => input.extend([key(VK_RETURN, true), key(VK_RETURN, false)]),
+                '\t' => input.extend([key(VK_TAB, true), key(VK_TAB, false)]),
+                other => {
+                    for unit in other.encode_utf16(&mut [0; 2]) {
+                        input.extend([letter(*unit, true), letter(*unit, false)]);
+                    }
+                }
+            }
+        }
+        send(&input)
+    }
+
+    fn key(&mut self, name: &str, with: &[&str]) -> Result<(), String> {
+        let Some(pressed) = virtual_key(name) else { return Ok(()) };
+        let held: Vec<VIRTUAL_KEY> = with.iter().filter_map(|name| virtual_key(name)).collect();
+        let mut input: Vec<INPUT> = held.iter().map(|held| key(*held, true)).collect();
+        input.extend([key(pressed, true), key(pressed, false)]);
+        input.extend(held.iter().rev().map(|held| key(*held, false)));
+        send(&input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_link::message::KEYS;
+
+    #[test]
+    fn every_key_the_link_knows_is_one_here() {
+        for name in KEYS {
+            assert!(virtual_key(name).is_some(), "{name}");
+        }
+        assert_eq!((virtual_key("a"), virtual_key("f12"), virtual_key("f13")), (Some(VIRTUAL_KEY(0x41)), Some(VIRTUAL_KEY(0x7b)), None));
+    }
+}
