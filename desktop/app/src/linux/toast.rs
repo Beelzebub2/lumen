@@ -45,6 +45,7 @@ struct Note {
     icon: Option<String>,
     actions: Vec<(String, bool)>,
     sound: bool,
+    stays: bool,
 }
 
 enum Job {
@@ -99,6 +100,7 @@ impl Toaster {
             icon: shown.icon.and_then(|path| url::Url::from_file_path(path).ok()).map(String::from),
             actions: shown.actions.iter().map(|(title, typed)| (title.to_string(), *typed)).collect(),
             sound: shown.sound,
+            stays: shown.stays,
         };
         self.jobs.send(Job::Show(note)).map_err(|error| error.to_string())
     }
@@ -193,11 +195,16 @@ fn work(bus: &Connection, lives: &Lives, job: Job) -> zbus::Result<()> {
             } else {
                 hints.insert("suppress-sound", Value::from(true));
             }
+            if note.stays {
+                // GNOME keeps only urgent ones on the screen.
+                hints.insert("urgency", Value::from(2u8));
+            }
+            let lasts = if note.stays { 0i32 } else { -1 };
             let body = if can("body-markup") { escaped(&note.body) } else { note.body };
             // Only KDE says by itself which app and phone it is from.
             let body = if can("x-kde-origin-name") { body } else { [note.app_name.as_str(), body.as_str()].map(str::trim).into_iter().filter(|part| !part.is_empty() && *part != note.title).collect::<Vec<_>>().join("\n") };
             let replaces = of(&note.phone, Some(&note.key)).first().copied().unwrap_or(0);
-            let id: u32 = desktop.call("Notify", &("Lumen", replaces, APP_ID, &note.title, &body, buttons, hints, -1i32))?;
+            let id: u32 = desktop.call("Notify", &("Lumen", replaces, APP_ID, &note.title, &body, buttons, hints, lasts))?;
             let mut lives = lives.lock().unwrap();
             if id != replaces {
                 lives.remove(&replaces);

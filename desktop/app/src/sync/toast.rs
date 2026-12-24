@@ -145,7 +145,9 @@ fn escape(text: &str) -> String {
 
 /// The notification's content, in Windows' toast schema.
 fn toast_xml(shown: &Shown) -> String {
-    let mut xml = String::from(r#"<toast launch="open"><visual><binding template="ToastGeneric">"#);
+    // Windows keeps a call on the screen until it is answered.
+    let kind = if shown.stays { r#" scenario="incomingCall""# } else { "" };
+    let mut xml = format!(r#"<toast launch="open"{kind}><visual><binding template="ToastGeneric">"#);
     xml += &format!("<text>{}</text>", escape(shown.title));
     if !shown.body.is_empty() {
         xml += &format!("<text>{}</text>", escape(shown.body));
@@ -191,6 +193,7 @@ mod tests {
             icon: None,
             actions: vec![("Mark as read", false), ("Reply", true)],
             sound: false,
+            stays: false,
         };
         let xml = toast_xml(&shown);
         assert!(xml.contains("<text>Ana &amp; Rui</text><text>&quot;hi&quot;</text>"));

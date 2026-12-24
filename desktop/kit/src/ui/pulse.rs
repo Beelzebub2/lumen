@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::epaint::Primitive;
-use egui::{vec2, ClippedPrimitive, Color32, Context, Id, Mesh, Pos2, Rect, Shape, Ui};
+use egui::{vec2, ClippedPrimitive, Color32, Context, Id, Mesh, Painter, Pos2, Rect, Shape, Ui};
 
 /// How often a slow, small movement is drawn.
 pub const SLOW: Duration = Duration::from_millis(33);
@@ -93,6 +93,12 @@ pub fn circle(ui: &Ui, center: Pos2, radius: f32, color: Color32, strength: impl
 /// Triangles that `build` gives for each time, always as many, drawn inside `rect`. Nothing else may be drawn with
 /// just that clip.
 pub fn mesh(ui: &Ui, rect: Rect, every: Duration, build: impl Fn(f64) -> Mesh + Send + Sync + 'static) {
+    mesh_in(ui, &ui.painter_at(rect), every, build);
+}
+
+/// The same with a painter of its own, for what shines past the clip of `ui` or fades apart from it.
+pub fn mesh_in(ui: &Ui, painter: &Painter, every: Duration, build: impl Fn(f64) -> Mesh + Send + Sync + 'static) {
+    let rect = painter.clip_rect();
     let build = move |time| {
         // egui drops triangles that are out of sight. One without any area keeps the mesh there for when they return.
         let mut mesh = Mesh::default();
@@ -103,10 +109,9 @@ pub fn mesh(ui: &Ui, rect: Rect, every: Duration, build: impl Fn(f64) -> Mesh + 
         mesh.append(build(time));
         mesh
     };
-    let painter = ui.painter_at(rect);
     painter.add(Shape::mesh(build(ui.input(|input| input.time))));
-    let opacity = ui.opacity();
-    add(ui, painter.clip_rect(), every, move |time, mesh| {
+    let opacity = painter.opacity();
+    add(ui, rect, every, move |time, mesh| {
         let mut now = build(time);
         if now.vertices.len() != mesh.vertices.len() {
             return false;
@@ -127,7 +132,7 @@ pub fn wave(time: f64, period: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use egui::{pos2, RawInput};
+    use egui::{pos2, RawInput, Vec2};
 
     use super::*;
 
@@ -184,6 +189,17 @@ mod tests {
             dot(ui, pos2(60.0, 40.0), 14.0);
             light(ui, Rect::from_min_size(pos2(20.0, 90.0), vec2(300.0, 2.0)));
         });
+        // Faded apart from what is around it, and past its clip.
+        ui.scope(|ui| {
+            let mut painter = ui.painter_at(Rect::from_min_size(pos2(0.0, 120.0), vec2(200.0, 60.0)));
+            painter.multiply_opacity(0.5);
+            ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 150.0), vec2(400.0, 100.0)));
+            mesh_in(ui, &painter, SLOW, |time| {
+                let mut rings = Mesh::default();
+                rings.add_colored_rect(Rect::from_center_size(pos2(60.0, 140.0), Vec2::splat(20.0 + 10.0 * wave(time, 1.6))), Color32::GOLD);
+                rings
+            });
+        });
         ui.label("After");
     }
 
@@ -192,7 +208,7 @@ mod tests {
         let ctx = Context::default();
         accept(&ctx);
         let (mut drawn, pulses, wait) = run(&ctx, 10.3, page);
-        assert_eq!(pulses.len(), 3);
+        assert_eq!(pulses.len(), 4);
         assert!(wait > Duration::from_secs(3600), "nothing asks for the interface itself: {wait:?}");
         for time in [10.31, 10.5, 10.79, 10.81, 10.9, 11.2] {
             assert!(step(&pulses, &mut drawn, time));

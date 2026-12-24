@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -52,6 +53,8 @@ public class ControlService extends AccessibilityService {
     private static final long PENDING_SCROLL_MS = 1_500;
     private static final long HOLD_LIMIT_MS = 10_000;
     private static final long TRUST_OWN_EDIT_MS = 1_500;
+    /** How many buttons and the like Tab passes at most on its way to the next text box. */
+    private static final int MOST_TAB_STEPS = 30;
 
     /** No viewer holds the finger. Viewers count from 1. */
     private static final long NOBODY = 0;
@@ -70,6 +73,11 @@ public class ControlService extends AccessibilityService {
 
     // Called by libLumen.so, from any thread.
 
+    /** While it runs, Android lets Lumen open other apps from the background. */
+    public static boolean isRunning() {
+        return running != null;
+    }
+
     public static void watchCopies(boolean on) {
         main.post(() -> {
             ControlService service = running;
@@ -85,8 +93,8 @@ public class ControlService extends AccessibilityService {
         run(service -> service.onScroll(x, y, dx, dy));
     }
 
-    public static void key(long viewer, String key) {
-        run(service -> service.onKey(viewer, key));
+    public static void key(long viewer, String key, boolean shift, boolean ctrl) {
+        run(service -> service.onKey(viewer, key, shift, ctrl));
     }
 
     public static void type(long viewer, String text) {
@@ -163,6 +171,8 @@ public class ControlService extends AccessibilityService {
         Point size = displaySize();
         Spot spot = ControlMath.toDisplay(x, y, size.x, size.y);
         if (action == DOWN) {
+            // The press may put the cursor somewhere else.
+            typing.forgetEdit();
             if (spot != null) touch.down(viewer, spot);
         } else if (action == MOVE) {
             if (spot != null) touch.move(viewer, spot);
@@ -178,7 +188,7 @@ public class ControlService extends AccessibilityService {
         touch.scroll((float) (dx * size.x), (float) (dy * size.y), at, size);
     }
 
-    private void onKey(long viewer, String key) {
+    private void onKey(long viewer, String key, boolean shift, boolean ctrl) {
         switch (key) {
             case "back": performGlobalAction(GLOBAL_ACTION_BACK); break;
             case "home": performGlobalAction(GLOBAL_ACTION_HOME); break;
@@ -189,9 +199,33 @@ public class ControlService extends AccessibilityService {
             case "volume_up": adjustVolume(AudioManager.ADJUST_RAISE); break;
             case "volume_down": adjustVolume(AudioManager.ADJUST_LOWER); break;
             case "volume_mute": adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE); break;
-            case "backspace": typing.backspace(viewer); break;
-            case "enter": typing.enter(viewer); break;
-            default: break;
+            case "backspace": typing.backspace(viewer, ctrl); break;
+            case "delete": typing.delete(viewer, ctrl); break;
+            case "copy": typing.copy(viewer, false); break;
+            case "cut": typing.copy(viewer, true); break;
+            case "tab": typing.next(viewer, shift); break;
+            case "enter":
+                if (typing.hasField() || !press(key)) typing.enter(viewer);
+                break;
+            default:
+                if (typing.hasField() || !press(key)) typing.move(viewer, key, shift, ctrl);
+                break;
+        }
+    }
+
+    /**
+     * Presses an arrow or Enter where there is no text box, as a remote or a game pad's arrows would: menus and lists
+     * move by it. False when Android can't (it can since 13) or the key is another one.
+     */
+    private boolean press(String key) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
+        switch (key) {
+            case "up": return performGlobalAction(GLOBAL_ACTION_DPAD_UP);
+            case "down": return performGlobalAction(GLOBAL_ACTION_DPAD_DOWN);
+            case "left": return performGlobalAction(GLOBAL_ACTION_DPAD_LEFT);
+            case "right": return performGlobalAction(GLOBAL_ACTION_DPAD_RIGHT);
+            case "enter": return performGlobalAction(GLOBAL_ACTION_DPAD_CENTER);
+            default: return false;
         }
     }
 
@@ -443,8 +477,42 @@ public class ControlService extends AccessibilityService {
             edit(viewer, (current, start, end) -> ControlMath.insert(current, start, end, typed));
         }
 
-        void backspace(long viewer) {
-            edit(viewer, ControlMath::deleteBack);
+        void backspace(long viewer, boolean word) {
+            edit(viewer, (current, start, end) -> ControlMath.deleteBack(current, start, end, word));
+        }
+
+        void delete(long viewer, boolean word) {
+            edit(viewer, (current, start, end) -> ControlMath.deleteForward(current, start, end, word));
+        }
+
+        void move(long viewer, String key, boolean extend, boolean far) {
+            edit(viewer, (current, anchor, cursor) -> ControlMath.move(current, anchor, cursor, key, extend, far));
+        }
+
+        /** Copies what is selected on the phone; with clipboard sync on it then reaches the PC. */
+        void copy(long viewer, boolean cut) {
+            AccessibilityNodeInfo node = focusedField(viewer);
+            if (node == null || !node.performAction(AccessibilityNodeInfo.ACTION_COPY) || !cut) return;
+            edit(viewer, (current, start, end) -> start == end ? null : ControlMath.insert(current, start, end, ""));
+        }
+
+        /** Goes to the next text box, or the one before. */
+        void next(long viewer, boolean back) {
+            AccessibilityNodeInfo from = focusedField(viewer);
+            AccessibilityNodeInfo node = from;
+            for (int step = 0; node != null && step < MOST_TAB_STEPS; step++) {
+                node = node.focusSearch(back ? View.FOCUS_BACKWARD : View.FOCUS_FORWARD);
+                if (node == null || node.equals(from)) return;
+                if (node.isEditable()) {
+                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    return;
+                }
+            }
+        }
+
+        boolean hasField() {
+            AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            return node != null && node.isEditable();
         }
 
         void enter(long viewer) {
@@ -460,30 +528,33 @@ public class ControlService extends AccessibilityService {
         }
 
         private interface Change {
-            TextChange apply(String current, int start, int end);
+            /** Between the anchor and the cursor is what is selected; either can come first. */
+            TextChange apply(String current, int anchor, int cursor);
         }
 
         private void edit(long viewer, Change change) {
             AccessibilityNodeInfo node = focusedField(viewer);
             if (node == null) return;
             boolean recent = node.equals(lastNode) && SystemClock.uptimeMillis() - lastAt < TRUST_OWN_EDIT_MS;
-            TextChange result;
-            if (recent && lastChange != null) {
-                result = change.apply(lastChange.text, lastChange.cursor, lastChange.cursor);
-            } else {
+            TextChange before = lastChange;
+            if (!recent || before == null) {
                 String shown = node.isShowingHintText() || node.getText() == null ? "" : node.getText().toString();
-                result = change.apply(shown, node.getTextSelectionStart(), node.getTextSelectionEnd());
+                before = ControlMath.resume(node.equals(lastNode) ? lastChange : null, shown, node.getTextSelectionStart(), node.getTextSelectionEnd());
             }
+            TextChange result = change.apply(before.text, before.anchor, before.cursor);
             if (result == null) return;
-            Bundle text = new Bundle();
-            text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result.text);
-            if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
-                forgetEdit();
-                return;
+            if (!result.text.equals(before.text)) {
+                Bundle text = new Bundle();
+                text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result.text);
+                if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) {
+                    forgetEdit();
+                    return;
+                }
             }
+            // Android takes a selection only from its start to its end.
             Bundle cursor = new Bundle();
-            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, result.cursor);
-            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, result.cursor);
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, result.start());
+            cursor.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, result.end());
             node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, cursor);
             lastNode = node;
             lastChange = result;
