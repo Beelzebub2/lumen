@@ -43,6 +43,10 @@ struct App {
 impl App {
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
         let Some(shell) = self.shell.as_mut() else { return };
+        // Only the light behind the mark moved on.
+        if shell.draw_again(None) {
+            return;
+        }
         let screen = &mut self.screen;
         let window = Arc::clone(&shell.window);
         shell.draw(None, |ui| screen.ui(ui, &window));
@@ -94,7 +98,7 @@ impl ApplicationHandler<UserEvent> for App {
                     shell.window.request_redraw();
                 }
             }
-            UserEvent::Wake => shell.window.request_redraw(),
+            UserEvent::Wake => shell.redraw(),
         }
     }
 
@@ -116,7 +120,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(shell) = self.shell.as_ref() else { return };
-        event_loop.set_control_flow(match shell.repaint_at {
+        event_loop.set_control_flow(match shell.due() {
             Some(at) if at <= Instant::now() => {
                 shell.window.request_redraw();
                 ControlFlow::Wait
