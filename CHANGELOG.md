@@ -6,8 +6,19 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- Lumen draws the phone's notifications itself, on cards in its own style in a corner of the screen: with who a message is from, the photo it shows, its buttons and a reply box. They don't take the keyboard from what you are doing. The ones you missed are on the **Notifications** page and in the menu at Lumen's icon, not in Windows' notification center. Under **Notifications > Options** in the desktop app you choose the corner and how long they stay, or go back to Windows' own. While the PC is locked, Do not disturb is on or a screen reader runs, Windows' own are used by themselves. On Linux your desktop's own notifications stay the usual ones; under X11 you can switch to Lumen's.
+- Calls in apps and alarms show on the PC while they ring, to take or stop from there. So do calls to the phone's own number, now without **Texts and calls** too; with it, you can also silence them.
+- What goes on on the phone, such as a download, a timer, directions or a call, shows in the menu at Lumen's icon, with its buttons and how far along it is. What plays on the phone is there too.
+- The menu at Lumen's icon is new: each phone with its battery and buttons for its screen, the PC's sound and ringing it, what goes on on it, and its notifications, to answer, close or clear. Its bell keeps notifications from popping up until you press it again or Lumen quits. On Linux, the desktop's own menu has the same things in it; under X11 the middle button opens Lumen's.
+- **Calls, alarms and downloads** under **Settings > Notifications** on the phone, to keep all of those on the phone. The desktop app has switches for pictures, for calls, and for the rest.
 - The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
 - **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, folders, text messages and the phone as a remote work at home only. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
+
+### Changed
+
+- Apps' icons in notifications are sharper.
+- The notifications that files arrived and that the phone rings look like the others.
+- Players no longer send notifications to the PC. What plays is on the phone's page and in the menu.
 
 ### Fixed
 

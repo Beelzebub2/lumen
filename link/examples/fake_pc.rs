@@ -51,7 +51,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     println!("linked to {phone}");
     let hello = Message::Hello(Hello { name: "Fake PC".into(), features: vec![features::SPEAKER.into(), features::PICTURES.into()], ..Default::default() });
     ws.send(Frame::binary(session.seal(&hello))).await.map_err(|error| error.to_string())?;
-    let wants = Message::Wants(Wants { notifications: true, clipboard: true, status: true });
+    let wants = Message::Wants(Wants { notifications: true, clipboard: true, status: true, pictures: true, calls: true, live: true });
     ws.send(Frame::binary(session.seal(&wants))).await.map_err(|error| error.to_string())?;
     if let Some(text) = clip {
         let message = Message::Clip(Clip::text(text, false));

@@ -30,7 +30,7 @@ getrandom = "0.3"
 png = "0.18"
 # When something was, on this PC's clock.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
-# The small pictures of a phone's photos; on Linux, copied pictures too.
+# Pictures in notifications, and the small ones of a phone's photos; on Linux, copied pictures too.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # The phone's own side of the data connection, to test this side against.

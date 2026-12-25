@@ -14,6 +14,7 @@ mod instance;
 mod legacy;
 mod media;
 mod net;
+mod notes;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
 mod scene;
@@ -36,6 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalPosition;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
@@ -43,6 +45,8 @@ use winit::window::WindowId;
 use discovery::Discovery;
 use gfx::Gpu;
 use lumen_link::message::features;
+use notes::cards::{Cards, Job};
+use notes::menu::{Contents, Menu, Pick};
 use shared::Shared;
 use start::message::Act;
 use start::{StartEvent, StartPanel};
@@ -53,7 +57,7 @@ use sync::remote::Remote;
 use sync::shelf::Shelf;
 use sync::toast::ToastEvent;
 use sync::{Hub, HubEvent};
-use tray::{Tray, TrayEvent, TrayPhone};
+use tray::{Tray, TrayEvent};
 use update::Updater;
 use viewer::Viewer;
 use window::{MainWindow, Request, Tab, View};
@@ -102,6 +106,11 @@ struct App {
     viewers: HashMap<WindowId, Viewer>,
     tray: Option<Tray>,
     hub: Option<Hub>,
+    /// Phone notifications in a corner of the screen, and the menu at the icon.
+    cards: Cards,
+    menu: Menu,
+    /// Small windows can float above others here, as cards and the menu do.
+    floats: bool,
     /// The phone panel in the Start menu, where Windows has a place for it.
     start: Option<StartPanel>,
     /// Started at sign-in: Lumen's window waits in the notification area until asked for.
@@ -135,33 +144,153 @@ impl App {
         #[cfg(debug_assertions)]
         let update = std::env::var("LUMEN_UPDATE_READY").map_or(update, |version| update::UpdateState::Ready { version });
         let doing = self.hub.as_ref().map(|hub| hub.doing.clone()).unwrap_or_default();
-        View { open: self.open_ids(), links, doing, apps, feed, history, update, start: self.start.as_ref().map(StartPanel::status) }
+        View { open: self.open_ids(), links, doing, apps, feed, history, update, start: self.start.as_ref().map(StartPanel::status), floats: self.floats }
     }
 
     fn saved_links(&self, settings: &Settings) -> BTreeMap<String, PhoneLink> {
         settings.phones.keys().filter_map(|id| self.shared.links.get(id).map(|link| (id.clone(), link))).collect()
     }
 
-    /// Something Lumen shows has changed: its window draws again, and the panel in the Start menu follows.
-    fn refresh(&self) {
+    /// Something Lumen shows has changed: its window draws again, and the icon, its menu and the panel in the Start menu
+    /// follow.
+    fn refresh(&mut self) {
         self.redraw_main();
+        self.update_tray();
+        if self.menu.is_open() {
+            let contents = self.menu_contents();
+            self.menu.set(contents);
+        }
         let Some(start) = &self.start else { return };
         let settings = self.shared.store.get();
         if !settings.start_panel {
             return start.show(None);
         }
-        let facts = start::Facts {
-            settings: &settings,
-            links: &self.saved_links(&settings),
-            found: &self.shared.discovery.phones(),
-            open: &self.open_ids(),
-        };
-        start.show(Some(start::state(&facts, |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default())));
+        start.show(Some(self.phones(&settings, |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default())));
+    }
+
+    /// The saved phones and what can be done with each now.
+    fn phones(&self, settings: &Settings, recent: impl Fn(&str) -> Vec<start::message::Recent>) -> start::message::State {
+        let facts = start::Facts { settings, links: &self.saved_links(settings), found: &self.shared.discovery.phones(), open: &self.open_ids() };
+        start::state(&facts, recent)
+    }
+
+    fn menu_contents(&self) -> Contents {
+        let settings = self.shared.store.get();
+        let phones = self.phones(&settings, |_| Vec::new()).phones;
+        let phones = phones.into_iter().map(|phone| {
+            let looks = scene::looks(settings.phones.get(&phone.id), &phone.name);
+            (phone, looks)
+        });
+        let (live, notes) = self.hub.as_ref().map(|hub| hub.notes(&settings)).unwrap_or_default();
+        Contents {
+            phones: phones.collect(),
+            live,
+            notes,
+            notifications: settings.link && settings.notifications,
+            quiet: self.hub.as_ref().is_some_and(|hub| hub.quiet),
+        }
+    }
+
+    /// Opens the menu for the icon at this place. Without one, Lumen's window has all that is in it.
+    fn open_menu(&mut self, event_loop: &ActiveEventLoop, icon: PhysicalPosition<i32>) {
+        let contents = self.menu_contents();
+        if let Err(error) = self.menu.open(event_loop, icon, contents) {
+            log::warn!("No menu at the icon: {error}");
+            return self.show_main(event_loop, None);
+        }
+        self.cards.make_room();
+    }
+
+    /// Does what the person picked in the menu.
+    fn on_pick(&mut self, event_loop: &ActiveEventLoop, pick: Pick) {
+        let closes = pick.closes();
+        match pick {
+            Pick::Screen(phone) => self.on_start(event_loop, StartEvent::Act(Act::Screen(phone))),
+            Pick::Ring(phone) => self.on_start(event_loop, StartEvent::Act(Act::Ring(phone))),
+            Pick::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
+            Pick::Note(event) => self.on_toast(event_loop, event),
+            Pick::Clear => {
+                if let Some(hub) = &mut self.hub {
+                    hub.dismiss_all();
+                }
+                self.do_card_jobs(event_loop);
+            }
+            Pick::Quiet(quiet) => {
+                if let Some(hub) = &mut self.hub {
+                    hub.quiet = quiet;
+                }
+            }
+            Pick::Settings => self.show_main(event_loop, Some(Tab::Settings)),
+            Pick::Lumen => self.show_main(event_loop, None),
+            Pick::Quit => event_loop.exit(),
+        }
+        if closes {
+            // Only now: whoever is in front may say who comes next.
+            self.menu.close();
+        }
+        self.refresh();
+    }
+
+    /// Shows and takes away cards as the notifications ask for.
+    fn do_card_jobs(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(hub) = &mut self.hub else { return };
+        for job in hub.take_jobs() {
+            match &job {
+                // The menu lists it already, right where its card would come.
+                Job::Show(note) if self.menu.is_open() && sync::in_menu(&note.key) => {
+                    if note.sound {
+                        system::chime();
+                    }
+                    continue;
+                }
+                Job::Show(note) if self.menu.is_open() => {
+                    hub.toast(note);
+                    continue;
+                }
+                _ => {}
+            }
+            if let Err(note) = self.cards.apply(event_loop, job) {
+                hub.toast(&note);
+            }
+        }
+    }
+
+    /// The person did something with a notification, wherever it showed.
+    fn on_toast(&mut self, event_loop: &ActiveEventLoop, event: ToastEvent) {
+        self.update_presenting();
+        if let ToastEvent::Open { phone, key } = &event {
+            // A phone's page has more to do with a call or a player.
+            if sync::on_phones_page(key) {
+                self.show_main(event_loop, Some(Tab::Phones));
+                if let Some(main) = &mut self.main {
+                    main.select(phone);
+                }
+            }
+        }
+        let phone = self.hub.as_mut().and_then(|hub| hub.on_toast(event));
+        if let Some(phone) = phone {
+            // Clicked: bring that phone's window forward, when one is open.
+            if let Some(viewer) = self.viewers.values_mut().find(|viewer| viewer.phone_id() == phone) {
+                viewer.shell.show();
+                viewer.shell.window.request_redraw();
+            }
+        }
+        self.do_card_jobs(event_loop);
+        self.refresh();
+    }
+
+    /// The phone whose screen opens: one that shares it on this network, or one that can show it from another network.
+    fn opens(&self, id: &str) -> Option<discovery::Phone> {
+        let here = self.shared.discovery.phones().into_iter().find(|phone| phone.id == id && phone.live);
+        here.or_else(|| {
+            self.shared.links.get(id).filter(PhoneLink::shows_screen)?;
+            Some(discovery::Phone::away(id, &self.shared.store.get().phones.get(id)?.name))
+        })
     }
 
     fn on_start(&mut self, event_loop: &ActiveEventLoop, event: StartEvent) {
         match event {
-            StartEvent::Act(Act::Screen(id)) => match self.shared.discovery.phones().into_iter().find(|phone| phone.id == id && phone.live) {
+            StartEvent::Act(Act::Screen(id)) => match self.opens(&id) {
                 Some(phone) => {
                     self.open_phone(event_loop, &phone);
                     // A phone's window may open behind others; this one was asked for.
@@ -217,33 +346,29 @@ impl App {
         }
     }
 
-    /// Tells the notification-area menu and tip which phones are linked.
+    /// Has the icon say what there is to know at a glance.
     fn update_tray(&mut self) {
-        let Some(tray) = &mut self.tray else { return };
-        let settings = self.shared.store.get();
+        #[cfg(target_os = "linux")]
+        let listed = self.listed();
         let linked = self.shared.links.linked();
-        let phones: Vec<TrayPhone> = linked
-            .iter()
-            .map(|(id, link)| {
-                let name = link.hello.as_ref().map(|hello| hello.name.clone()).filter(|name| !name.is_empty());
-                TrayPhone {
-                    id: id.clone(),
-                    name: name.or_else(|| settings.phones.get(id).map(|saved| saved.name.clone())).unwrap_or_else(|| "phone".into()),
-                    rings: link.can(features::RING),
-                    plays: link.can(features::SPEAKER),
-                    speaker: link.speaker,
-                }
-            })
-            .collect();
-        let speakers = phones.iter().filter(|phone| phone.speaker).count();
-        tray.set_phones(phones);
-        let tip = match (linked.len(), speakers) {
-            (0, _) => "Lumen".to_string(),
-            (_, 1..) => "Lumen · this PC's sound plays on your phone".to_string(),
-            (1, _) => "Lumen · 1 phone linked".to_string(),
-            (count, _) => format!("Lumen · {count} phones linked"),
-        };
-        tray.set_tip(&tip);
+        let speakers = linked.iter().filter(|(_, link)| link.speaker).count();
+        let unread = self.hub.as_ref().map_or(0, |hub| hub.history.len());
+        let Some(tray) = &mut self.tray else { return };
+        #[cfg(target_os = "linux")]
+        tray.set_listed(listed);
+        tray.set_tip(&tip(linked.len(), speakers, unread));
+    }
+
+    /// The same as in Lumen's own menu, for the desktop's.
+    #[cfg(target_os = "linux")]
+    fn listed(&self) -> tray::Listed {
+        let contents = self.menu_contents();
+        let says = |note: &notes::Note| if note.body.is_empty() { note.title.clone() } else { format!("{}: {}", note.title, note.body) };
+        tray::Listed {
+            phones: contents.phones.into_iter().map(|(phone, _)| phone).filter(|phone| phone.here).collect(),
+            notes: contents.notes.iter().map(|note| (note.phone.clone(), note.key.clone(), says(note))).collect(),
+            quiet: contents.notifications.then_some(contents.quiet),
+        }
     }
 
     fn update_presenting(&mut self) {
@@ -251,6 +376,9 @@ impl App {
         let Some(hub) = &mut self.hub else { return };
         if hub.presenting != presenting {
             hub.presenting = presenting;
+            if presenting && self.shared.store.get().quiet_when_presenting {
+                self.cards.put_away();
+            }
             self.refresh();
         }
     }
@@ -296,9 +424,10 @@ impl App {
                     }
                 }
                 Request::Changed => {
-                    if let Some(hub) = &self.hub {
+                    if let Some(hub) = &mut self.hub {
                         hub.apply_settings();
                     }
+                    self.do_card_jobs(event_loop);
                     self.shared.links.wake();
                     if self.shared.store.get().link {
                         self.shared.discovery.nudge();
@@ -309,12 +438,14 @@ impl App {
                     if let Some(hub) = &mut self.hub {
                         hub.dismiss(phone, key);
                     }
+                    self.do_card_jobs(event_loop);
                     self.refresh();
                 }
                 Request::ClearNotifications => {
                     if let Some(hub) = &mut self.hub {
                         hub.clear();
                     }
+                    self.do_card_jobs(event_loop);
                     self.refresh();
                 }
                 Request::ForgetEverything => {
@@ -325,6 +456,7 @@ impl App {
                         hub.clear();
                         hub.apply_settings();
                     }
+                    self.do_card_jobs(event_loop);
                     self.refresh();
                 }
                 Request::ChooseFiles(phone, to) => {
@@ -355,9 +487,10 @@ impl App {
                     }
                 }
                 Request::Call(phone, action) => {
-                    if let Some(hub) = &self.hub {
+                    if let Some(hub) = &mut self.hub {
                         hub.call(&phone, action);
                     }
+                    self.do_card_jobs(event_loop);
                 }
                 Request::Dial(phone, number) => {
                     if let Some(hub) = &self.hub {
@@ -367,9 +500,10 @@ impl App {
                 Request::Remote(on) => {
                     self.shared.store.update(|settings| settings.remote = on);
                     self.shared.remote.turned(on);
-                    if let Some(hub) = &self.hub {
+                    if let Some(hub) = &mut self.hub {
                         hub.apply_settings();
                     }
+                    self.do_card_jobs(event_loop);
                     self.refresh();
                 }
                 Request::CheckForUpdates => {
@@ -425,6 +559,7 @@ impl App {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.tray.is_none() {
+            self.floats = lumen_kit::system::floats(event_loop);
             let proxy = self.shared.proxy.clone();
             match Tray::new(move |event| {
                 let _ = proxy.send_event(UserEvent::Tray(event));
@@ -438,7 +573,7 @@ impl ApplicationHandler<UserEvent> for App {
                     let events: Arc<dyn Fn(HubEvent) + Send + Sync> = Arc::new(move |event| {
                         let _ = proxy.send_event(UserEvent::Hub(event));
                     });
-                    self.hub = Some(Hub::new(Arc::clone(&self.shared), Arc::clone(&self.shared.links), tray.window(), toasts, events));
+                    self.hub = Some(Hub::new(Arc::clone(&self.shared), Arc::clone(&self.shared.links), tray.window(), self.floats, toasts, events));
                     self.tray = Some(tray);
                 }
                 Err(error) => log::warn!("No icon in the {}: {error}", system::TRAY),
@@ -472,6 +607,13 @@ impl ApplicationHandler<UserEvent> for App {
                     main.show(event_loop);
                     self.main = Some(main);
                     self.draw_main(event_loop);
+                    // For testing a debug build: LUMEN_PAGE=menu opens the menu, for an icon in the corner of the screen.
+                    #[cfg(debug_assertions)]
+                    if std::env::var("LUMEN_PAGE").is_ok_and(|page| page == "menu") {
+                        if let Some((area, _)) = notes::place::main_display(event_loop) {
+                            self.open_menu(event_loop, PhysicalPosition::new(area.right - 150, area.bottom));
+                        }
+                    }
                 }
                 Err(error) => {
                     log::error!("Could not open Lumen's window: {error}");
@@ -499,13 +641,19 @@ impl ApplicationHandler<UserEvent> for App {
                 if matches!(event, LinkEvent::Changed) {
                     self.viewers.values_mut().for_each(Viewer::link_changed);
                 }
-                if self.hub.as_mut().is_none_or(|hub| hub.on_link(event)) {
-                    self.update_tray();
+                let changed = self.hub.as_mut().is_none_or(|hub| hub.on_link(event));
+                self.do_card_jobs(event_loop);
+                if self.floats && self.shared.store.get().cards && !self.shared.links.linked().is_empty() {
+                    self.cards.prepare(event_loop);
+                }
+                if changed {
                     self.refresh();
                 }
             }
             UserEvent::Hub(event) => {
-                if self.hub.as_mut().is_some_and(|hub| hub.on_event(event)) {
+                let changed = self.hub.as_mut().is_some_and(|hub| hub.on_event(event));
+                self.do_card_jobs(event_loop);
+                if changed {
                     self.redraw_main();
                 }
             }
@@ -526,14 +674,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Tray(event) => match event {
                 TrayEvent::Open => self.show_main(event_loop, None),
-                TrayEvent::Settings => self.show_main(event_loop, Some(Tab::Settings)),
-                TrayEvent::Quit => event_loop.exit(),
-                TrayEvent::Ring(phone) => {
-                    if let Some(hub) = &self.hub {
-                        hub.ring(&phone);
-                    }
-                }
-                TrayEvent::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
+                TrayEvent::Menu { x, y } => self.open_menu(event_loop, PhysicalPosition::new(x, y)),
+                TrayEvent::Pick(pick) => self.on_pick(event_loop, pick),
                 TrayEvent::Clipboard => {
                     if let Some(hub) = &mut self.hub {
                         hub.on_clipboard();
@@ -555,18 +697,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.refresh();
                 }
             },
-            UserEvent::Toast(event) => {
-                self.update_presenting();
-                let phone = self.hub.as_mut().and_then(|hub| hub.on_toast(event));
-                if let Some(phone) = phone {
-                    // Clicked: bring that phone's window forward, when one is open.
-                    if let Some(viewer) = self.viewers.values_mut().find(|viewer| viewer.phone_id() == phone) {
-                        viewer.shell.show();
-                        viewer.shell.window.request_redraw();
-                    }
-                }
-                self.refresh();
-            }
+            UserEvent::Toast(event) => self.on_toast(event_loop, event),
             UserEvent::Start(event) => self.on_start(event_loop, event),
             UserEvent::Close(id) => {
                 self.viewers.remove(&id);
@@ -577,6 +708,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let id = event.window_id;
                 let shell = match self.viewers.get_mut(&id) {
                     Some(viewer) => Some(&mut viewer.shell),
+                    None if self.cards.owns(id) => self.cards.shell(id),
+                    None if self.menu.owns(id) => self.menu.shell(),
                     None => self.main.as_mut().map(|main| &mut main.shell).filter(|shell| shell.window.id() == id),
                 };
                 if let Some(shell) = shell {
@@ -604,6 +737,25 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if self.cards.owns(id) {
+            if let Some(event) = self.cards.on_event(event_loop, id, &event) {
+                self.on_toast(event_loop, event);
+            }
+            return;
+        }
+        if self.menu.owns(id) {
+            let was_open = self.menu.is_open();
+            if let Some(pick) = self.menu.on_event(event_loop, &event) {
+                self.on_pick(event_loop, pick);
+            }
+            if was_open && !self.menu.is_open() {
+                if let Some(hub) = &mut self.hub {
+                    hub.ring_again();
+                }
+                self.do_card_jobs(event_loop);
+            }
+            return;
+        }
         let Some(viewer) = self.viewers.get_mut(&id) else { return };
         match event {
             WindowEvent::CloseRequested => {
@@ -627,10 +779,11 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some((window, files)) = self.dropped.take() {
             self.send_dropped(window, files);
         }
+        self.cards.tick();
         let now = Instant::now();
-        let mut next: Option<Instant> = None;
+        let mut next = self.cards.due();
         let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
-        for shell in shells {
+        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()) {
             if let Some(at) = shell.due() {
                 if at <= now {
                     shell.window.request_redraw();
@@ -644,6 +797,21 @@ impl ApplicationHandler<UserEvent> for App {
             None => ControlFlow::Wait,
         });
     }
+}
+
+/// What the icon says when the pointer rests on it.
+fn tip(linked: usize, speakers: usize, notifications: usize) -> String {
+    let count = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+    let mut parts = vec!["Lumen".to_string()];
+    match (linked, speakers) {
+        (0, _) => {}
+        (_, 1..) => parts.push("this PC's sound plays on your phone".into()),
+        _ => parts.push(count(linked, "phone") + " linked"),
+    }
+    if notifications > 0 {
+        parts.push(count(notifications, "notification"));
+    }
+    parts.join(" · ")
 }
 
 fn main() {
@@ -765,7 +933,8 @@ fn main() {
         proxy,
         pc_name,
     });
-    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, start, background, dropped: None };
+    let (cards, menu) = (Cards::new(Arc::clone(&shared)), Menu::new(Arc::clone(&shared)));
+    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, cards, menu, floats: false, start, background, dropped: None };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("Window loop ended: {error}");
     }
@@ -773,4 +942,16 @@ fn main() {
     app.viewers.clear();
     drop(app);
     runtime.shutdown_timeout(Duration::from_millis(500));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tip;
+
+    #[test]
+    fn the_icon_says_what_there_is_to_know() {
+        assert_eq!(tip(0, 0, 0), "Lumen");
+        assert_eq!(tip(1, 0, 3), "Lumen · 1 phone linked · 3 notifications");
+        assert_eq!(tip(2, 1, 1), "Lumen · this PC's sound plays on your phone · 1 notification");
+    }
 }

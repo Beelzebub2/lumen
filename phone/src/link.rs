@@ -3,7 +3,7 @@
 //! to notifications and calls, and its request to ring. Each PC first says what it wants; settings on the phone decide
 //! what may go at all. What is large or asked for goes over a connection of its own (see `shelf`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,9 +14,9 @@ use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString, JVa
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::door::Door;
-use lumen_link::message::{features, page, CallAction, Clip, Look, MediaAction, Wants};
+use lumen_link::message::{base64, features, page, CallAction, Clip, Kind, Look, MediaAction, Progress, Role, Wants};
 use lumen_link::secure::v2::Transport;
-use lumen_link::{Action, Hand, Hello, LinkError, Message, PhoneHandshake, Status};
+use lumen_link::{Action, Hand, Hello, LinkError, Message, Notification, PhoneHandshake, Status};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -156,6 +156,7 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
         said: Vec::new(),
         look: None,
         icons_sent: BTreeSet::new(),
+        going: BTreeMap::new(),
         last_sent: tokio::time::Instant::now(),
         door,
         screen: None,
@@ -231,11 +232,30 @@ struct Link<'a> {
     look: Option<Look>,
     /// Apps whose icon this PC has.
     icons_sent: BTreeSet<String>,
+    /// What goes on on this phone that the PC shows, such as a call or a download, by its key.
+    going: BTreeMap<String, Going>,
     last_sent: tokio::time::Instant,
     /// The relay's way for video, on a remote link.
     door: Option<(String, Door)>,
     /// This PC watches the screen over this link: what it says goes here.
     screen: Option<mpsc::Sender<serde_json::Value>>,
+}
+
+/// Something that goes on on this phone, as a PC last heard of it.
+struct Going {
+    app: String,
+    app_name: String,
+    kind: Kind,
+    /// Of everything it said. Android tells of these again and again, often with nothing new.
+    hash: u64,
+}
+
+fn hash_of(notification: &Notification) -> u64 {
+    // Android has a new time for it whenever the app touches it.
+    let said = serde_json::to_string(&Notification { time: 0, ..notification.clone() }).unwrap_or_default();
+    let mut hasher = DefaultHasher::new();
+    said.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What Android says about the screen, as it is turned now.
@@ -285,6 +305,8 @@ impl Link<'_> {
     ) -> Result<(), String> {
         self.hello(core).await?;
         let remote = self.session.remote();
+        let lets_live = |settings: &Settings| settings.notifications && settings.notification_live;
+        let mut let_live = lets_live(&core.store.get());
         let mut network = core.watch_network();
         let mut looks = core.watch_look();
         let mut last_heard = tokio::time::Instant::now();
@@ -322,6 +344,17 @@ impl Link<'_> {
                     }
                     if !settings.speaker && core.state().speaker.is_some_and(|speaker| speaker.pc == self.pc) {
                         speaker::stop(core);
+                    }
+                    let lets = lets_live(&settings);
+                    if lets && !std::mem::replace(&mut let_live, lets) {
+                        self.ask_what_goes_on();
+                    }
+                    let_live = lets;
+                    let stays = |going: &Going| privacy::lets(&settings, &going.app, &going.app_name, going.kind);
+                    let over: Vec<String> = self.going.iter().filter(|(_, going)| !stays(going)).map(|(key, _)| key.clone()).collect();
+                    for key in over {
+                        self.going.remove(&key);
+                        self.send(&Message::NotificationRemoved { key }).await?;
                     }
                     self.hello_anew(core, &settings).await?;
                 }
@@ -418,9 +451,12 @@ impl Link<'_> {
         let settings = core.store.get();
         match message {
             Message::Wants(wants) => {
-                let first = self.wants == Wants::default();
-                self.wants = wants;
-                self.know(core, |linked| linked.copies = wants.clipboard);
+                let before = std::mem::replace(&mut self.wants, wants);
+                let first = before == Wants::default();
+                self.know(core, |linked| linked.wants = wants);
+                if (wants.live && !before.live) || (wants.calls && !before.calls) {
+                    self.ask_what_goes_on();
+                }
                 if first && wants.status && settings.status {
                     if let Some(status) = core.link_state().status {
                         self.send(&Message::Status(status)).await?;
@@ -548,6 +584,11 @@ impl Link<'_> {
         Ok(())
     }
 
+    /// Has Android tell again of the calls, downloads and so on there are now. PCs that know already do not hear of it.
+    fn ask_what_goes_on(&self) {
+        jvm::call("whatGoesOn", "()V", &[]);
+    }
+
     /// Notes what this PC can do or wants, for the rest of the app.
     fn know(&self, core: &Core, note: impl FnOnce(&mut LinkedPc)) {
         core.change(|state| {
@@ -571,16 +612,30 @@ impl Link<'_> {
         match message {
             Message::Speaker { .. } => self.send(&message).await,
             Message::Screen { .. } if self.door.is_some() => self.send(&message).await,
-            Message::Notification(mut notification) => {
-                if !(self.wants.notifications && settings.notifications) {
-                    return Ok(());
+            Message::Notification(notification) if settings.notifications => {
+                let key = notification.key.clone();
+                let Some(mut notification) = privacy::fit(notification, &self.wants) else {
+                    // It may be something this PC did want before: a call that rang, and was taken.
+                    return if self.going.remove(&key).is_some() { self.send(&Message::NotificationRemoved { key }).await } else { Ok(()) };
+                };
+                if notification.kind == Kind::Plain {
+                    self.going.remove(&key);
+                } else {
+                    let Notification { app, app_name, kind, .. } = notification.clone();
+                    let hash = hash_of(&notification);
+                    if self.going.insert(key, Going { app, app_name, kind, hash }).is_some_and(|before| before.hash == hash) {
+                        return Ok(());
+                    }
                 }
                 if self.icons_sent.insert(notification.app.clone()) {
                     notification.icon = core.link_state().icons.get(&notification.app).cloned();
                 }
                 self.send(&Message::Notification(notification)).await
             }
-            Message::NotificationRemoved { .. } if self.wants.notifications && settings.notifications => self.send(&message).await,
+            Message::NotificationRemoved { ref key } if self.wants.notifications && settings.notifications => {
+                self.going.remove(key);
+                self.send(&message).await
+            }
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
             Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
@@ -596,14 +651,9 @@ impl Link<'_> {
     }
 
     async fn send(&mut self, message: &Message) -> Result<(), String> {
-        let frame = match self.session.seal(message) {
-            Ok(frame) => frame,
-            // The relay takes smaller messages than the local network does: a large copied picture stays here.
-            Err(LinkError::TooBig) => {
-                log::info!("Left out a message that is too large to send");
-                return Ok(());
-            }
-            Err(error) => return Err(error.to_string()),
+        let Some(frame) = seal(&mut self.session, message).map_err(|error| error.to_string())? else {
+            log::info!("Left out a message that is too large to send");
+            return Ok(());
         };
         let patience = if self.session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT };
         match tokio::time::timeout(patience, self.ws.send(Frame::binary(frame))).await {
@@ -614,6 +664,18 @@ impl Link<'_> {
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("the PC takes no more data".into()),
         }
+    }
+}
+
+/// The message as this link carries it. The relay takes smaller ones than the local network does: a notification goes
+/// without the picture it shows then, and `None` is for one that stays here, such as a large copied picture.
+fn seal(session: &mut Transport, message: &Message) -> Result<Option<Vec<u8>>, LinkError> {
+    match (session.seal(message), message) {
+        (Err(LinkError::TooBig), Message::Notification(notification)) if notification.picture.is_some() => {
+            seal(session, &Message::Notification(Notification { picture: None, ..notification.clone() }))
+        }
+        (Err(LinkError::TooBig), _) => Ok(None),
+        (frame, _) => frame.map(Some),
     }
 }
 
@@ -723,7 +785,7 @@ fn copies_go_to(core: &Core, picture: bool) -> Vec<String> {
     if !(settings.link && settings.clipboard) {
         return Vec::new();
     }
-    core.state().linked.into_iter().filter(|linked| linked.copies && (linked.pictures || !picture)).map(|linked| linked.name).collect()
+    core.state().linked.into_iter().filter(|linked| linked.wants.clipboard && (linked.pictures || !picture)).map(|linked| linked.name).collect()
 }
 
 /// Tells mDNS where this phone listens, so PCs find it.
@@ -779,6 +841,12 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_notificationPosted(
     action_titles: JObjectArray,
     action_replies: JBooleanArray,
     icon: JByteArray,
+    kind: JString,
+    about: JString,
+    progress: jint,
+    action_roles: JObjectArray,
+    avatar: JByteArray,
+    picture: JByteArray,
 ) {
     let Some(core) = core::get() else { return };
     let mut actions = Vec::new();
@@ -790,7 +858,13 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_notificationPosted(
     for index in 0..count {
         let Ok(title) = env.get_object_array_element(&action_titles, index) else { continue };
         let title = string(&mut env, &JString::from(title));
-        actions.push(Action { id: index.to_string(), title, reply: replies[index as usize] != 0 });
+        let role = env.get_object_array_element(&action_roles, index).map(|role| string(&mut env, &role.into())).unwrap_or_default();
+        let role = match role.as_str() {
+            "answer" => Role::Answer,
+            "end" => Role::End,
+            _ => Role::Usual,
+        };
+        actions.push(Action { id: index.to_string(), title, reply: replies[index as usize] != 0, role });
     }
     let posted = Posted {
         key: string(&mut env, &key),
@@ -802,15 +876,22 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_notificationPosted(
         private: private != 0,
         silent: silent != 0,
         ongoing: ongoing != 0,
+        kind: match string(&mut env, &kind).as_str() {
+            "ringing" => Kind::Ringing,
+            "live" => Kind::Live,
+            _ => Kind::Plain,
+        },
+        about: string(&mut env, &about),
+        // -1 is a bar that does not say how far it is, and anything less no bar at all.
+        progress: (progress >= -1).then(|| Progress { percent: u8::try_from(progress).ok().map(|percent| percent.min(100)) }),
+        avatar: encoded(&mut env, &avatar),
+        picture: encoded(&mut env, &picture),
         actions,
     };
-    if !icon.is_null() {
-        if let Ok(png) = env.convert_byte_array(&icon) {
-            let encoded = lumen_link::message::base64::encode(&png);
-            core.link_state_mut(|state| {
-                state.icons.insert(posted.app.clone(), encoded);
-            });
-        }
+    if let Some(icon) = encoded(&mut env, &icon) {
+        core.link_state_mut(|state| {
+            state.icons.insert(posted.app.clone(), icon);
+        });
     }
     if !posted.ongoing && !privacy::is_own(&posted.app) {
         let remembered = core.store.update(|settings| settings.remember_app(&posted.app, &posted.app_name));
@@ -821,6 +902,31 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_notificationPosted(
     if let Some(notification) = privacy::shape(posted, &core.store.get()) {
         let _ = core.link_out.send(Out::new(Message::Notification(notification)));
     }
+}
+
+/// A picture's file as links carry it. `None` for no picture, and for one that is too large.
+fn encoded(env: &mut JNIEnv, file: &JByteArray) -> Option<String> {
+    if file.is_null() {
+        return None;
+    }
+    let file = env.convert_byte_array(file).ok()?;
+    (file.len() <= lumen_link::MAX_SHOWN).then(|| base64::encode(&file))
+}
+
+/// What of this app's notifications a linked PC wants now, as bits: 1 pictures, 2 calls and alarms, 4 what goes on for a
+/// while. Android's side does no work for what nobody gets.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_notificationWanted(mut env: JNIEnv, _class: JClass, app: JString, app_name: JString) -> jint {
+    let Some(core) = core::get() else { return 0 };
+    let settings = core.store.get();
+    let (app, app_name) = (string(&mut env, &app), string(&mut env, &app_name));
+    let lets = |kind| settings.link && privacy::lets(&settings, &app, &app_name, kind);
+    if !lets(Kind::Plain) {
+        return 0;
+    }
+    let wanted = |what: fn(&Wants) -> bool| core.state().linked.iter().any(|linked| linked.wants.notifications && what(&linked.wants));
+    let live = lets(Kind::Live);
+    (wanted(|wants| wants.pictures) as jint) | ((live && wanted(|wants| wants.calls)) as jint) << 1 | ((live && wanted(|wants| wants.live)) as jint) << 2
 }
 
 #[no_mangle]
@@ -943,6 +1049,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_download_that_says_nothing_new_is_known() {
+        let loading = Notification { key: "k".into(), title: "videos.zip".into(), kind: Kind::Live, time: 1, ..Default::default() };
+        assert_eq!(hash_of(&loading), hash_of(&Notification { time: 2, ..loading.clone() }));
+        assert_ne!(hash_of(&loading), hash_of(&Notification { progress: Some(Progress { percent: Some(3) }), ..loading.clone() }));
+    }
+
+    #[test]
     fn a_turned_phone_still_looks_upright() {
         // A 1080 by 2400 screen with its camera 100 from the left and 30 from the top, 60 wide and 80 tall.
         let expected = Look { width: 1080, height: 2400, corner: Some(90), cutouts: vec![[100, 30, 160, 110]], colors: vec![0xffb547], wallpaper: None };
@@ -952,6 +1065,28 @@ mod tests {
             let json = format!(r#"{{"width":{width},"height":{height},"turn":{turn},"corner":90,"cutouts":[[{camera}]],"colors":[16758087]}}"#);
             assert_eq!(upright(&json), Some(expected.clone()), "turned {turn} times");
         }
+    }
+
+    #[test]
+    fn a_notification_goes_through_a_server_without_a_picture_that_is_too_large() {
+        use lumen_link::relay::{random, Role};
+        use lumen_link::secure::v2::Hello;
+        let secret = random();
+        let ((phone, a), (pc, b)) = (Hello::start(Role::Phone), Hello::start(Role::Pc));
+        let ((phone, x), (pc, y)) = (phone.exchange(&secret, &b).unwrap(), pc.exchange(&secret, &a).unwrap());
+        let (mut phone, mut pc) = (Transport::Remote(phone.finish(&y).unwrap()), Transport::Remote(pc.finish(&x).unwrap()));
+
+        let shows = |bytes: usize| {
+            let picture = Some(base64::encode(&vec![0; bytes]));
+            Notification { key: "1".into(), title: "Ana".into(), text: "Look at this".into(), avatar: Some("aa".into()), picture, ..Notification::default() }
+        };
+        let small = Message::Notification(shows(100 * 1024));
+        assert_eq!(pc.open(&seal(&mut phone, &small).unwrap().unwrap()).unwrap(), small);
+        let large = Message::Notification(shows(lumen_link::MAX_SHOWN));
+        let without = Message::Notification(Notification { picture: None, ..shows(0) });
+        assert_eq!(pc.open(&seal(&mut phone, &large).unwrap().unwrap()).unwrap(), without);
+        assert!(seal(&mut phone, &Message::Clip(Clip::text("a".repeat(300 * 1024), false))).unwrap().is_none());
+        assert_eq!(pc.open(&seal(&mut phone, &Message::Ping).unwrap().unwrap()).unwrap(), Message::Ping);
     }
 
     #[test]

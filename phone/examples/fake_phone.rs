@@ -15,7 +15,9 @@
 //! picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc". FAKE_PHONE_FOLDER
 //! is the folder that stands in for its storage, a new one unless set. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
 //! `Look`) say what it looks like. With a `wallpaper` number in the look, such as 7, the picture is `wallpaper-7.jpg` in
-//! that folder.
+//! that folder. With FAKE_PHONE_ART set to a folder, it plays another script, with every kind of notification: a chat with
+//! a photo, a call in an app, a download and more, and then someone calls the phone itself. It takes the pictures from
+//! there: chat.png, files.png and so on for the apps, and avatar.png, photo.jpg, caller.png and cover.png.
 //!
 //! cargo run -p lumen-phone --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
@@ -28,7 +30,7 @@ use lumen::data;
 use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
 use lumen_kit::sound::{Encoder, Layout};
-use lumen_link::message::{features, Action, Call, CallAction, CallState, Clip, Hello, Media, MediaAction, Notification, Player, Status};
+use lumen_link::message::{base64, features, Action, Call, CallAction, CallState, Clip, Hello, Kind, Media, MediaAction, Notification, Player, Progress, Role, Status};
 use lumen_link::{link_key, Hand, Message, PhoneHandshake};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -97,7 +99,7 @@ impl Song {
             next: true,
             previous: true,
             seek: true,
-            cover: None,
+            cover: std::env::var("FAKE_PHONE_ART").ok().and_then(|art| file(&art, "cover.png")),
         };
         Message::Media(Media { players: vec![player] })
     }
@@ -242,8 +244,8 @@ async fn serve(
         text: "Are we still on for lunch at 1?".into(),
         time: 0,
         actions: vec![
-            Action { id: "read".into(), title: "Mark as read".into(), reply: false },
-            Action { id: "reply".into(), title: "Reply".into(), reply: true },
+            Action { id: "read".into(), title: "Mark as read".into(), ..Default::default() },
+            Action { id: "reply".into(), title: "Reply".into(), reply: true, ..Default::default() },
         ],
         ..Default::default()
     };
@@ -289,13 +291,19 @@ async fn serve(
         ),
         (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
         (0, song.lock().unwrap().media()),
-        (3, Message::Notification(chat.clone())),
-        (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
-        (9, Message::Notification(code)),
-        (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
-        (40, Message::NotificationRemoved { key: chat.key.clone() }),
     ];
     let mut script = script;
+    if let Ok(art) = std::env::var("FAKE_PHONE_ART") {
+        script.extend(every_kind(&art));
+    } else {
+        script.extend([
+            (3, Message::Notification(chat.clone())),
+            (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
+            (9, Message::Notification(code)),
+            (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
+            (40, Message::NotificationRemoved { key: chat.key.clone() }),
+        ]);
+    }
     if std::env::var_os("FAKE_PHONE_SPEAKER").is_some() {
         script.insert(3, (2, Message::Speaker { on: true }));
     }
@@ -372,4 +380,58 @@ async fn serve(
             }
         }
     }
+}
+
+/// A picture from the folder `art`, as messages carry it.
+fn file(art: &str, name: &str) -> Option<String> {
+    std::fs::read(format!("{art}/{name}")).ok().map(|file| base64::encode(&file))
+}
+
+/// Notifications of every kind, with pictures from the folder `art`.
+fn every_kind(art: &str) -> Vec<(u64, Message)> {
+    let file = |name: &str| file(art, name);
+    let action = |id: &str, title: &str| Action { id: id.into(), title: title.into(), ..Default::default() };
+    let note = |id: u32, app: &str, title: &str, text: &str| Notification {
+        key: format!("0|com.example.{app}|{id}|null|10001"),
+        app: format!("com.example.{app}"),
+        app_name: app[..1].to_uppercase() + &app[1..],
+        title: title.into(),
+        text: text.into(),
+        icon: file(&format!("{app}.png")),
+        ..Default::default()
+    };
+    let reply = || Action { reply: true, ..action("reply", "Reply") };
+    let download = |percent: u8| Notification {
+        kind: Kind::Live,
+        progress: Some(Progress { percent: Some(percent) }),
+        silent: true,
+        actions: vec![action("0", "Cancel")],
+        ..note(4, "files", "holiday-videos.zip", &format!("{} MB of 240 MB", u32::from(percent) * 240 / 100))
+    };
+    let chat = Notification { avatar: file("avatar.png"), actions: vec![action("read", "Mark as read"), reply()], ..note(1, "chat", "Ana", "Are we still on for lunch at 1?") };
+    let photo = Notification { picture: file("photo.jpg"), text: "Look at this view!".into(), ..chat.clone() };
+    let mail = Notification {
+        about: "work".into(),
+        actions: vec![action("0", "Archive"), reply()],
+        ..note(2, "mail", "Rui Costa", "Agenda for Thursday\nHi all, here is what I would like to go through on Thursday: the budget for next year, who joins the new team, and when we move to the new office. Please add anything I forgot before tomorrow evening.")
+    };
+    let call = Notification {
+        kind: Kind::Ringing,
+        avatar: file("caller.png"),
+        actions: vec![Action { role: Role::End, ..action("0", "Decline") }, Action { role: Role::Answer, ..action("1", "Answer") }],
+        ..note(5, "talk", "Marta Lopes", "Incoming video call")
+    };
+    let code = Notification { sensitive: true, ..note(6, "bank", "", "") };
+    let mut script = vec![
+        (2, Message::Notification(chat)),
+        (3, Message::Notification(mail)),
+        (5, Message::Notification(photo)),
+        (12, Message::Notification(code)),
+        (14, Message::Notification(call.clone())),
+        (24, Message::NotificationRemoved { key: call.key }),
+        (27, Message::Call(Call { state: CallState::Ringing, number: Some("+351 912 345 678".into()), name: Some("Ana Pereira".into()) })),
+    ];
+    script.extend((0..20).map(|step| (2 + 2 * step, Message::Notification(download(step as u8 * 5)))));
+    script.sort_by_key(|(at, _)| *at);
+    script
 }

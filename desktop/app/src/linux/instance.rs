@@ -91,7 +91,7 @@ pub fn listen(events: impl Fn(TrayEvent) + Send + 'static) {
             let mut message = String::new();
             let _ = stream.take(4096).read_to_string(&mut message);
             if message == QUIT {
-                events(TrayEvent::Quit);
+                events(TrayEvent::Pick(crate::notes::menu::Pick::Quit));
             } else if let Some(token) = message.strip_prefix(SHOW) {
                 system::pass_activation_token(Some(token.to_string()));
                 events(TrayEvent::Open);

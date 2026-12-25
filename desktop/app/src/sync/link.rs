@@ -12,7 +12,7 @@ use lumen_link::relay::Role;
 use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
 use lumen_link::secure::PairError as WirePairError;
-use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Status};
+use lumen_link::{Hand, Hello, LinkError, Message, Notification, PcHandshake, Status};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Notify};
@@ -21,6 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
+use crate::notes::art::Arts;
 use crate::store::Store;
 use crate::sync::data;
 
@@ -117,6 +118,8 @@ pub enum LinkEvent {
     Changed,
     /// A phone sent something for the rest of the app.
     Message { phone: String, message: Message },
+    /// A phone sent a notification. Its pictures are read already, which takes too long for the window thread.
+    Notification { phone: String, notification: Box<Notification>, arts: Arts },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -696,6 +699,10 @@ impl Links {
                                 log::warn!("Phone {phone} asked to control this PC through a server; ignored");
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
+                            Ok(Message::Notification(mut notification)) => {
+                                let arts = Arts::take(&mut notification);
+                                (self.events)(LinkEvent::Notification { phone: phone.to_string(), notification: Box::new(notification), arts });
+                            }
                             Ok(message) => (self.events)(LinkEvent::Message { phone: phone.to_string(), message }),
                             Err(LinkError::Malformed) if !remote => log::debug!("Skipped a link message from {phone} that could not be read"),
                             Err(error) => return Err(error.to_string()),

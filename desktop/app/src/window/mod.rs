@@ -125,6 +125,8 @@ pub struct View {
     pub update: UpdateState,
     /// How the panel in the Start menu is doing. `None` where there is no place for it.
     pub start: Option<Status>,
+    /// Lumen can show cards here.
+    pub floats: bool,
 }
 
 pub struct MainWindow {

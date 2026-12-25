@@ -8,7 +8,7 @@ use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
 use super::{feed, parts, Request, View, APART, GAP};
 use crate::shared::Shared;
 use crate::start::Status;
-use crate::store::{self, SavedCommand, Settings};
+use crate::store::{self, Corner, SavedCommand, Settings};
 use crate::sync::remote::MOST_COMMANDS;
 use crate::system;
 use crate::ui::ago;
@@ -128,10 +128,30 @@ impl Pages {
         card.end(ui);
         let on = settings.link && settings.notifications;
 
+        if view.floats {
+            page.space(ui, APART);
+            page.subheading(ui, "How they look");
+            self.cards(ui, page, settings, on, requests);
+        }
+
+        page.space(ui, APART);
+        page.subheading(ui, "What comes with them");
+        let mut card = Card::begin(ui, page);
+        let pictures = "Who a message is from, and photos sent to you.";
+        let shown = settings.notification_pictures && settings.notification_text;
+        if let Some(value) = card.icon(&icons::PICTURE, false).switch(ui, "pictures", "Pictures", pictures, shown, on && settings.notification_text) {
+            self.change(requests, |settings| settings.notification_pictures = value);
+        }
+        let live = format!("Listed at Lumen's icon in the {}, with their buttons and how far along they are.", system::TRAY);
+        if let Some(value) = card.icon(&icons::DOWNLOAD, false).switch(ui, "live", "Downloads, timers and directions", &live, settings.notification_live, on) {
+            self.change(requests, |settings| settings.notification_live = value);
+        }
+        card.end(ui);
+
         page.space(ui, APART);
         page.subheading(ui, "Calls and texts");
         let mut card = Card::begin(ui, page);
-        let detail = "Shows who calls, with buttons to answer, decline and silence. You talk on the phone. It has to allow this, under Texts and calls.";
+        let detail = "Shows who calls, with buttons to answer, decline and silence, and alarms too. You talk on the phone. Allow calls there, under Texts and calls.";
         if let Some(on) = card.icon(&icons::CALL, false).switch(ui, "calls", "Say when the phone rings", detail, settings.calls, settings.link) {
             self.change(requests, |settings| settings.calls = on);
         }
@@ -214,6 +234,27 @@ impl Pages {
             }
             card.end(ui);
         }
+    }
+
+    /// Who draws notifications, and where and how long Lumen's own show.
+    fn cards(&self, ui: &mut Ui, page: &Page, settings: &Settings, on: bool, requests: &mut Vec<Request>) {
+        let mut card = Card::begin(ui, page);
+        if let Some(value) = card.icon(&icons::BELL, settings.cards).switch(ui, "cards", "Lumen's own notifications", system::CARDS, settings.cards, on) {
+            self.change(requests, |settings| settings.cards = value);
+        }
+        let on = on && settings.cards;
+        let corners = ["Top left", "Top right", "Bottom left", "Bottom right"];
+        let corner = Corner::ALL.iter().position(|corner| *corner == settings.card_corner).unwrap_or_default();
+        if let Some(picked) = card.choice(ui, "corner", "Where they show", "", &corners, corner, on) {
+            self.change(requests, |settings| settings.card_corner = Corner::ALL[picked]);
+        }
+        const STAY: [(u16, &str); 4] = [(4, "4 seconds"), (7, "7 seconds"), (15, "15 seconds"), (0, "Until closed")];
+        let stay = STAY.iter().position(|(seconds, _)| *seconds == settings.card_seconds).unwrap_or(1);
+        let detail = "They wait while the pointer is on them. Calls stay for as long as they ring.";
+        if let Some(picked) = card.choice(ui, "stay", "How long they stay", detail, &STAY.map(|(_, label)| label), stay, on) {
+            self.change(requests, |settings| settings.card_seconds = STAY[picked].0);
+        }
+        card.end(ui);
     }
 
     pub fn clipboard(&mut self, ui: &mut Ui, page: &Page, requests: &mut Vec<Request>) {

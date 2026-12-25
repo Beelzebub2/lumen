@@ -1,10 +1,12 @@
-//! A window's swap chain: two buffers in flip mode, so Windows composes the window without copying it.
+//! A window's swap chain: two buffers in flip mode, so Windows composes the window without copying it. A window that
+//! lets through what is behind it goes to the screen by DirectComposition, which reads how much of each pixel is there.
 
 use windows::core::Result;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D};
+use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGISwapChain1, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH,
@@ -21,6 +23,8 @@ pub struct Surface {
     width: u32,
     height: u32,
     tearing: bool,
+    /// Holds the swap chain on a see-through window; it leaves the screen with these.
+    composition: Option<(IDCompositionTarget, IDCompositionVisual)>,
 }
 
 /// The current back buffer and its view. With flip mode, buffer 0 is always the one to draw next.
@@ -29,27 +33,51 @@ pub struct Target {
     pub view: ID3D11RenderTargetView,
 }
 
+/// What every window's buffers have in common.
+fn description(width: u32, height: u32) -> DXGI_SWAP_CHAIN_DESC1 {
+    DXGI_SWAP_CHAIN_DESC1 {
+        Width: width.max(1),
+        Height: height.max(1),
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Stereo: false.into(),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        ..Default::default()
+    }
+}
+
 impl Surface {
     pub fn new(gpu: &Gpu, hwnd: HWND, width: u32, height: u32) -> Result<Surface> {
         let flags = if gpu.tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) };
-        let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: width.max(1),
-            Height: height.max(1),
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: false.into(),
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            Flags: flags.0 as u32,
-        };
+        let desc = DXGI_SWAP_CHAIN_DESC1 { AlphaMode: DXGI_ALPHA_MODE_IGNORE, Flags: flags.0 as u32, ..description(width, height) };
         let swap_chain = unsafe { gpu.factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &desc, None, None)? };
         unsafe {
             let _ = gpu.factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
         }
-        Ok(Surface { swap_chain, flags, target: None, width: width.max(1), height: height.max(1), tearing: gpu.tearing })
+        Ok(Surface { swap_chain, flags, target: None, width: width.max(1), height: height.max(1), tearing: gpu.tearing, composition: None })
+    }
+
+    /// A surface whose empty parts show what is behind the window.
+    pub fn see_through(gpu: &Gpu, compositor: &IDCompositionDevice, hwnd: HWND, width: u32, height: u32) -> Result<Surface> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 { AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED, ..description(width, height) };
+        unsafe {
+            let swap_chain = gpu.factory.CreateSwapChainForComposition(&gpu.device, &desc, None)?;
+            let target = compositor.CreateTargetForHwnd(hwnd, true)?;
+            let visual = compositor.CreateVisual()?;
+            visual.SetContent(&swap_chain)?;
+            target.SetRoot(&visual)?;
+            compositor.Commit()?;
+            let (width, height) = (width.max(1), height.max(1));
+            Ok(Surface { swap_chain, flags: DXGI_SWAP_CHAIN_FLAG(0), target: None, width, height, tearing: false, composition: Some((target, visual)) })
+        }
+    }
+
+    /// Whether what is behind the window shows where nothing is drawn.
+    pub fn is_see_through(&self) -> bool {
+        self.composition.is_some()
     }
 
     pub fn size(&self) -> (u32, u32) {

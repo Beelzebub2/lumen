@@ -57,6 +57,13 @@ pub struct Phone {
     pub pair: bool,
 }
 
+impl Phone {
+    /// One on another network, whose screen comes through a server.
+    pub fn away(id: &str, name: &str) -> Phone {
+        Phone { id: id.into(), name: name.into(), address: String::new(), via: Via::Added, live: false, link: true, pair: false }
+    }
+}
+
 /// The list as the window shows it. The revision grows with every change, so the window can tell an answer
 /// that was overtaken by a newer list on the way.
 #[derive(Clone, Debug, Serialize)]

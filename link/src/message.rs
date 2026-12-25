@@ -196,6 +196,12 @@ pub struct Wants {
     pub notifications: bool,
     pub clipboard: bool,
     pub status: bool,
+    /// Notifications may carry pictures: who one is from, and what it shows. A PC with an older Lumen does not ask for them.
+    pub pictures: bool,
+    /// Calls and alarms, while they ring.
+    pub calls: bool,
+    /// What goes on for a while, sent again whenever it changes: downloads, timers, directions, calls under way.
+    pub live: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +268,48 @@ pub struct Notification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub actions: Vec<Action>,
+    #[serde(skip_serializing_if = "is_plain")]
+    pub kind: Kind,
+    /// What the app writes next to its name, such as the account a mail came to.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// Who it is from: a small PNG or JPEG in base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// The picture it shows, such as a photo in a chat: a PNG or JPEG in base64, at most `MAX_SHOWN` bytes of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// How far along something is, when it has a bar for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
+}
+
+/// What sort of notification it is, which decides where a PC shows it and for how long. The phone sends each kind but
+/// `Plain` only to PCs that ask for it (see [`Wants`]). Players are none of these: they have a message of their own
+/// ([`Media`]), and so have the phone's own calls while the phone may tell of them ([`Call`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// A call or an alarm that rings now, and is there until someone does something about it.
+    Ringing,
+    /// Something that goes on for a while: a call, a download, a timer, directions.
+    Live,
+    /// Anything else, and kinds this side does not know: it comes once, to be read.
+    #[default]
+    #[serde(other)]
+    Plain,
+}
+
+fn is_plain(kind: &Kind) -> bool {
+    *kind == Kind::Plain
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Progress {
+    /// `None` while the app does not know how long it takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +320,32 @@ pub struct Action {
     pub title: String,
     /// The button takes typed text, such as Reply.
     pub reply: bool,
+    #[serde(skip_serializing_if = "is_usual")]
+    pub role: Role,
+}
+
+/// What a button does, where a PC should make it plain to see.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    /// Takes a call.
+    Answer,
+    /// Turns a call down, or ends it.
+    End,
+    /// Anything else, and roles this side does not know.
+    #[default]
+    #[serde(other)]
+    Usual,
+}
+
+fn is_usual(role: &Role) -> bool {
+    *role == Role::Usual
+}
+
+/// The file in `text`, when it is a PNG or JPEG that a notification may show.
+pub fn shown_file(text: &str) -> Option<Vec<u8>> {
+    // Four letters hold three bytes: a file that is too large is not even read.
+    (text.len() <= crate::MAX_SHOWN.div_ceil(3) * 4).then(|| base64::decode(text)).flatten().filter(|file| is_picture(file))
 }
 
 /// A file the phone holds ready for a PC.
@@ -553,6 +627,51 @@ mod tests {
         let message: Message = serde_json::from_str(r#"{"type":"notification","key":"k","title":"Hi","extra":1}"#).unwrap();
         let Message::Notification(notification) = message else { panic!("not a notification") };
         assert_eq!((notification.key.as_str(), notification.title.as_str(), notification.actions.len()), ("k", "Hi", 0));
+    }
+
+    #[test]
+    fn an_ordinary_notification_reads_as_it_always_did() {
+        let notification = Notification { key: "k".into(), actions: vec![Action { id: "0".into(), title: "Reply".into(), reply: true, ..Default::default() }], ..Default::default() };
+        let text = serde_json::to_string(&Message::Notification(notification)).unwrap();
+        let expected = concat!(
+            r#"{"type":"notification","key":"k","app":"","appName":"","title":"","text":"","time":0,"sensitive":false,"silent":false,"#,
+            r#""actions":[{"id":"0","title":"Reply","reply":true}]}"#
+        );
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn calls_and_progress_go_there_and_back() {
+        let call = Notification {
+            key: "k".into(),
+            kind: Kind::Ringing,
+            progress: Some(Progress { percent: Some(40) }),
+            actions: vec![Action { id: "0".into(), title: "Decline".into(), role: Role::End, ..Default::default() }],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&Message::Notification(call.clone())).unwrap();
+        assert!(text.contains(r#""kind":"ringing""#) && text.contains(r#""progress":{"percent":40}"#) && text.contains(r#""role":"end""#), "{text}");
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), Message::Notification(call));
+        // What a later phone may add reads as something ordinary.
+        let later = r#"{"type":"notification","key":"k","kind":"hologram","progress":{},"actions":[{"id":"1","title":"Wave","role":"wave"}]}"#;
+        let Message::Notification(later) = serde_json::from_str(later).unwrap() else { panic!("not a notification") };
+        assert_eq!((later.kind, later.actions[0].role, later.progress), (Kind::Plain, Role::Usual, Some(Progress { percent: None })));
+    }
+
+    #[test]
+    fn a_pc_that_does_not_ask_gets_no_more_than_before() {
+        let Message::Wants(wants) = serde_json::from_str(r#"{"type":"wants","notifications":true,"clipboard":true,"status":true}"#).unwrap() else { panic!() };
+        assert!(wants.notifications && !wants.pictures && !wants.calls && !wants.live);
+    }
+
+    #[test]
+    fn a_shown_picture_is_a_picture_and_not_too_large() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        assert_eq!(shown_file(&base64::encode(png)).as_deref(), Some(&png[..]));
+        assert_eq!(shown_file(&base64::encode(b"GIF89a")), None);
+        let mut large = png.to_vec();
+        large.resize(crate::MAX_SHOWN + 3, 0);
+        assert_eq!(shown_file(&base64::encode(&large)), None);
     }
 
     #[test]

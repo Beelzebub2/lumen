@@ -107,8 +107,8 @@ pub struct LinkedPc {
     pub name: String,
     /// It can send its sound.
     pub plays: bool,
-    /// It wants what is copied on this phone.
-    pub copies: bool,
+    /// What it asks for, such as what is copied on this phone.
+    pub wants: lumen_link::message::Wants,
     /// It takes copied pictures, not only text.
     pub pictures: bool,
     /// It can follow this phone to a server.

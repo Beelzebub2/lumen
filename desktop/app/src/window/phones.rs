@@ -56,17 +56,7 @@ impl Row {
 
 /// The phone to open: one that shares its screen on this network, or one on another network that can show it from there.
 fn opens(row: &Row, link: Option<&PhoneLink>) -> Option<Phone> {
-    row.live.clone().or_else(|| {
-        link.is_some_and(PhoneLink::shows_screen).then(|| Phone {
-            id: row.id.clone(),
-            name: row.name.clone(),
-            address: String::new(),
-            via: Via::Added,
-            live: false,
-            link: true,
-            pair: false,
-        })
-    })
+    row.live.clone().or_else(|| link.is_some_and(PhoneLink::shows_screen).then(|| Phone::away(&row.id, &row.name)))
 }
 
 /// What one frame of the window shows.

@@ -1,36 +1,27 @@
 //! What the desktop tells Lumen, and what Lumen gives it to show: the same on every system, though each has its own way
 //! to do it (`tray` and `sync::toast` for Windows, their namesakes in `linux` for Linux).
 
+use crate::notes::menu::Pick;
+
 #[derive(Debug)]
 pub enum TrayEvent {
     Open,
-    Settings,
-    Ring(String),
-    /// Play this PC's sound on that phone, or stop.
-    Speaker(String, bool),
-    Quit,
+    /// Open Lumen's own menu, for the icon at this place on the screen.
+    Menu { x: i32, y: i32 },
+    /// Something in the desktop's menu, which has the same things in it as Lumen's own.
+    #[cfg_attr(windows, allow(dead_code))]
+    Pick(Pick),
     /// The clipboard's content changed.
     Clipboard,
     /// The PC was locked (true) or unlocked (false).
     Locked(bool),
     /// The PC resumed from sleep or hibernation.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Resumed,
 }
 
-/// A linked phone, and what the menu offers for it.
-#[derive(Clone, Debug)]
-pub struct TrayPhone {
-    pub id: String,
-    pub name: String,
-    pub rings: bool,
-    /// It can play this PC's sound.
-    pub plays: bool,
-    /// It plays this PC's sound now.
-    pub speaker: bool,
-}
-
 /// What the person did with one of Lumen's notifications.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToastEvent {
     /// Clicked the notification itself.
     Open { phone: String, key: String },
@@ -50,8 +41,8 @@ pub struct Shown<'a> {
     pub body: &'a str,
     /// A PNG of the app's icon on disk.
     pub icon: Option<&'a std::path::Path>,
-    /// The phone's buttons: (title, takes typed text).
-    pub actions: Vec<(&'a str, bool)>,
+    /// Buttons: (which of the phone's it is, title, takes typed text). Some of the phone's may be left out.
+    pub actions: Vec<(usize, &'a str, bool)>,
     pub sound: bool,
     /// It stays until the person does something with it, or Lumen takes it away.
     pub stays: bool,

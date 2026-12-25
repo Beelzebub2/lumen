@@ -621,7 +621,20 @@ public final class Bridge {
     }
 
     static native void notificationPosted(String key, String app, String appName, String title, String text, long time,
-        boolean isPrivate, boolean silent, boolean ongoing, String[] actionTitles, boolean[] actionReplies, byte[] icon);
+        boolean isPrivate, boolean silent, boolean ongoing, String[] actionTitles, boolean[] actionReplies, byte[] icon,
+        String kind, String about, int progress, String[] actionRoles, byte[] avatar, byte[] picture);
+
+    /** What of an app's notifications linked PCs want now: WANTS_ bits added up, 0 for an app that is left out. */
+    static native int notificationWanted(String app, String appName);
+
+    static final int WANTS_PICTURES = 1;
+    static final int WANTS_CALLS = 2;
+    static final int WANTS_LIVE = 4;
+
+    /** A PC asks what goes on now: calls, timers, downloads. */
+    static void whatGoesOn() {
+        main.post(LumenNotifications::tellWhatGoesOn);
+    }
 
     static native void notificationRemoved(String key);
 

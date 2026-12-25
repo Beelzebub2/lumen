@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: 0
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -59,6 +62,12 @@ jobs:
           path: release-notes.md
           retention-days: 3
 
+  tests:
+    name: Tests
+    needs: check
+    uses: ./.github/workflows/tests.yml
+
+  # What these build of other people's code comes from CI on `main`, when it has it. They save nothing.
   android:
     name: Phone app
     needs: check
@@ -86,12 +95,17 @@ jobs:
           rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
           rustup default stable
           rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: android-full
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set up cargo-ndk and the NDK
+        run: |
           cargo install cargo-ndk --locked --version 4.1.2
           ndk="$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
-
-      - name: Test the Rust code
-        run: cargo test --locked -p lumen-phone -p lumen-link
+          [ -d "$ANDROID_HOME/ndk/$ndk" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
       - name: Set up signing
         env:
@@ -165,8 +179,10 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop -p lumen-start
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: setup-full
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Lumen Setup
         run: |
@@ -197,9 +213,8 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
-            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd desktop-file-utils appstream \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            gstreamer1.0-libav gstreamer1.0-pipewire libegl1 libgles2 libgl1-mesa-dri
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            rpm makepkg libarchive-tools zstd
 
       - name: Set up Rust
         run: |
@@ -207,8 +222,10 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: packages-full
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the packages
         run: |
@@ -225,7 +242,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [check, android, desktop, linux]
+    needs: [check, tests, android, desktop, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

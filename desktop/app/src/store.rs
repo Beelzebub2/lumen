@@ -47,6 +47,31 @@ impl SavedPhone {
     }
 }
 
+/// The corner of the screen that cards show in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    /// Where Windows shows its own.
+    #[default]
+    #[serde(other)]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn is_left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
+
+    pub fn is_top(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::TopRight)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -97,6 +122,16 @@ pub struct Settings {
     pub mirror_dismissals: bool,
     /// Apps (package names) whose notifications this PC does not show.
     pub muted_apps: BTreeMap<String, String>,
+    /// Lumen draws notifications itself, on cards, rather than leaving that to the system. On from the start where Lumen
+    /// can tell when the person wants none.
+    pub cards: bool,
+    pub card_corner: Corner,
+    /// How long a card stays, in seconds; 0 until it is closed.
+    pub card_seconds: u16,
+    /// Get the pictures in notifications: who they are from, and what they show.
+    pub notification_pictures: bool,
+    /// List what goes on on the phone in the menu at Lumen's icon: downloads, timers, directions, calls in apps.
+    pub notification_live: bool,
 
     /// Share copied text and pictures between this PC and linked phones.
     pub clipboard: bool,
@@ -115,7 +150,7 @@ pub struct Settings {
     pub media: bool,
     /// Pause what plays on this PC while a phone rings or someone talks on it.
     pub pause_on_call: bool,
-    /// Show who calls a phone, with buttons to answer and decline.
+    /// Show who calls a phone, and calls in its apps and alarms while they ring, with buttons to answer and decline.
     pub calls: bool,
     /// Show phones' text messages.
     pub texts: bool,
@@ -166,6 +201,11 @@ impl Default for Settings {
             notification_sound: true,
             mirror_dismissals: true,
             muted_apps: BTreeMap::new(),
+            cards: cfg!(windows),
+            card_corner: Corner::default(),
+            card_seconds: 7,
+            notification_pictures: true,
+            notification_live: true,
             clipboard: true,
             clipboard_send: true,
             clipboard_receive: true,
@@ -475,6 +515,17 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"addresses":["1.2.3.4:8080"]}"#).unwrap();
         assert!(settings.open_saved && settings.remember);
         assert_eq!(settings.addresses.len(), 1);
+        assert!(settings.notification_pictures && settings.calls && settings.notification_live);
+        assert_eq!((settings.card_corner, settings.card_seconds), (Corner::BottomRight, 7));
+    }
+
+    #[test]
+    fn a_corner_this_lumen_does_not_know_is_the_usual_one() {
+        let corner = |text: &str| serde_json::from_str::<Settings>(&format!(r#"{{"cardCorner":"{text}"}}"#)).unwrap().card_corner;
+        assert_eq!((corner("top-left"), corner("middle")), (Corner::TopLeft, Corner::BottomRight));
+        for known in Corner::ALL {
+            assert_eq!(serde_json::from_str::<Corner>(&serde_json::to_string(&known).unwrap()).unwrap(), known);
+        }
     }
 
     #[test]
