@@ -31,6 +31,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -38,6 +39,7 @@ import android.view.DisplayCutout;
 import android.view.RoundedCorner;
 import android.view.WindowManager;
 import android.widget.Toast;
+import dev.lumen.screencast.control.ControlAccess;
 import dev.lumen.screencast.control.ControlService;
 import java.nio.ByteBuffer;
 import java.util.HashSet;
@@ -67,6 +69,7 @@ public final class Bridge {
         context = appContext.getApplicationContext();
         PhoneLink.init(context);
         start(context);
+        ControlAccess.init(context);
         PhoneWallpaper.watch(context);
         PhoneLink.reportStatus();
     }
@@ -250,11 +253,17 @@ public final class Bridge {
         ScreenshotFolder.forget(context);
     }
 
-    /** Puts the address for the PC's browser on the clipboard. */
-    static void copyLink(String url) {
-        PhoneLink.setClip(url, false, null);
+    /** Puts a text on the clipboard, such as the address for the PC's browser. */
+    static void copyText(String text) {
+        PhoneLink.setClip(text, false, null);
         // Android 13 and later show their own confirmation.
-        if (Build.VERSION.SDK_INT < 33) main.post(() -> Toast.makeText(context, R.string.link_copied, Toast.LENGTH_SHORT).show());
+        if (Build.VERSION.SDK_INT < 33) main.post(() -> Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show());
+    }
+
+    /** Offers a text to the apps that send one; Lumen's own puts it on a linked PC's clipboard. */
+    static void sendText(String text) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+        context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     /** Offers the address and PIN to the apps that send text. */
@@ -355,30 +364,71 @@ public final class Bridge {
     /** Something to tell the viewer, such as "no_field" when there is no text box to type into. */
     public static native void controlNotice(long viewer, String code);
 
-    /** Android's Accessibility settings, with Lumen's row picked out where the Settings app supports that. */
+    /** Why the accessibility service doesn't run, and whether the person came back from its switch without turning it on. */
+    public static native void controlAccess(int state, boolean tried);
+
+    /** Whether anything Lumen is set to do needs the accessibility service. */
+    public static native boolean usesControl();
+
+    /** Turns the accessibility service on if Lumen may, or leads the person to its switch. */
+    static void turnOnControl() {
+        ControlAccess.turnOn();
+    }
+
+    static boolean turnsItselfOn() {
+        return ControlAccess.turnsItselfOn();
+    }
+
+    /** Samsung's settings are laid out and worded their own way. */
+    public static boolean isSamsung() {
+        return "samsung".equalsIgnoreCase(Build.MANUFACTURER);
+    }
+
     static void openAccessibility() {
+        openAccessibility(0);
+    }
+
+    /**
+     * Android's Accessibility settings, with Lumen's row picked out where the Settings app supports that, and `hint` over
+     * them for a few seconds unless it is 0.
+     */
+    public static void openAccessibility(int hint) {
         String component = new ComponentName(context, ControlService.class).flattenToString();
         Bundle row = new Bundle();
         row.putString(":settings:fragment_args_key", component);
-        openSettings(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        Intent page = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             .putExtra(":settings:fragment_args_key", component)
-            .putExtra(":settings:show_fragment_args", row), R.string.open_accessibility);
+            .putExtra(":settings:show_fragment_args", row);
+        main.post(() -> {
+            // Samsung keeps apps' services a page further in, which opens by itself on phones that have this.
+            boolean opened = isSamsung() && opens(new Intent("com.samsung.accessibility.installed_service")) || opens(page);
+            int say = opened ? hint : R.string.open_accessibility;
+            if (say != 0) Toast.makeText(context, say, Toast.LENGTH_LONG).show();
+        });
     }
 
-    /** Android's page about Lumen, where restricted settings are allowed. */
+    /**
+     * Android's page about Lumen, where restricted settings are allowed. The page looks up whether to offer that by the
+     * app's uid, which it doesn't work out from the package: without `uId`, spelled so, the choice is missing.
+     */
     static void openAppInfo() {
-        openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.getPackageName(), null)),
-            R.string.open_app_info);
+        Uri lumen = Uri.fromParts("package", context.getPackageName(), null);
+        openSettings(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, lumen).putExtra("uId", Process.myUid()), R.string.open_app_info);
     }
 
     private static void openSettings(Intent page, int otherwise) {
         main.post(() -> {
-            try {
-                context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (RuntimeException e) {
-                Toast.makeText(context, otherwise, Toast.LENGTH_LONG).show();
-            }
+            if (!opens(page)) Toast.makeText(context, otherwise, Toast.LENGTH_LONG).show();
         });
+    }
+
+    private static boolean opens(Intent page) {
+        try {
+            context.startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Android 13 and later keep accessibility off for apps installed from a file until the person allows it. */

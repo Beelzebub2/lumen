@@ -41,6 +41,8 @@ struct Said {
     /// The screen's highest refresh rate now: the screen's settings and Power saving change it.
     max_fps: u32,
     restricted_settings: bool,
+    turns_itself_on: bool,
+    samsung: bool,
     battery_restricted: bool,
     allowed: [bool; Need::ALL.len()],
 }
@@ -53,6 +55,8 @@ impl Said {
             screenshot_access: jvm::call_bool("screenshotAccess", "()Z", &[]).unwrap_or(false),
             max_fps: jvm::call_int("maxFps", "()I", &[]).unwrap_or(0).max(0) as u32,
             restricted_settings: jvm::call_bool("restrictsSettings", "()Z", &[]).unwrap_or(false),
+            turns_itself_on: jvm::call_bool("turnsItselfOn", "()Z", &[]).unwrap_or(false),
+            samsung: jvm::call_bool("isSamsung", "()Z", &[]).unwrap_or(false),
             battery_restricted: !jvm::call_bool("batteryUnrestricted", "()Z", &[]).unwrap_or(true),
             allowed: Need::ALL.map(allowed),
         }
@@ -91,6 +95,15 @@ const ADDS_TILE: i32 = 33;
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_LumenActivity_back(_env: jni::JNIEnv, _class: jni::objects::JClass) {
     BACK.store(true, Ordering::Relaxed);
+    redraw();
+}
+
+/// Lumen was opened for the page about its accessibility service, which the loop has yet to show.
+static SHOW_ACCESS: AtomicBool = AtomicBool::new(false);
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_LumenActivity_showAccess(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    SHOW_ACCESS.store(true, Ordering::Relaxed);
     redraw();
 }
 
@@ -200,6 +213,10 @@ impl Phone {
             self.read_input(app, scale);
             if BACK.swap(false, Ordering::Relaxed) {
                 self.back();
+            }
+            if SHOW_ACCESS.swap(false, Ordering::Relaxed) {
+                self.nav.show(Screen::Access, self.started.elapsed().as_secs_f64());
+                self.draw_soon();
             }
             if self.draw_at.is_some_and(|at| at <= Instant::now()) {
                 self.draw_at = None;
@@ -459,7 +476,7 @@ impl Phone {
             }
             (Some(Action::CopyLink), Some(core)) => {
                 if let Some(url) = core.url() {
-                    jvm::tell("copyLink", &[&url]);
+                    jvm::tell("copyText", &[&url]);
                 }
             }
             (Some(Action::SendLink), Some(core)) => {
@@ -475,11 +492,14 @@ impl Phone {
             }
             (Some(Action::CheckForUpdates), Some(core)) => crate::updates::check_now(core),
             (Some(Action::Update), Some(core)) => crate::updates::install(core),
-            (Some(Action::SyncClipboard), Some(core)) => {
-                core.change_settings(|settings| settings.clipboard = true);
-                if *core.control.borrow() == ui::Control::Setup {
-                    jvm::call("openAccessibility", "()V", &[]);
-                }
+            (Some(Action::TurnOnControl), _) => {
+                jvm::call("turnOnControl", "()V", &[]);
+            }
+            (Some(Action::CopyKeepCommand), _) => {
+                jvm::tell("copyText", &[ui::KEEP_COMMAND]);
+            }
+            (Some(Action::SendKeepCommand), _) => {
+                jvm::tell("sendText", &[ui::KEEP_COMMAND]);
             }
             (Some(Action::Accessibility), _) => {
                 jvm::call("openAccessibility", "()V", &[]);
@@ -530,6 +550,8 @@ fn screen_view(said: Said) -> View {
     };
     View {
         restricted_settings: said.restricted_settings,
+        turns_itself_on: said.turns_itself_on,
+        samsung: said.samsung,
         adds_tile: AndroidApp::sdk_version() >= ADDS_TILE,
         notification_access: said.notification_access,
         screenshot_access: said.screenshot_access,
@@ -544,6 +566,7 @@ fn screen_view(said: Said) -> View {
 /// What the core knows, without what Android says.
 pub fn core_view(core: &Core) -> View {
     let state = core.state();
+    let (access, access_tried) = crate::control::access();
     View {
         sharing: core.sharing(),
         url: core.url(),
@@ -567,6 +590,8 @@ pub fn core_view(core: &Core) -> View {
         update: state.update,
         check: state.check,
         control: *core.control.borrow(),
+        access,
+        access_tried,
         meter: state.meter,
         status: core.link_state().status,
         remote: state.remote,

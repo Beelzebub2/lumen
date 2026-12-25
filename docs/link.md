@@ -279,7 +279,9 @@ for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, 
 Every switch in Settings takes effect at once:
 
 - Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, and phone sound.
-- Control from your PC: set up Android's accessibility service, then allow control or not.
+- Control from your PC: set up Android's accessibility service, then allow control or not. Setting it up has a page of its
+  own, with pictures of what to tap in Android's settings; Lumen comes back to it once the service runs. A second page
+  has the command that lets Lumen turn the service back on by itself (see "When the service stops").
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
 - Notifications: notification access (opens Android's switch for Lumen), send notifications, choose apps, show private
@@ -290,6 +292,16 @@ Every switch in Settings takes effect at once:
 - Files and photos: take files, open links, show photos and videos, show all files, and show the wallpaper.
 - Texts and calls: text messages and calls.
 - About: version and what Lumen does with the data.
+
+### When the service stops
+
+Android starts the accessibility service again after an update, but some phones turn its switch off then, and some leave
+the switch on without starting the service. `ControlAccess.java` remembers that the service ran. The person turning it
+off reaches the running service (`onUnbind`), and it forgets; an update or a force stop ends the process first. Eight
+seconds after Lumen starts or comes to the front, a service that ran and doesn't now is *lost* (its switch is off) or
+*stuck* (its switch is on). Home and the page about control then say so. After an update, Lumen also turns the switch back
+on if it holds `WRITE_SECURE_SETTINGS`, which only `adb` can give it, and otherwise shows a notification that leads to the
+switch. It writes nothing but its own entry in Android's list of accessibility services. PCs are told `setup` in each case.
 
 ## The window on the PC
 

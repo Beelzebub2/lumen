@@ -2,6 +2,7 @@
 //! too). They draw from a plain description of the state and return what the person asked for, so they don't depend
 //! on Android and build anywhere.
 
+mod access;
 mod home;
 mod pcs;
 mod scene;
@@ -22,6 +23,8 @@ use lumen_link::Status;
 use crate::meter::Meter;
 use crate::store::Settings;
 
+pub use access::KEEP_COMMAND;
+
 /// Space the system bars take at each edge, in points: the UI keeps its controls out of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Insets {
@@ -37,6 +40,10 @@ pub enum Screen {
     Settings,
     Sharing,
     Control,
+    /// Turning on Lumen's accessibility service.
+    Access,
+    /// Keeping it on after updates.
+    KeepAccess,
     Pcs,
     Link,
     Notifications,
@@ -55,6 +62,8 @@ impl Screen {
             Screen::Settings => "Settings",
             Screen::Sharing => "Screen sharing",
             Screen::Control => "Control from your PC",
+            Screen::Access => "Accessibility access",
+            Screen::KeepAccess => "Stay on after updates",
             Screen::Pcs => "PCs",
             Screen::Link => "Link",
             Screen::Notifications => "Notifications",
@@ -134,6 +143,14 @@ impl Nav {
         }
     }
 
+    /// Goes to a page from outside Lumen, such as a notification. Back then leads to the home screen.
+    pub fn show(&mut self, screen: Screen, now: f64) {
+        if self.screen() != screen {
+            self.stack = vec![Screen::Home, screen];
+            self.enter(Entrance::Forward, now);
+        }
+    }
+
     /// Goes back one screen. False on the home screen, where Back leaves the app.
     pub fn back(&mut self, now: f64) -> bool {
         if self.stack.len() <= 1 {
@@ -201,6 +218,18 @@ pub enum Control {
     /// The service is on, but the person turned control off in Lumen.
     Off,
     On,
+}
+
+/// Why Lumen's accessibility service doesn't run, while it doesn't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// The person hasn't turned it on.
+    #[default]
+    Off,
+    /// It ran until Android turned it off, as some phones do when Lumen updates.
+    Lost,
+    /// Android's settings say it is on, but Android didn't start it again.
+    Stuck,
 }
 
 /// The PC whose sound plays here.
@@ -303,6 +332,14 @@ pub struct View {
     pub update: Option<Update>,
     pub check: Check,
     pub control: Control,
+    /// While `control` is still to be set up: why, and whether the person came back from Android's settings without
+    /// turning it on.
+    pub access: Access,
+    pub access_tried: bool,
+    /// Lumen may turn its accessibility service on by itself.
+    pub turns_itself_on: bool,
+    /// The phone's settings are Samsung's.
+    pub samsung: bool,
     /// Android keeps accessibility off for apps from a file until the person allows restricted settings.
     pub restricted_settings: bool,
     /// Android can add Lumen's Quick Settings tile when Lumen asks.
@@ -333,6 +370,11 @@ impl View {
     pub fn allows(&self, need: Need) -> bool {
         self.allowed[need as usize]
     }
+
+    /// Whether control, or sending copies right away, worked and then stopped without the person's doing.
+    pub fn lost_control(&self) -> bool {
+        self.control == Control::Setup && self.access != Access::Off && self.settings.uses_control()
+    }
 }
 
 pub type Change = Box<dyn FnOnce(&mut Settings) + Send>;
@@ -355,8 +397,6 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
-    /// Turn clipboard sync on, and open Android's switch for sending copies as they are made if that is still off.
-    SyncClipboard,
     /// Turn on Remote Link for a saved PC, by its ID: on Lumen's server, or on another one the person names.
     RemoteOn(String),
     RemoteElsewhere(String),
@@ -383,6 +423,11 @@ pub enum Action {
     Remote(String),
     /// Do this to a PC's player.
     Media { pc: String, player: String, action: MediaAction },
+    /// Turn on Lumen's accessibility service, or lead the person to its switch in Android's settings.
+    TurnOnControl,
+    /// Copy the command that lets Lumen turn it on by itself, or send it with another app.
+    CopyKeepCommand,
+    SendKeepCommand,
     /// Open Android's Accessibility settings, or its page about Lumen.
     Accessibility,
     AppInfo,
@@ -638,6 +683,39 @@ mod tests {
         nav.open(Screen::Pcs, 7.0);
         nav.open(Screen::Home, 8.0);
         assert!(!nav.back(9.0));
+    }
+
+    #[test]
+    fn a_notification_opens_its_page_over_home() {
+        let mut nav = Nav::default();
+        nav.open(Screen::Settings, 1.0);
+        nav.open(Screen::Link, 2.0);
+        nav.show(Screen::Access, 3.0);
+        assert_eq!(nav.screen(), Screen::Access);
+        assert!(nav.back(4.0));
+        assert_eq!(nav.screen(), Screen::Home);
+        // Coming back from Android's settings to the page that led there keeps the way back.
+        nav.open(Screen::Control, 5.0);
+        nav.open(Screen::Access, 6.0);
+        nav.show(Screen::Access, 7.0);
+        assert!(nav.back(8.0));
+        assert_eq!(nav.screen(), Screen::Control);
+    }
+
+    #[test]
+    fn control_is_lost_only_when_it_ran_and_is_used() {
+        let mut view = View { access: Access::Lost, ..View::default() };
+        assert!(view.lost_control());
+        view.settings.control = false;
+        assert!(!view.lost_control());
+        view.settings.clipboard = true;
+        assert!(view.lost_control(), "copies need it too");
+        view.access = Access::Off;
+        assert!(!view.lost_control(), "it was never on");
+        view.access = Access::Stuck;
+        assert!(view.lost_control());
+        view.control = Control::On;
+        assert!(!view.lost_control());
     }
 
     #[test]

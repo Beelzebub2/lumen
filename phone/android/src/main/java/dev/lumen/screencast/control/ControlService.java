@@ -132,6 +132,7 @@ public class ControlService extends AccessibilityService {
         handler = new Handler(thread.getLooper());
         running = this;
         Bridge.controlReady(true);
+        ControlAccess.started();
         LinkService.syncIfNeeded(this);
     }
 
@@ -147,6 +148,7 @@ public class ControlService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         shutDown();
+        ControlAccess.stopped();
         return super.onUnbind(intent);
     }
 

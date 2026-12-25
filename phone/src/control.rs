@@ -2,20 +2,35 @@
 //! accessibility service, does it. Nothing happens unless the person turned that service on in Android's settings
 //! and left control allowed in Lumen. The same service looks out for copies while clipboard sync is on.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use jni::objects::{JClass, JString, JValue};
-use jni::sys::{jboolean, jlong};
+use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use serde_json::{json, Value};
 
 use crate::command::{self, Command};
 use crate::core::{self, Core, ToViewer};
 use crate::jvm;
-use crate::ui::Control;
+use crate::ui::{Access, Control};
 
 /// Whether the accessibility service runs.
 static SERVICE: AtomicBool = AtomicBool::new(false);
+
+/// Why it doesn't, as ControlAccess.java numbers it, and whether the person came back from its switch without turning
+/// it on.
+static ACCESS: AtomicI32 = AtomicI32::new(0);
+static TRIED: AtomicBool = AtomicBool::new(false);
+
+/// What is known about the service's switch in Android's settings, while the service doesn't run.
+pub fn access() -> (Access, bool) {
+    let access = match ACCESS.load(Ordering::Relaxed) {
+        1 => Access::Lost,
+        2 => Access::Stuck,
+        _ => Access::Off,
+    };
+    (access, TRIED.load(Ordering::Relaxed))
+}
 
 /// Works out whether PCs may control the phone and tells the viewers if that changed.
 pub fn refresh(core: &Core) {
@@ -94,8 +109,26 @@ fn call_with_text(method: &str, signature: &str, viewer: JValue, text: &str, res
 extern "system" fn Java_dev_lumen_screencast_Bridge_controlReady(_env: JNIEnv, _class: JClass, on: jboolean) {
     SERVICE.store(on != 0, Ordering::Relaxed);
     if let Some(core) = core::get() {
+        if on != 0 && core.store.get().hide_control_tip {
+            // The next time it stops is news again.
+            core.change_settings(|settings| settings.hide_control_tip = false);
+        }
         refresh(core);
     }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_controlAccess(_env: JNIEnv, _class: JClass, state: jint, tried: jboolean) {
+    ACCESS.store(state, Ordering::Relaxed);
+    TRIED.store(tried != 0, Ordering::Relaxed);
+    if let Some(core) = core::get() {
+        core.notify();
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_usesControl(_env: JNIEnv, _class: JClass) -> jboolean {
+    core::get().is_some_and(|core| core.store.get().uses_control()) as jboolean
 }
 
 #[no_mangle]

@@ -31,6 +31,12 @@
     <!-- Installing a newer Lumen the person asked for, from this project's releases on GitHub. Android asks too. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Turning Lumen's own accessibility service back on after an update, on phones that turn it off then. Android never
+         gives this to an app by itself: only the person can, from a PC with adb. Lumen changes nothing else with it. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- Being found by PCs on the local network. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 

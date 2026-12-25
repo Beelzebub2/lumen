@@ -10,7 +10,7 @@ use egui::epaint::{ImageData, Primitive};
 use egui::{pos2, vec2, Color32, ColorImage, Id, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
-use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
+use lumen::ui::{self, Access, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
 use lumen_link::message::{Look, Player};
 use lumen_link::remote::{Device, Trouble, OUR_SERVER};
 
@@ -114,6 +114,11 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let trouble = View { remote: [("a".to_string(), Remote::Trouble(Trouble::Full.text()))].into(), ..remote.clone() };
 
     let away_files = away.clone();
+    let lost = View { access: Access::Lost, ..clipboard_setup.clone() };
+    let stuck = View { access: Access::Stuck, ..clipboard_setup.clone() };
+    let tried = View { access_tried: true, ..clipboard_setup.clone() };
+    let samsung = View { samsung: true, ..clipboard_setup.clone() };
+    let alone = View { turns_itself_on: true, ..home.clone() };
     use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Shortcuts, Texts};
     vec![
         ("home-new", vec![], fresh.clone()),
@@ -128,11 +133,20 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("home-away", vec![], away),
         ("home-clipboard-off", vec![], clipboard_off),
         ("home-clipboard-left", vec![], clipboard_left),
-        ("home-clipboard-restricted", vec![], clipboard_setup.clone()),
         ("home-updating", vec![], updating.clone()),
         ("settings", vec![Settings], home.clone()),
         ("sharing", vec![Settings, Sharing], home.clone()),
         ("control", vec![Settings, Screen::Control], home.clone()),
+        ("control-lost", vec![Settings, Screen::Control], lost.clone()),
+        ("home-control-lost", vec![], lost),
+        ("home-control-stuck", vec![], stuck.clone()),
+        ("access", vec![Settings, Screen::Control, Screen::Access], clipboard_setup.clone()),
+        ("access-samsung", vec![Settings, Screen::Control, Screen::Access], samsung),
+        ("access-tried", vec![Settings, Screen::Control, Screen::Access], tried),
+        ("access-stuck", vec![Settings, Screen::Control, Screen::Access], stuck),
+        ("access-done", vec![Settings, Screen::Control, Screen::Access], home.clone()),
+        ("access-keep", vec![Settings, Screen::Control, Screen::KeepAccess], home.clone()),
+        ("access-kept", vec![Settings, Screen::Control, Screen::KeepAccess], alone),
         ("control-setup", vec![Settings, Screen::Control], unlinked.clone()),
         ("pcs", vec![Pcs], home.clone()),
         ("pcs-busy", vec![Pcs], busy),

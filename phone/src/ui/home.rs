@@ -9,8 +9,8 @@ use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::widgets::{self, mix, Corner, Kind, Pressed, Tile, QUIET};
 use lumen_kit::ui::{brand, theme};
 
-use super::settings::{apps_summary, files_summary, restricted, texts_summary};
-use super::{change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
+use super::settings::{apps_summary, files_summary, texts_summary};
+use super::{access, change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
 use crate::meter::HISTORY;
 
 /// The row with Lumen's name.
@@ -200,6 +200,17 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
     if let Some(update) = &view.update {
         update_card(ui, page, update, action);
     }
+    if let Some((title, detail, label)) = access::trouble(view.access).filter(|_| view.lost_control() && !settings.hide_control_tip) {
+        let mut card = Card::begin(ui, page);
+        let buttons = [(None, "Not now", Kind::Ghost), (None, label, Kind::Primary)];
+        match entry(ui, &mut card, "control-lost", (&icons::POINTER, true), title, detail, &buttons).1 {
+            Some(0) => change(action, |settings| settings.hide_control_tip = true),
+            Some(_) => access::turn_on(nav, view, now, action),
+            None => {}
+        }
+        card.end(ui);
+        ui.add_space(GAP);
+    }
     if settings.pcs.is_empty() {
         pcs::connect(ui, page, view, action);
         ui.add_space(GAP);
@@ -219,7 +230,7 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
     ui.add_space(GAP);
     there(ui, page, view, action);
     tiles(ui, page, nav, view, now, action);
-    tip(ui, page, view, action);
+    tip(ui, page, nav, view, now, action);
 }
 
 /// The wide tile that shares the screen. While it is shared, how that goes, with the button that ends it.
@@ -337,6 +348,7 @@ fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action:
     let state = match view.control {
         Control::On => "Mouse and keyboard",
         Control::Off => "Off",
+        Control::Setup if view.lost_control() => "Needs your permission",
         Control::Setup => "Not set up",
     };
     match put(ui, 3, &icons::POINTER, "Control", state, Corner::Switch(on), on, true) {
@@ -426,7 +438,7 @@ impl Sound<'_> {
 }
 
 /// One thing that is left to set up, with a way to be left alone about it.
-fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+fn tip(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     if !settings.link {
         return;
@@ -443,11 +455,14 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         let buttons = [(None, "Not now", Kind::Ghost), (None, button, Kind::Primary)];
         match entry(ui, &mut card, "clipboard-tip", (&icons::CLIPBOARD, false), title, detail, &buttons).1 {
             Some(0) => change(action, |settings| settings.hide_clipboard_tip = true),
-            Some(_) => *action = Some(Action::SyncClipboard),
+            Some(_) if settings.clipboard => access::turn_on(nav, view, now, action),
+            Some(_) => {
+                change(action, |settings| settings.clipboard = true);
+                if view.control == Control::Setup {
+                    nav.open(Screen::Access, now);
+                }
+            }
             None => {}
-        }
-        if settings.clipboard {
-            restricted(ui, &mut card, view, action);
         }
     } else if notifications {
         let detail = "Let Lumen read them, and you can answer from your linked PCs.";
@@ -472,14 +487,15 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 /// What is left to do before copies go both ways by themselves: a title, a sentence and a button.
 fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static str)> {
     let settings = &view.settings;
-    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip {
+    // That the switch went off has a card of its own.
+    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip || view.lost_control() {
         return None;
     }
     match (settings.clipboard, view.control) {
         (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
         (true, Control::Setup) => {
             let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on Lumen in Android's Accessibility settings, once.";
-            Some(("One switch left for your clipboard", detail, "Open settings"))
+            Some(("One switch left for your clipboard", detail, "Set up"))
         }
         _ => None,
     }
@@ -556,7 +572,7 @@ fn live(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Linked, Speaker};
+    use super::super::{Access, Linked, Speaker};
     use super::*;
     use crate::gate::SavedPc;
 
@@ -626,6 +642,7 @@ mod tests {
         assert_eq!(title(&view), Some("Copy here, paste on your PC"));
         view.settings.clipboard = true;
         assert_eq!(title(&view), Some("One switch left for your clipboard"));
+        assert_eq!(title(&View { access: Access::Lost, ..view.clone() }), None, "another card says so");
         // The switch is on, whether or not PCs may control the phone.
         for control in [Control::On, Control::Off] {
             assert_eq!(title(&View { control, ..view.clone() }), None);
