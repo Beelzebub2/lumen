@@ -19,6 +19,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - The notifications that files arrived and that the phone rings look like the others.
 - Players no longer send notifications to the PC. What plays is on the phone's page and in the menu.
 
+### Fixed
+
+- Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
+
 ## [1.10.0] - 2026-12-24
 
 ### Added
