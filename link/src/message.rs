@@ -20,6 +20,24 @@ pub mod features {
     pub const SPEAKER: &str = "speaker";
     /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
     pub const SURROUND: &str = "surround";
+    /// This side takes files from the other: the phone over its data connection, the PC by fetching what is offered.
+    pub const FILES: &str = "files";
+    /// This side opens a link the other sends.
+    pub const LINKS: &str = "links";
+    /// The phone shows its photos and videos to the PC, over the data connection.
+    pub const PHOTOS: &str = "photos";
+    /// The phone shows its folders to the PC, over the data connection.
+    pub const STORAGE: &str = "storage";
+    /// The phone shows its text messages to the PC and sends new ones, over the data connection.
+    pub const TEXTS: &str = "texts";
+    /// This side says what plays on it, and plays, pauses and skips when asked.
+    pub const MEDIA: &str = "media";
+    /// The phone says who calls, and answers, declines and silences when asked.
+    pub const CALLS: &str = "calls";
+    /// The phone starts a call when asked.
+    pub const DIAL: &str = "dial";
+    /// The PC lets the phone be its mouse and keyboard.
+    pub const REMOTE: &str = "remote";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +79,34 @@ pub enum Message {
         #[serde(default = "stereo", skip_serializing_if = "is_stereo")]
         channels: u8,
     },
+    /// Open this page, either way. Only http and https; the other side checks that too.
+    OpenLink { url: String },
+    /// From the phone: files the person sent to this PC, which fetches them over the data connection.
+    Offer { files: Vec<Offered> },
+    /// What plays on this side now, either way: sent when it changes.
+    Media(Media),
+    /// Do this to one of the other side's players.
+    MediaDo {
+        player: String,
+        action: MediaAction,
+        /// Where to go for `seek`, in milliseconds from the start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
+    /// From the phone: a text came in, went out or was read. The PC asks for what it shows again.
+    TextsChanged,
+    /// From the phone: it rings, someone talks on it, or neither any more.
+    Call(Call),
+    /// From the PC: what to do with the call.
+    CallDo { action: CallAction },
+    /// From the PC: call this number.
+    Dial { number: String },
+    /// From the phone, as the PC's mouse and keyboard.
+    Remote(Remote),
+    /// From the PC: the commands the person set up for the phone to run, by name.
+    Commands { commands: Vec<Command> },
+    /// From the phone: run one of them.
+    Run { id: String },
     Ping,
     Pong,
     /// A message this side does not know.
@@ -94,7 +140,8 @@ pub struct Hello {
     pub look: Option<Look>,
 }
 
-/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: no pictures.
+/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: the wallpaper's picture
+/// is asked for apart from it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Look {
@@ -107,6 +154,10 @@ pub struct Look {
     pub cutouts: Vec<[u32; 4]>,
     /// The wallpaper's main colours as 0xRRGGBB, the strongest first.
     pub colors: Vec<u32>,
+    /// The wallpaper's number, while the phone shows PCs its picture (`crate::data::What::Wallpaper`). Another wallpaper
+    /// has another number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<u32>,
 }
 
 impl Hello {
@@ -199,6 +250,153 @@ pub struct Action {
     pub reply: bool,
 }
 
+/// A file the phone holds ready for a PC.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Offered {
+    /// What to ask for it by (`crate::data::What::Offered`).
+    pub id: String,
+    pub name: String,
+    /// In bytes, when the phone knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Media {
+    /// The one that plays, or played last, comes first. Empty when there is nothing to control.
+    pub players: Vec<Player>,
+}
+
+/// An app that plays music or a video.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Player {
+    pub id: String,
+    /// The app's name.
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// Where it is, in milliseconds; while it plays it goes on from there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+    /// What it can do besides playing and pausing.
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+    /// The cover, a small JPEG or PNG in base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaAction {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Call {
+    pub state: CallState,
+    /// The other person's number, when the phone knows it and may tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// Their name in the phone's contacts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallState {
+    Ringing,
+    /// Dialing or talking.
+    Active,
+    #[default]
+    #[serde(other)]
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallAction {
+    Answer,
+    /// Decline it while it rings, or hang up.
+    End,
+    /// Stop the ringing and let it go on.
+    Silence,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a finger on the phone does to the PC.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum Remote {
+    /// Move the pointer by this many points.
+    Move { dx: f32, dy: f32 },
+    /// Turn the wheel by this many notches; down and right are positive.
+    Scroll { dx: f32, dy: f32 },
+    Button { button: Button, down: bool },
+    /// Type this text.
+    Type { text: String },
+    /// Press and let go of a key (see `KEYS`), with these held down: "ctrl", "alt", "shift", "super".
+    Key {
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        with: Vec<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The names of the keys in `Remote::Key`. A single letter or digit is a key too.
+pub const KEYS: [&str; 33] = [
+    "enter", "backspace", "delete", "tab", "escape", "space", "up", "down", "left", "right", "home", "end", "page-up", "page-down", "super",
+    "volume-up", "volume-down", "mute", "play-pause", "next", "previous", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+];
+
+/// Something the PC does when the phone asks, set up on the PC. What it runs stays there: only the name goes out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Command {
+    pub id: String,
+    pub name: String,
+}
+
+/// The page in `text`, when that is all there is in it: an http or https address.
+pub fn page(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let rest = ["https://", "http://"].iter().find_map(|scheme| {
+        let head = text.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme).then(|| &text[scheme.len()..])
+    })?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let whole = !text.contains(|c: char| c.is_whitespace() || c.is_control()) && text.len() <= 8 * 1024;
+    (whole && !host.is_empty()).then_some(text)
+}
+
 /// Standard base64, for icons, pictures and sound.
 pub mod base64 {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -288,6 +486,40 @@ mod tests {
         assert!(serde_json::to_vec(&Message::Clip(clip)).unwrap().len() <= crate::MAX_MESSAGE);
         file.push(7);
         assert_eq!(Clip::picture(&file, true), None);
+    }
+
+    #[test]
+    fn what_is_new_reads_as_documented() {
+        let there_and_back = |message: Message, json: &str| {
+            assert_eq!(serde_json::to_string(&message).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Message>(json).unwrap(), message);
+        };
+        there_and_back(Message::OpenLink { url: "https://a.b/c".into() }, r#"{"type":"open-link","url":"https://a.b/c"}"#);
+        there_and_back(Message::Offer { files: vec![Offered { id: "1".into(), name: "a.pdf".into(), size: Some(5) }] }, r#"{"type":"offer","files":[{"id":"1","name":"a.pdf","size":5}]}"#);
+        there_and_back(Message::MediaDo { player: "p".into(), action: MediaAction::Seek, at: Some(9) }, r#"{"type":"media-do","player":"p","action":"seek","at":9}"#);
+        there_and_back(Message::Call(Call { state: CallState::Ringing, number: Some("123".into()), name: None }), r#"{"type":"call","state":"ringing","number":"123"}"#);
+        there_and_back(Message::CallDo { action: CallAction::End }, r#"{"type":"call-do","action":"end"}"#);
+        there_and_back(Message::Remote(Remote::Move { dx: 1.5, dy: -2.0 }), r#"{"type":"remote","do":"move","dx":1.5,"dy":-2.0}"#);
+        there_and_back(Message::Remote(Remote::Key { key: "c".into(), with: vec!["ctrl".into()] }), r#"{"type":"remote","do":"key","key":"c","with":["ctrl"]}"#);
+        there_and_back(Message::TextsChanged, r#"{"type":"texts-changed"}"#);
+    }
+
+    #[test]
+    fn what_a_newer_side_adds_is_read_as_unknown() {
+        let read = |json: &str| serde_json::from_str::<Message>(json).unwrap();
+        assert_eq!(read(r#"{"type":"remote","do":"wink"}"#), Message::Remote(Remote::Unknown));
+        assert_eq!(read(r#"{"type":"call-do","action":"hold"}"#), Message::CallDo { action: CallAction::Unknown });
+        assert_eq!(read(r#"{"type":"media-do","player":"p","action":"shuffle"}"#), Message::MediaDo { player: "p".into(), action: MediaAction::Unknown, at: None });
+        assert_eq!(read(r#"{"type":"call","state":"held"}"#), Message::Call(Call::default()));
+    }
+
+    #[test]
+    fn only_a_page_alone_is_opened() {
+        assert_eq!(page(" https://example.com/a?b=c#d\n"), Some("https://example.com/a?b=c#d"));
+        assert_eq!(page("HTTP://example.com"), Some("HTTP://example.com"));
+        for text in ["", "example.com", "file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", "look: https://a.b", "https://a.b c", "é"] {
+            assert_eq!(page(text), None, "{text}");
+        }
     }
 
     #[test]

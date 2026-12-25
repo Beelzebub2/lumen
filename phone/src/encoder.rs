@@ -11,14 +11,7 @@ use ndk::media::media_format::MediaFormat;
 use ndk::native_window::NativeWindow;
 use tokio::sync::broadcast;
 
-/// One encoded picture: an H.264 access unit with start codes (Annex B).
-#[derive(Clone, Debug)]
-pub struct Frame {
-    pub data: Arc<[u8]>,
-    pub keyframe: bool,
-    /// When the screen showed it, in microseconds of the system's monotonic clock.
-    pub time_us: u64,
-}
+use crate::peer::Frame;
 
 const MIME: &str = "video/avc";
 /// MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface.

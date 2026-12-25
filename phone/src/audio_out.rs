@@ -3,6 +3,7 @@
 
 use std::ffi::{c_void, CStr};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use lumen_kit::sound::{Player, BLOCK_FRAMES, CHANNELS, RATE};
 use ndk_sys as ffi;
@@ -46,41 +47,76 @@ struct Direct {
     underruns: i32,
     extra_ms: usize,
     steady: usize,
+    recent_gaps: usize,
+    covered_deficit: bool,
 }
 
 impl Direct {
     fn new() -> Self {
-        Self { samples: vec![0.0; 3 * BLOCK_FRAMES * CHANNELS], pending: 0, ramp: 0.0, underruns: 0, extra_ms: 0, steady: 0 }
+        Self {
+            samples: vec![0.0; 3 * BLOCK_FRAMES * CHANNELS],
+            pending: 0,
+            ramp: 0.0,
+            underruns: 0,
+            extra_ms: 0,
+            steady: 0,
+            recent_gaps: 0,
+            covered_deficit: false,
+        }
     }
 
-    fn prepare(&mut self, player: &Player, underruns: i32, ahead: i64) {
+    fn prepare(&mut self, player: &Player, underruns: i32, ahead: i64, late_ms: usize) {
         const PER_MS: usize = RATE as usize / 1000;
-        if underruns > self.underruns {
-            // Count a run of empty bursts once. Rebuild headroom after a late packet.
+        // AAudio can report a deficit on this write or the next. Place the lost
+        // frames and the new headroom together, before the first late packet.
+        let reported = underruns > self.underruns;
+        let deficit = self.steady > 0 && ahead < 0 && late_ms > 0 && self.pending == 0;
+        if deficit {
+            let lost = ahead.unsigned_abs().min(BLOCK_FRAMES as u64) as usize;
+            self.pending = (lost + 8 * PER_MS) * CHANNELS;
+            self.samples[..self.pending].fill(0.0);
+        }
+        if reported {
+            // Count affected writes, not individual hardware bursts. Continuous
+            // starvation must trigger fallback even without a good write between gaps.
+            self.recent_gaps += 1;
             if self.steady > 0 {
-                self.extra_ms = (self.extra_ms + 8).min(24);
+                // The delayed packet is often followed immediately by the next one.
+                // Keep that reserve instead of trimming it away before the next burst.
+                self.extra_ms = (self.extra_ms + 8).max(late_ms).min(40);
             }
             self.steady = 0;
-            if self.pending == 0 {
-                self.pending = (8 + self.extra_ms) * PER_MS * CHANNELS;
+            if self.pending == 0 && !self.covered_deficit {
+                // The gap has already delayed playback. Add only the missing headroom.
+                self.pending = (8 + self.extra_ms).saturating_sub(late_ms).min(8) * PER_MS * CHANNELS;
                 self.samples[..self.pending].fill(0.0);
             }
         } else {
             self.steady += 1;
-            // Stop trimming early if the late end of a burst leaves less than 4 ms.
+            if self.steady >= RATE as usize / BLOCK_FRAMES {
+                self.recent_gaps = 0;
+            }
+            // AAudio can report the underrun a write later. Keep the next burst
+            // as headroom as soon as the late packet nearly empties the stream.
             if self.steady > 2 && ahead < (4 * PER_MS) as i64 {
-                self.extra_ms = self.extra_ms.max(6);
+                self.extra_ms = self.extra_ms.max(late_ms.clamp(6, 40));
             }
             if self.steady >= 30 * RATE as usize / BLOCK_FRAMES {
                 self.extra_ms = self.extra_ms.saturating_sub(4);
                 self.steady = 0;
             }
         }
+        self.covered_deficit = deficit && !reported;
         self.underruns = underruns;
         // A short write during startup or clock drift can otherwise cost a packet forever.
         let buffered = ahead + (self.pending / CHANNELS) as i64;
         let catch_up = buffered > ((12 + self.extra_ms) * PER_MS) as i64;
         self.pending += player.drain_stereo(&mut self.samples[self.pending..], &mut self.ramp, catch_up);
+    }
+
+    fn needs_reserve(&self) -> bool {
+        // Reopening stops playback. Reserve this for sustained trouble.
+        self.recent_gaps >= 4
     }
 
     fn consume(&mut self, frames: usize) {
@@ -153,7 +189,8 @@ impl AudioOut {
     /// often ignores the requested mode and needs the callback and adaptive queue instead.
     unsafe fn try_direct(builder: *mut ffi::AAudioStreamBuilder) -> Option<Self> {
         let block = BLOCK_FRAMES as i32;
-        ffi::AAudioStreamBuilder_setBufferCapacityInFrames(builder, 3 * block);
+        // Space for a burst is a ceiling. Normal writes still hand over one packet.
+        ffi::AAudioStreamBuilder_setBufferCapacityInFrames(builder, 4 * block);
         let mut stream = std::ptr::null_mut();
         if ffi::AAudioStreamBuilder_openStream(builder, &mut stream) < 0 {
             return None;
@@ -161,7 +198,7 @@ impl AudioOut {
         let mut out = AudioOut { stream, callbacks: std::ptr::null_mut(), direct: None };
         if ffi::AAudioStream_getPerformanceMode(stream) != ffi::AAUDIO_PERFORMANCE_MODE_LOW_LATENCY as i32
             || ffi::AAudioStream_getFramesPerBurst(stream) > block / 2
-            || ffi::AAudioStream_setBufferSizeInFrames(stream, block * 5 / 2) < block * 2
+            || ffi::AAudioStream_setBufferSizeInFrames(stream, block * 4) < block * 2
         {
             return None;
         }
@@ -171,7 +208,7 @@ impl AudioOut {
     }
 
     pub fn needs_reserve(&self) -> bool {
-        self.direct.as_ref().is_some_and(|direct| direct.extra_ms >= 24)
+        self.direct.as_ref().is_some_and(Direct::needs_reserve)
     }
 
     pub fn disconnected(&self) -> bool {
@@ -185,16 +222,25 @@ impl AudioOut {
             direct.ramp = 0.0;
             direct.steady = 0;
             direct.extra_ms = 0;
+            direct.recent_gaps = 0;
+            direct.covered_deficit = false;
         }
     }
 
-    pub fn write_ready(&mut self, player: &Player) -> Result<(), String> {
+    pub fn write_ready(&mut self, player: &Player, gap: Duration) -> Result<(), String> {
+        let late_ms = if gap >= Duration::from_millis(600) {
+            // The PC stopped sending during silence. Discard stale partial writes.
+            self.reset();
+            0
+        } else {
+            (gap.as_millis() as usize).saturating_sub(BLOCK_FRAMES * 1000 / RATE as usize)
+        };
         let Some(direct) = &mut self.direct else { return Ok(()) };
         // SAFETY: this stream is open, stereo float, and has no competing data callback.
         unsafe {
             let underruns = ffi::AAudioStream_getXRunCount(self.stream);
             let ahead = ffi::AAudioStream_getFramesWritten(self.stream) - ffi::AAudioStream_getFramesRead(self.stream);
-            direct.prepare(player, underruns, ahead);
+            direct.prepare(player, underruns, ahead, late_ms);
             let frames = (direct.pending / CHANNELS) as i32;
             let written = ffi::AAudioStream_write(self.stream, direct.samples.as_ptr().cast(), frames, 0);
             check(written)?;
@@ -315,16 +361,80 @@ mod tests {
     }
 
     #[test]
+    fn late_write_covers_the_deficit_before_the_packet() {
+        let player = Player::patient();
+        let mut direct = Direct::new();
+        direct.steady = 50;
+        player.push(lumen_kit::sound::Layout::Stereo, &[0xf8, 0xff, 0xfe]);
+        direct.prepare(&player, 0, -480, 28);
+        let padding = 480 + 8 * RATE as usize / 1000;
+        assert_eq!(direct.pending, (padding + BLOCK_FRAMES) * CHANNELS);
+        assert_eq!(direct.extra_ms, 28);
+        direct.consume(padding);
+        assert_eq!(direct.pending, BLOCK_FRAMES * CHANNELS);
+    }
+
+    #[test]
+    fn an_underrun_reported_one_write_late_does_not_interrupt_the_next_packet() {
+        let mut encoder = lumen_kit::sound::Encoder::new(lumen_kit::sound::Layout::Stereo, 128_000).unwrap();
+        let packet = encoder.encode(&[7000; BLOCK_FRAMES * CHANNELS]).unwrap();
+        for first_count in [0, 1] {
+            let player = Player::patient();
+            let mut direct = Direct::new();
+            direct.steady = 50;
+            player.push(lumen_kit::sound::Layout::Stereo, &packet);
+            direct.prepare(&player, first_count, -480, 28);
+            assert_eq!(direct.pending, (480 + 8 * RATE as usize / 1000 + BLOCK_FRAMES) * CHANNELS);
+            direct.consume(direct.pending / CHANNELS);
+            player.push(lumen_kit::sound::Layout::Stereo, &packet);
+            direct.prepare(&player, 1, 960, 0);
+            assert_eq!(direct.pending, BLOCK_FRAMES * CHANNELS, "extra silence in the next packet");
+            assert!(direct.samples[..direct.pending].iter().any(|sample| sample.abs() > 0.001));
+        }
+    }
+
+    #[test]
+    fn continuous_underruns_trigger_buffered_playback() {
+        let player = Player::patient();
+        let mut direct = Direct::new();
+        for count in 1..=10 {
+            direct.prepare(&player, count, 0, 0);
+            direct.consume(direct.pending / CHANNELS);
+        }
+        assert!(direct.needs_reserve());
+    }
+
+    #[test]
+    fn isolated_late_packets_do_not_force_an_output_restart() {
+        let player = Player::patient();
+        let mut direct = Direct::new();
+        for gap in 1..=5 {
+            for _ in 0..60 {
+                direct.prepare(&player, gap - 1, BLOCK_FRAMES as i64, 0);
+            }
+            direct.prepare(&player, gap, 0, 32);
+            let frames = direct.pending / CHANNELS;
+            direct.consume(frames);
+            assert!(!direct.needs_reserve());
+        }
+        for gap in 6..=10 {
+            direct.prepare(&player, gap - 1, BLOCK_FRAMES as i64, 0);
+            direct.prepare(&player, gap, 0, 32);
+        }
+        assert!(direct.needs_reserve());
+    }
+
+    #[test]
     fn underruns_count_once_per_gap_and_headroom_recovers() {
         let player = Player::patient();
         let mut direct = Direct::new();
-        direct.prepare(&player, 0, 0);
-        direct.prepare(&player, 12, 0);
+        direct.prepare(&player, 0, 0, 0);
+        direct.prepare(&player, 12, 0, 0);
         assert_eq!(direct.extra_ms, 8);
-        direct.prepare(&player, 16, 0);
+        direct.prepare(&player, 16, 0, 0);
         assert_eq!(direct.extra_ms, 8);
         for _ in 0..30 * RATE as usize / BLOCK_FRAMES {
-            direct.prepare(&player, 16, 480);
+            direct.prepare(&player, 16, 480, 0);
         }
         assert_eq!(direct.extra_ms, 4);
     }

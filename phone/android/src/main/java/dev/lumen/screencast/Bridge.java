@@ -67,6 +67,7 @@ public final class Bridge {
         context = appContext.getApplicationContext();
         PhoneLink.init(context);
         start(context);
+        PhoneWallpaper.watch(context);
         PhoneLink.reportStatus();
     }
 
@@ -160,9 +161,12 @@ public final class Bridge {
     }
 
     /** Asks for the screen capture consent; false when Lumen isn't on screen. */
-    static boolean requestCapture(boolean sound) {
-        return LumenActivity.requestCapture(sound);
+    static boolean requestCapture() {
+        return LumenActivity.requestCapture();
     }
+
+    /** Whether the phone's sound goes along with the picture. */
+    static native boolean sharesSound();
 
     static boolean showCapture(android.view.Surface surface, int width, int height, int dpi) {
         return ShareService.show(surface, width, height, dpi);
@@ -299,8 +303,8 @@ public final class Bridge {
         ControlService.scroll(x, y, dx, dy);
     }
 
-    static void controlKey(long viewer, String key) {
-        ControlService.key(viewer, key);
+    static void controlKey(long viewer, String key, boolean shift, boolean ctrl) {
+        ControlService.key(viewer, key, shift, ctrl);
     }
 
     static void controlType(long viewer, String text) {
@@ -407,7 +411,7 @@ public final class Bridge {
 
     /**
      * The screen's size, corners and camera cutouts as the screen is turned now, with that turn, and the wallpaper's
-     * main colours. As JSON; null when Android does not say.
+     * main colours, and its number when Lumen may read it. As JSON; null when Android does not say.
      */
     static String look() {
         Display display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
@@ -424,7 +428,7 @@ public final class Bridge {
             }
         }
         JSONArray colors = new JSONArray();
-        // The colours need no permission; the wallpaper itself is not for apps to read.
+        // The colours need no permission; the picture does.
         WallpaperColors wallpaper = WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
         if (wallpaper != null) {
             for (Color color : new Color[] {wallpaper.getPrimaryColor(), wallpaper.getSecondaryColor(), wallpaper.getTertiaryColor()}) {
@@ -441,6 +445,7 @@ public final class Bridge {
                     .putOpt("corner", cornerRadius(display))
                     .put("cutouts", cutouts)
                     .put("colors", colors)
+                    .putOpt("wallpaper", PhoneWallpaper.number(context))
                     .toString();
         } catch (JSONException impossible) {
             return null;
@@ -557,6 +562,9 @@ public final class Bridge {
         return AudioTrack.isDirectPlaybackSupported(format, attributes);
     }
 
+    /** Asks a linked PC for its sound, for a tap on a widget. Null when it is on its way, else why it can't play. */
+    static native String playSound();
+
     /** The service runs: Rust opens the audio output. */
     static native void speakerReady();
 
@@ -591,6 +599,161 @@ public final class Bridge {
     /** Sends copied text, or a picture's file. Returns the names of the PCs it went to, null when it went nowhere. */
     static native String clipCopied(String text, byte[] picture, boolean sensitive);
 
-    /** Text from "Send to PC": how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
-    static native int textShared(String text);
+    // Files, photos, folders, texts, calls and players, for linked PCs. Rust has checked Lumen's settings.
+
+    /** What of this Lumen looks out for: players, texts and calls. */
+    static void watch(boolean media, boolean texts, boolean calls) {
+        PhoneMedia.watch(context, media);
+        PhoneTexts.watch(context, texts);
+        PhoneCalls.watch(context, calls);
+    }
+
+    /** Whether Android allows "photos", "storage", "texts", "calls" or "wallpaper". */
+    static boolean allowed(String what) {
+        return PhoneFiles.allowed(context, what);
+    }
+
+    static void allow(String what) {
+        LumenActivity.allow(what);
+    }
+
+    /** Android may have allowed more, or less: what Lumen looks out for starts or stops. */
+    static native void accessChanged();
+
+    static String newDownload(String about) {
+        return PhoneFiles.create(context, about);
+    }
+
+    static String keepDownload(String uri) {
+        return PhoneFiles.keep(context, uri);
+    }
+
+    static void dropDownload(String uri) {
+        PhoneFiles.drop(context, uri);
+    }
+
+    static String roomIn(String path) {
+        return Long.toString(PhoneFiles.room(path));
+    }
+
+    static void transfer(long number, String pc, String name, boolean incoming, int percent, int state) {
+        PhoneFiles.transfer(context, number, pc, name, incoming, percent, state);
+    }
+
+    static String storagePlaces() {
+        return PhoneFiles.places(context);
+    }
+
+    static String photos(String before, String count) {
+        return PhoneFiles.photos(context, before, count);
+    }
+
+    static String openPhoto(String id) {
+        return PhoneFiles.open(context, id);
+    }
+
+    static byte[] thumbnail(String id, int side) {
+        return PhoneFiles.thumbnail(context, id, side);
+    }
+
+    static byte[] wallpaper(String number, int side) {
+        return PhoneWallpaper.picture(context, number, side);
+    }
+
+    /** The home screen has another wallpaper, or its colours changed. */
+    static native void wallpaperChanged();
+
+    static String conversations(String count) {
+        return PhoneTexts.conversations(context, count);
+    }
+
+    static String texts(String conversation, String before, String count) {
+        return PhoneTexts.texts(context, conversation, before, count);
+    }
+
+    static String sendText(String to, String text) {
+        return PhoneTexts.send(context, to, text);
+    }
+
+    static String people(String search) {
+        return PhoneTexts.people(context, search);
+    }
+
+    static void mediaDo(String player, String action, String at) {
+        PhoneMedia.act(player, action, Long.parseLong(at));
+    }
+
+    static void callDo(String action) {
+        PhoneCalls.act(context, action);
+    }
+
+    static void dial(String number) {
+        PhoneCalls.dial(context, number);
+    }
+
+    /** Opens a page a PC sent. */
+    static void openPage(String url, String pc) {
+        main.post(() -> PageOpener.open(context, url, pc));
+    }
+
+    static void openRemote(String pc) {
+        LumenActivity.openRemote(pc);
+    }
+
+    static native void mediaChanged(String json);
+
+    /** 1 while it rings, 2 in a call, 0 for neither. */
+    static native void callChanged(int state, String number, String name);
+
+    static native void textsChanged();
+
+    /** The linked PCs that open pages, or else take files, each as its ID and name on two lines. */
+    static native String[] pcsFor(boolean pages);
+
+    static native int linkedPcs();
+
+    /** Hands over open files for a PC: 1 when it was told, 0 when none is linked yet, -1 when Link is off. */
+    static native int filesShared(String pc, String[] names, long[] sizes, int[] files);
+
+    static native boolean isPage(String text);
+
+    static native void pageShared(String pc, String url);
+
+    /** Moves a PC's pointer, or turns its wheel. */
+    public static native void remoteMove(String pc, float dx, float dy, boolean scroll);
+
+    /** A key, a button, text, a command or a player's button for a PC, as the link writes it. */
+    public static native void remote(String pc, String json);
+
+    /** The PC's name, commands and player as JSON; null once it is away or takes no input from here. */
+    public static native String remoteState(String pc);
+
+    /** Text the person sends on purpose: how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
+    static native int textShared(String text, boolean sensitive);
+
+    /** The same for a picture's file. It doesn't wait for a PC: at 0 it went nowhere. */
+    static native int pictureShared(byte[] picture, boolean sensitive);
+
+    // The widgets and the Quick Settings tile.
+
+    /** What they show, in glance.rs's words, whenever it changed. Called on any thread. */
+    static void glance(boolean live, int viewers, boolean active, String title, String detail, String sharing, int sound, String soundDetail) {
+        Glance.set(new Glance(live, viewers, active, title, detail, sharing, sound, soundDetail));
+        main.post(() -> {
+            Widgets.refresh(context);
+            ShareTile.refresh();
+            TapActivity.refresh();
+        });
+    }
+
+    /** Asks Android to add the tile or a widget, by its number in Shortcut (ui/mod.rs). */
+    static void addShortcut(int shortcut) {
+        main.post(() -> {
+            if (shortcut == 0) {
+                ShareTile.add(context);
+            } else if (!Widgets.add(context, shortcut)) {
+                Toast.makeText(context, R.string.widget_add_yourself, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
 }

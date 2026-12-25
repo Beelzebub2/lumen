@@ -1,33 +1,29 @@
 package dev.lumen.screencast;
 
-import android.Manifest;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
-import android.media.projection.MediaProjectionConfig;
-import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.widget.Toast;
-import java.util.ArrayList;
-import java.util.List;
+import dev.lumen.screencast.remote.RemoteActivity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedDispatcher;
 
 /**
- * Lumen's only activity. NativeActivity hands its window and input to libLumen.so, which draws the whole UI.
+ * Lumen's own window. NativeActivity hands its window and input to libLumen.so, which draws the whole UI.
  * This class adds what NativeActivity lacks: the window runs edge to edge, and the space the system bars take is
- * passed to Rust, which keeps its controls out of it. It also asks Android for what only an activity can ask:
- * permissions and the screen capture consent.
+ * passed to Rust, which keeps its controls out of it.
  */
 public class LumenActivity extends NativeActivity {
 
-    private static final int CAPTURE = 1;
-    private static final int PERMISSIONS = 2;
     private static final int SCREENSHOTS = 3;
+    private static final int ACCESS = 4;
 
     private static volatile LumenActivity shown;
 
@@ -74,7 +70,56 @@ public class LumenActivity extends NativeActivity {
         shown = this;
         LinkService.syncIfNeeded(this);
         PhoneLink.reportStatus();
+        // The person may come from Android's settings.
+        Bridge.accessChanged();
         confirmUpdate();
+    }
+
+    static boolean inFront() {
+        return shown != null;
+    }
+
+    static void openRemote(String pc) {
+        LumenActivity activity = shown;
+        if (activity != null) activity.runOnUiThread(() -> activity.startActivity(RemoteActivity.open(activity, pc)));
+    }
+
+    /** Asks Android for what a PC may see: "photos", "storage", "texts", "calls" or "wallpaper". */
+    static void allow(String what) {
+        LumenActivity activity = shown;
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (what.equals("storage") && Build.VERSION.SDK_INT >= 30 || what.equals("wallpaper") && Build.VERSION.SDK_INT >= 33) {
+                activity.openStorageAccess();
+                return;
+            }
+            activity.requestPermissions(PhoneFiles.permissions(what), ACCESS);
+        });
+    }
+
+    /** Android's page with the switch for all files. */
+    private void openStorageAccess() {
+        Uri lumen = Uri.fromParts("package", getPackageName(), null);
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, lumen));
+        } catch (RuntimeException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (RuntimeException none) {
+                Bridge.openAppInfo();
+            }
+        }
+    }
+
+    /** After two refusals Android no longer asks, and only its page about Lumen is left. */
+    private void answered(String[] permissions, int[] results) {
+        Bridge.accessChanged();
+        boolean refused = false;
+        for (int index = 0; index < results.length; index++) {
+            if (results[index] == PackageManager.PERMISSION_GRANTED) return;
+            refused |= !shouldShowRequestPermissionRationale(permissions[index]);
+        }
+        if (refused) Bridge.openAppInfo();
     }
 
     /** Opens Android's confirmation for an update Lumen downloaded, once Lumen is in front. */
@@ -117,50 +162,18 @@ public class LumenActivity extends NativeActivity {
         if (activity != null) activity.runOnUiThread(() -> activity.moveTaskToBack(true));
     }
 
-    /**
-     * Starts sharing: asks for the notification and audio permissions the first time, then for Android's screen
-     * capture consent. False when Lumen isn't on screen to ask.
-     */
-    static boolean requestCapture(boolean sound) {
+    /** Starts sharing, through TapActivity, which asks Android. False when Lumen isn't on screen. */
+    static boolean requestCapture() {
         LumenActivity activity = shown;
         if (activity == null) return false;
-        activity.runOnUiThread(() -> activity.askPermissions(sound));
+        activity.runOnUiThread(() -> activity.startActivity(new Intent(activity, TapActivity.class).setAction(TapActivity.SHARE)));
         return true;
-    }
-
-    private void askPermissions(boolean sound) {
-        List<String> wanted = new ArrayList<>();
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            wanted.add(Manifest.permission.POST_NOTIFICATIONS);
-        }
-        if (sound && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            wanted.add(Manifest.permission.RECORD_AUDIO);
-        }
-        if (wanted.isEmpty()) {
-            askCapture();
-        } else {
-            requestPermissions(wanted.toArray(new String[0]), PERMISSIONS);
-        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        // Sharing works without either: no notification, or no sound.
-        if (requestCode == PERMISSIONS) askCapture();
-    }
-
-    private void askCapture() {
-        MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
-        // Lumen shares the whole screen: skip the single-app choice Android's dialog would start with.
-        Intent consent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-            : manager.createScreenCaptureIntent();
-        try {
-            startActivityForResult(consent, CAPTURE);
-        } catch (RuntimeException e) {
-            Bridge.captureFailed("Screen capture is not available on this phone.");
-        }
+        if (requestCode == ACCESS) answered(permissions, results);
     }
 
     static void chooseScreenshots() {
@@ -178,17 +191,8 @@ public class LumenActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == SCREENSHOTS) {
-            if (resultCode == RESULT_OK && data != null && !ScreenshotFolder.allow(this, data.getData())) {
-                Toast.makeText(this, R.string.pick_screenshots, Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
-        if (requestCode != CAPTURE) return;
-        if (resultCode == RESULT_OK && data != null) {
-            ShareService.start(this, resultCode, data);
-        } else {
-            Bridge.captureFailed(null);
+        if (requestCode == SCREENSHOTS && resultCode == RESULT_OK && data != null && !ScreenshotFolder.allow(this, data.getData())) {
+            Toast.makeText(this, R.string.pick_screenshots, Toast.LENGTH_LONG).show();
         }
     }
 

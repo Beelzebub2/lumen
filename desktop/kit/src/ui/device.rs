@@ -1,8 +1,10 @@
-//! Draws a phone as it looks: its own proportions, corners and camera, and the colours of its wallpaper. The phone
-//! knows what those are, and tells the PC when it links. For one that has not, its model or name tells the shape.
+//! Draws a phone as it looks: its own proportions, corners and camera, and its wallpaper, or else the colours of it. The
+//! phone knows what those are, and tells the PC when it links. For one that has not, its model or name tells the shape.
 
-use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::epaint::RectShape;
+use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
 
+use super::sky::{self, Sky};
 use super::theme::*;
 use super::widgets::{self, mix};
 
@@ -19,6 +21,15 @@ pub struct Seen<'a> {
     pub colors: &'a [u32],
 }
 
+/// A phone's wallpaper itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Picture {
+    pub texture: TextureId,
+    pub size: Vec2,
+    /// How far it has come in over the colours, from 0 to 1.
+    pub there: f32,
+}
+
 /// What the drawing needs to know about a phone. Lengths are in widths of its screen.
 pub struct Device {
     /// How tall the screen is.
@@ -32,6 +43,8 @@ pub struct Device {
     cameras: Vec<Rect>,
     /// The wallpaper's colours from top to bottom, when the phone said.
     wallpaper: Option<[Color32; 3]>,
+    /// The wallpaper itself, when the phone shows it.
+    picture: Option<Picture>,
 }
 
 /// What it takes to draw a phone elsewhere, such as in the Start menu. Lengths are in widths of its screen.
@@ -71,11 +84,7 @@ impl Device {
             let on_screen = Rect::from_min_max(Pos2::ZERO, pos2(1.0, tall / across));
             (rect.is_positive() && on_screen.contains_rect(rect) && rect.area() < 0.25).then_some(rect)
         };
-        let color = |index: usize| look.colors.get(index).map(|rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8));
-        let wallpaper = color(0).map(|first| {
-            let second = color(1).unwrap_or(mix(first, Color32::BLACK, 0.3));
-            [first, second, color(2).unwrap_or(mix(second, Color32::BLACK, 0.4))]
-        });
+        let wallpaper = sky::wallpaper(look.colors);
         let corner = look.corner.map_or(corner, |radius| (radius as f32 / across).min(0.25));
         let cameras = look.cutouts.iter().copied().filter_map(camera).collect();
         Some(Device { wallpaper, ..Device::shaped(tall / across, corner, cameras) })
@@ -111,7 +120,17 @@ impl Device {
             // The camera sits above the screen: the older the shape, the more room there is.
             (0.035, (0.155 + (2.056 - height) * 0.27).clamp(0.13, 0.25))
         };
-        Device { height, corner, side, ends, cameras, wallpaper: None }
+        Device { height, corner, side, ends, cameras, wallpaper: None, picture: None }
+    }
+
+    /// The phone with its wallpaper on its screen.
+    pub fn with_picture(self, picture: Option<Picture>) -> Device {
+        Device { picture, ..self }
+    }
+
+    /// The light its wallpaper gives.
+    pub fn sky(&self) -> Sky {
+        Sky::new(self.wallpaper)
     }
 
     fn is_tablet(&self) -> bool {
@@ -195,8 +214,15 @@ impl Device {
                 mix(middle, bottom, smooth(at - 1.0))
             }
         });
+        let rounded = CornerRadius::same((self.corner * unit).round() as u8);
+        if let Some(picture) = &self.picture {
+            // As dark as the colours are while the phone is away.
+            let bright = Color32::from_gray((255.0 * (0.58 + 0.42 * lit.clamp(0.0, 1.0))) as u8);
+            painter.add(RectShape::filled(screen, rounded, bright.gamma_multiply(picture.there)).with_texture(picture.texture, covering(picture.size, screen.size())));
+            painter.rect_filled(screen, rounded, Color32::WHITE.gamma_multiply(0.18 * (lit - 1.0).clamp(0.0, 1.0) * picture.there));
+        }
         // Smooths the screen's edge.
-        painter.rect_stroke(screen, CornerRadius::same((self.corner * unit).round() as u8), Stroke::new(1.0, Color32::from_rgb(0x08, 0x08, 0x07)), StrokeKind::Middle);
+        painter.rect_stroke(screen, rounded, Stroke::new(1.0, Color32::from_rgb(0x08, 0x08, 0x07)), StrokeKind::Middle);
         painter.rect_stroke(body, corner, Stroke::new(1.3, metal), StrokeKind::Outside);
 
         for camera in &self.cameras {
@@ -241,6 +267,12 @@ impl Device {
     }
 }
 
+/// The part of a picture of `size` that fills `room`: the middle, without what does not fit.
+pub fn covering(size: Vec2, room: Vec2) -> Rect {
+    let scale = (room.x / size.x.max(1.0)).max(room.y / size.y.max(1.0));
+    Rect::from_center_size(pos2(0.5, 0.5), vec2(room.x / (size.x * scale), room.y / (size.y * scale)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +298,15 @@ mod tests {
         let lens = outline.cameras[0];
         assert!(close(lens.width(), 0.075) && close(lens.height(), 0.075) && close(lens.center().x, 0.5));
         assert!(outline.round > outline.corner && close(outline.height, 2.167));
+    }
+
+    #[test]
+    fn a_wallpaper_fills_the_screen() {
+        // One that is wider, for the home screens beside this one, loses its sides.
+        let wide = covering(vec2(200.0, 200.0), vec2(50.0, 100.0));
+        assert!(close(wide.width(), 0.5) && close(wide.height(), 1.0) && close(wide.center().x, 0.5));
+        let tall = covering(vec2(100.0, 400.0), vec2(50.0, 100.0));
+        assert!(close(tall.width(), 1.0) && close(tall.height(), 0.5));
     }
 
     #[test]

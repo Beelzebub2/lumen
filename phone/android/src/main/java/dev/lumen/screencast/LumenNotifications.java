@@ -54,6 +54,7 @@ public class LumenNotifications extends NotificationListenerService {
     public void onListenerConnected() {
         connected = this;
         LinkService.syncIfNeeded(this);
+        PhoneMedia.refresh();
         Log.i(TAG, "Reading notifications");
     }
 

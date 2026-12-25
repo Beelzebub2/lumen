@@ -1,6 +1,7 @@
 //! Linked PCs (`/link`): after the handshake (see lumen-link), the phone sends its notifications, what is
-//! copied on it, its battery and Do Not Disturb, and takes the PC's copies, its answers to notifications and
-//! its request to ring. Each PC first says what it wants; settings on the phone decide what may go at all.
+//! copied on it, its battery and Do Not Disturb, what plays on it and who calls, and takes the PC's copies, its answers
+//! to notifications and calls, and its request to ring. Each PC first says what it wants; settings on the phone decide
+//! what may go at all. What is large or asked for goes over a connection of its own (see `shelf`).
 
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -12,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
-use lumen_link::message::{features, Clip, Look, Wants};
+use lumen_link::message::{features, page, CallAction, Clip, Look, MediaAction, Wants};
 use lumen_link::{Action, Hand, Hello, Message, PhoneHandshake, Status};
 use tokio::sync::{broadcast, oneshot};
 use tokio_tungstenite::tungstenite::Message as Frame;
@@ -23,7 +24,8 @@ use crate::jvm;
 use crate::privacy::{self, Posted};
 use crate::server::Socket;
 use crate::signal::now_ms;
-use crate::speaker;
+use crate::store::Settings;
+use crate::{speaker, touch};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -47,7 +49,7 @@ fn should_skip_incoming_echo(state: &mut core::LinkState, h: u64) -> bool {
     false
 }
 
-fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool, settings: &crate::store::Settings) -> Option<Clip> {
+fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool, settings: &Settings) -> Option<Clip> {
     let (at, clip, _) = state.pending_clip.as_ref()?;
     if !settings.sends_copy(clip.sensitive) || now.saturating_duration_since(*at) >= PENDING_CLIP_TTL {
         state.pending_clip = None;
@@ -107,7 +109,7 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         let _ = old_tx.send(());
         old_id
     });
-    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), plays: false, copies: false, pictures: false };
+    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), ..LinkedPc::default() };
     core.change(|state| {
         if let Some(old_id) = old_id {
             state.linked.retain(|existing| existing.link != old_id);
@@ -125,6 +127,9 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         pc: pc_id.clone(),
         name: name.clone(),
         wants: Wants::default(),
+        can: BTreeSet::new(),
+        said: Vec::new(),
+        look: None,
         icons_sent: BTreeSet::new(),
         last_sent: tokio::time::Instant::now(),
     };
@@ -183,6 +188,12 @@ struct Link<'a> {
     pc: String,
     name: String,
     wants: Wants,
+    /// What it can do.
+    can: BTreeSet<String>,
+    /// What it was told this phone can do.
+    said: Vec<&'static str>,
+    /// What it was told this phone looks like.
+    look: Option<Look>,
     /// Apps whose icon this PC has.
     icons_sent: BTreeSet<String>,
     last_sent: tokio::time::Instant,
@@ -197,9 +208,14 @@ struct Turned {
     look: Look,
 }
 
-/// What this phone looks like, as Android tells it.
+/// What this phone looks like, as Android tells it. The wallpaper's number is there when Android lets Lumen read it.
 pub fn look() -> Option<Look> {
     jvm::call_string("look", "()Ljava/lang/String;", &[]).and_then(|look| upright(&look))
+}
+
+/// The look that PCs are told: without the wallpaper's number unless the person shows them the wallpaper.
+fn told(look: Look, settings: &Settings) -> Look {
+    Look { wallpaper: look.wallpaper.filter(|_| settings.wallpaper), ..look }
 }
 
 /// The phone's look as the PC draws it: turned back upright.
@@ -221,25 +237,10 @@ fn upright(json: &str) -> Option<Look> {
 
 impl Link<'_> {
     async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>, mut cancel: oneshot::Receiver<()>) -> Result<(), String> {
-        let settings = core.store.get();
-        let mut can = vec![features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS];
-        if settings.ring {
-            can.push(features::RING);
-        }
-        if settings.speaker {
-            can.extend([features::SPEAKER, features::SURROUND]);
-        }
-        let hello = Hello {
-            name: core.name.clone(),
-            model: jvm::call_string("model", "()Ljava/lang/String;", &[]).unwrap_or_default(),
-            system: jvm::call_string("system", "()Ljava/lang/String;", &[]).unwrap_or_default(),
-            app: env!("CARGO_PKG_VERSION").into(),
-            features: can.into_iter().map(String::from).collect(),
-            look: look(),
-        };
-        self.send(&Message::Hello(hello)).await?;
+        self.hello(core).await?;
         let mut changes = core.watch_settings();
         let mut network = core.watch_network();
+        let mut looks = core.watch_look();
         let mut last_heard = tokio::time::Instant::now();
         let mut awaiting_pong: Option<tokio::time::Instant> = None;
         loop {
@@ -274,7 +275,9 @@ impl Link<'_> {
                     if !settings.speaker && core.state().speaker.is_some_and(|speaker| speaker.pc == self.pc) {
                         speaker::stop(core);
                     }
+                    self.hello_anew(core, &settings).await?;
                 }
+                Ok(()) = looks.changed() => self.hello_anew(core, &core.store.get()).await?,
                 Ok(()) = network.changed() => {
                     self.send(&Message::Ping).await?;
                     let deadline = self.last_sent + NETWORK_PROBE_TIMEOUT;
@@ -297,6 +300,60 @@ impl Link<'_> {
         }
     }
 
+    /// Tells the PC about this phone, first and when what it may do changes.
+    async fn hello(&mut self, core: &Core) -> Result<(), String> {
+        let settings = core.store.get();
+        self.said = settings.features();
+        self.look = look().map(|look| told(look, &settings));
+        let hello = Hello {
+            name: core.name.clone(),
+            model: jvm::call_string("model", "()Ljava/lang/String;", &[]).unwrap_or_default(),
+            system: jvm::call_string("system", "()Ljava/lang/String;", &[]).unwrap_or_default(),
+            app: env!("CARGO_PKG_VERSION").into(),
+            features: self.said.iter().map(|feature| feature.to_string()).collect(),
+            look: self.look.clone(),
+        };
+        self.send(&Message::Hello(hello)).await
+    }
+
+    /// Says hello again if this phone can do something else now, or looks different.
+    async fn hello_anew(&mut self, core: &Core, settings: &Settings) -> Result<(), String> {
+        let looks_different = look().is_some_and(|look| self.look.as_ref() != Some(&told(look, settings)));
+        if settings.features() == self.said && !looks_different {
+            return Ok(());
+        }
+        let before = self.said.clone();
+        self.hello(core).await?;
+        self.catch_up(core, |feature| !before.contains(&feature)).await
+    }
+
+    /// Whether both sides do this now.
+    fn both(&self, feature: &str) -> bool {
+        self.can.contains(feature) && self.said.contains(&feature)
+    }
+
+    /// Sends what goes on already, for what this PC only now can or may know.
+    async fn catch_up(&mut self, core: &Core, new: impl Fn(&str) -> bool) -> Result<(), String> {
+        if new(features::MEDIA) && self.both(features::MEDIA) {
+            if let Some((_, media)) = core.link_state().media.filter(|(_, media)| !media.players.is_empty()) {
+                self.send(&Message::Media(media)).await?;
+            }
+        }
+        if new(features::CALLS) && self.both(features::CALLS) {
+            let call = core.link_state().call;
+            if call.state != Default::default() {
+                self.send(&Message::Call(call)).await?;
+            }
+        }
+        if new(features::FILES) && self.can.contains(features::FILES) {
+            let waiting = core.link_state_mut(|state| state.shared_files.take());
+            if let Some((_, files)) = waiting.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
+                self.send(&Message::Offer { files }).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// What the PC sent.
     async fn take(&mut self, message: Message, core: &'static Core) -> Result<(), String> {
         let settings = core.store.get();
@@ -312,9 +369,9 @@ impl Link<'_> {
                 }
                 if first && wants.clipboard {
                     let shared = core.link_state_mut(|state| state.shared.take());
-                    if let Some((when, text)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
+                    if let Some((when, clip)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
-                        self.send(&Message::Clip(Clip::text(text, false))).await?;
+                        self.send(&Message::Clip(clip)).await?;
                     } else {
                         let takes_pictures = self.takes_pictures(core);
                         let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures, &settings));
@@ -344,7 +401,18 @@ impl Link<'_> {
                 self.know(core, |linked| {
                     linked.plays = hello.can(features::SPEAKER);
                     linked.pictures = pictures;
+                    linked.files = hello.can(features::FILES);
+                    linked.links = hello.can(features::LINKS);
+                    linked.remote = hello.can(features::REMOTE);
+                    if !linked.remote {
+                        linked.commands.clear();
+                    }
+                    if !hello.can(features::MEDIA) {
+                        linked.media = Default::default();
+                    }
                 });
+                let before = std::mem::replace(&mut self.can, hello.features.into_iter().collect());
+                self.catch_up(core, |feature| !before.contains(feature)).await?;
                 if self.wants.clipboard && pictures {
                     let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
                     if let Some(clip) = pending {
@@ -363,6 +431,40 @@ impl Link<'_> {
                 if let Some(packet) = lumen_link::message::base64::decode(&data) {
                     speaker::push(self.id, channels, &packet);
                 }
+            }
+            Message::OpenLink { url } if settings.open_links => {
+                if let Some(url) = page(&url) {
+                    jvm::tell("openPage", &[url, &self.name]);
+                }
+            }
+            Message::Media(media) if self.can.contains(features::MEDIA) => self.know(core, |linked| linked.media = media),
+            Message::MediaDo { player, action, at } if settings.media => {
+                let action = match action {
+                    MediaAction::Play => "play",
+                    MediaAction::Pause => "pause",
+                    MediaAction::Next => "next",
+                    MediaAction::Previous => "previous",
+                    MediaAction::Seek if at.is_some() => "seek",
+                    _ => return Ok(()),
+                };
+                jvm::tell("mediaDo", &[&player, action, &at.unwrap_or(0).to_string()]);
+            }
+            Message::CallDo { action } if settings.calls => {
+                let action = match action {
+                    CallAction::Answer => "answer",
+                    CallAction::End => "end",
+                    CallAction::Silence => "silence",
+                    CallAction::Unknown => return Ok(()),
+                };
+                jvm::tell("callDo", &[action]);
+            }
+            Message::Dial { number } if settings.calls => {
+                if let Some(number) = touch::callable(&number) {
+                    jvm::tell("dial", &[&number]);
+                }
+            }
+            Message::Commands { commands } if self.can.contains(features::REMOTE) => {
+                self.know(core, |linked| linked.commands = commands.into_iter().take(50).collect());
             }
             Message::Ping => self.send(&Message::Pong).await?,
             _ => {}
@@ -405,6 +507,13 @@ impl Link<'_> {
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
             Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
+            Message::Media(_) if self.both(features::MEDIA) => self.send(&message).await,
+            Message::Call(_) if self.both(features::CALLS) => self.send(&message).await,
+            Message::TextsChanged if self.both(features::TEXTS) => self.send(&message).await,
+            Message::Offer { .. } if self.can.contains(features::FILES) => self.send(&message).await,
+            Message::OpenLink { .. } if self.can.contains(features::LINKS) => self.send(&message).await,
+            Message::MediaDo { .. } if self.can.contains(features::MEDIA) => self.send(&message).await,
+            Message::Remote(_) | Message::Run { .. } if self.can.contains(features::REMOTE) => self.send(&message).await,
             _ => Ok(()),
         }
     }
@@ -699,10 +808,10 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
     sent.and_then(|names| env.new_string(names).ok()).unwrap_or_default()
 }
 
-/// Text from the share sheet's "Send to PC". Returns how many PCs it went to: -1 when Link is off, 0 when no PC
-/// is linked (the next one to link within 30 seconds gets it).
+/// Text the person sends on purpose, from the share sheet's "Send to PC" or a widget. Returns how many PCs it went to:
+/// -1 when Link is off, 0 when no PC is linked (the next one to link within 30 seconds gets it).
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, _class: JClass, text: JString) -> jint {
+extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, _class: JClass, text: JString, sensitive: jboolean) -> jint {
     let Some(core) = core::get() else { return -1 };
     let text = string(&mut env, &text);
     if !core.store.get().link {
@@ -711,12 +820,26 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, 
     if text.trim().is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
         return 0;
     }
+    let clip = Clip::text(text, sensitive != 0);
     let linked = core.state().linked.len();
     if linked == 0 {
-        core.link_state_mut(|state| state.shared = Some((Instant::now(), text)));
+        core.link_state_mut(|state| state.shared = Some((Instant::now(), clip)));
         return 0;
     }
-    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(Clip::text(text, false))) });
+    let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(clip)) });
+    linked as jint
+}
+
+/// A picture's file the person sends on purpose. Returns how many PCs it went to: -1 when Link is off, 0 when none
+/// that takes pictures is linked. It doesn't wait for one.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_pictureShared(env: JNIEnv, _class: JClass, picture: JByteArray, sensitive: jboolean) -> jint {
+    let Some(core) = core::get().filter(|core| core.store.get().link) else { return -1 };
+    let Some(clip) = env.convert_byte_array(&picture).ok().and_then(|file| Clip::picture(&file, sensitive != 0)) else { return 0 };
+    let linked = core.state().linked.iter().filter(|linked| linked.pictures).count();
+    if linked > 0 {
+        let _ = core.link_out.send(Out { shared: true, ..Out::new(Message::Clip(clip)) });
+    }
     linked as jint
 }
 
@@ -727,13 +850,20 @@ mod tests {
     #[test]
     fn a_turned_phone_still_looks_upright() {
         // A 1080 by 2400 screen with its camera 100 from the left and 30 from the top, 60 wide and 80 tall.
-        let expected = Look { width: 1080, height: 2400, corner: Some(90), cutouts: vec![[100, 30, 160, 110]], colors: vec![0xffb547] };
+        let expected = Look { width: 1080, height: 2400, corner: Some(90), cutouts: vec![[100, 30, 160, 110]], colors: vec![0xffb547], wallpaper: None };
         for (turn, width, height, camera) in
             [(0, 1080, 2400, "100,30,160,110"), (1, 2400, 1080, "30,920,110,980"), (2, 1080, 2400, "920,2290,980,2370"), (3, 2400, 1080, "2290,100,2370,160")]
         {
             let json = format!(r#"{{"width":{width},"height":{height},"turn":{turn},"corner":90,"cutouts":[[{camera}]],"colors":[16758087]}}"#);
             assert_eq!(upright(&json), Some(expected.clone()), "turned {turn} times");
         }
+    }
+
+    #[test]
+    fn the_wallpaper_stays_here_until_the_person_shows_it() {
+        let look = upright(r#"{"width":1080,"height":2220,"turn":0,"cutouts":[],"colors":[],"wallpaper":7}"#).unwrap();
+        assert_eq!(told(look.clone(), &Settings::default()).wallpaper, None);
+        assert_eq!(told(look, &Settings { wallpaper: true, ..Settings::default() }).wallpaper, Some(7));
     }
 
     #[test]
@@ -745,7 +875,7 @@ mod tests {
 
     #[test]
     fn service_notice_reflects_links_and_network() {
-        let pc = |name: &str| LinkedPc { link: 1, pc: name.into(), name: name.into(), plays: false, copies: false, pictures: false };
+        let pc = |name: &str| LinkedPc { link: 1, pc: name.into(), name: name.into(), ..LinkedPc::default() };
         assert_eq!(service_notice(&[], false), ("Ready to link".into(), "Waiting for Wi-Fi".into()));
         assert_eq!(service_notice(&[], true), ("Ready to link".into(), "Waiting for your PC on Wi-Fi".into()));
         assert_eq!(service_notice(&[pc("Desk")], true), ("Linked with Desk".into(), "Connected on Wi-Fi".into()));

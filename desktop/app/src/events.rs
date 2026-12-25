@@ -53,4 +53,6 @@ pub struct Shown<'a> {
     /// The phone's buttons: (title, takes typed text).
     pub actions: Vec<(&'a str, bool)>,
     pub sound: bool,
+    /// It stays until the person does something with it, or Lumen takes it away.
+    pub stays: bool,
 }

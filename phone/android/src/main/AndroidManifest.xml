@@ -34,12 +34,50 @@
     <!-- Being found by PCs on the local network. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- What linked PCs may see of this phone. Each is asked for only when the person turns it on in Lumen, and off
+         until then: photos, all files, text messages, calls, and the wallpaper, which Android 13 and later only let an
+         app read that may manage all files. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+
+    <!-- Tablets without a SIM run Lumen too. -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
     <!-- Android 11 and later hide other apps from an app. Lumen lists the ones with an icon in the launcher, for the
          person to choose whose notifications go to their PCs. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Whether an app opens a file that came from a PC. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <!-- Whether the wallpaper is a live one, which has no picture to show on a PC. -->
+        <intent>
+            <action android:name="android.service.wallpaper.WallpaperService" />
         </intent>
     </queries>
 
@@ -54,6 +92,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Lumen">
 
@@ -68,6 +107,11 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="lumen" />
+            <!-- Holding the Quick Settings tile. -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- What launchers open. Lumen 1.3 and older had a MainActivity: keeping its name keeps the icon where the
@@ -84,6 +128,69 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Taps on the widgets and the tile that take an activity. It is invisible, and in a task of its own, so Lumen's
+             window stays where it is. -->
+        <activity
+            android:name=".TapActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Lumen.Tap" />
+
+        <!-- Lumen in Quick Settings: go live and stop. -->
+        <service
+            android:name=".ShareTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_lumen"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- The home screen widgets. Placed ones are known by these names: keep them. -->
+        <receiver
+            android:name=".Widgets$Pc"
+            android:exported="false"
+            android:label="@string/widget_pc">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_pc" />
+        </receiver>
+        <receiver
+            android:name=".Widgets$Share"
+            android:exported="false"
+            android:label="@string/widget_go_live">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_share" />
+        </receiver>
+        <receiver
+            android:name=".Widgets$Sound"
+            android:exported="false"
+            android:label="@string/widget_sound">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_sound" />
+        </receiver>
+        <receiver
+            android:name=".Widgets$Stop"
+            android:exported="false" />
 
         <!-- The screen a PC sends to this phone, full screen. -->
         <activity
@@ -145,7 +252,15 @@
             </intent-filter>
         </receiver>
 
-        <!-- "Send to PC" in the share sheet: shared text goes to the linked PCs. -->
+        <!-- This phone as a PC's mouse and keyboard. -->
+        <activity
+            android:name=".remote.RemoteActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:label="@string/remote_label"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- "Send to PC" in the share sheet: shared text, links and files go to the linked PCs. -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
@@ -157,7 +272,12 @@
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 

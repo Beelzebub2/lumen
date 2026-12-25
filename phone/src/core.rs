@@ -8,10 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use lumen_link::message::{Call, Command, Media, Offered};
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::encoder::Frame;
+use crate::peer::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;
@@ -47,6 +48,8 @@ pub struct Core {
     settings_changed: watch::Sender<u64>,
     /// Counts network changes reported by Android, so active links probe immediately.
     network_epoch: watch::Sender<u64>,
+    /// Counts when this phone may look different: another wallpaper, or one that PCs may now see.
+    look_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -87,7 +90,7 @@ pub struct SpeakerPc {
     pub speaking: Speaking,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LinkedPc {
     /// This link's own number.
     pub link: u64,
@@ -100,6 +103,16 @@ pub struct LinkedPc {
     pub copies: bool,
     /// It takes copied pictures, not only text.
     pub pictures: bool,
+    /// It takes files sent from this phone.
+    pub files: bool,
+    /// It opens web pages sent from this phone.
+    pub links: bool,
+    /// It lets this phone be its mouse and keyboard.
+    pub remote: bool,
+    /// What the person set up there for this phone to run.
+    pub commands: Vec<Command>,
+    /// What plays there.
+    pub media: Media,
 }
 
 /// Something for linked PCs.
@@ -128,12 +141,18 @@ pub struct LinkState {
     pub last_clip_hash: Option<u64>,
     /// Most recent copy queued while no PC was linked, kept briefly in memory for the next reconnect.
     pub pending_clip: Option<(Instant, lumen_link::message::Clip, u64)>,
-    /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
-    pub shared: Option<(Instant, String)>,
+    /// Text the person sent on purpose while no PC was linked, and when: the next PC to link gets it, for a while.
+    pub shared: Option<(Instant, lumen_link::message::Clip)>,
     /// Last notification sent to Android's LinkService, to avoid redundant JNI calls.
     pub service_notice: Option<(bool, String, String)>,
     /// Port currently announced over mDNS, or `None` when not announced.
     pub announced: Option<u16>,
+    /// What plays on this phone, and when Android said so.
+    pub media: Option<(Instant, Media)>,
+    /// The call this phone is in, or that rings.
+    pub call: Call,
+    /// Files sent to "Send to PC" while no PC was linked, and when: the next PC to link gets them, for a while.
+    pub shared_files: Option<(Instant, Vec<Offered>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,11 +188,12 @@ pub fn start(files: PathBuf, name: String) {
         sound: broadcast::channel(50).0,
         control: watch::channel(Control::Setup).0,
         to_viewer: broadcast::channel(32).0,
-        link_out: broadcast::channel(64).0,
+        link_out: broadcast::channel(256).0,
         link_cancels: Mutex::new(HashMap::new()),
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
         network_epoch: watch::channel(0).0,
+        look_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -182,7 +202,10 @@ pub fn start(files: PathBuf, name: String) {
     }
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
+    crate::shelf::watch(&core.store.get());
     crate::link::sync_service(core);
+    core.on_change(move || crate::widgets::refresh(core));
+    crate::widgets::refresh(core);
     log::info!("Core started for {}", core.name);
 }
 
@@ -256,6 +279,7 @@ impl Core {
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
         crate::link::sync_service(self);
+        crate::shelf::watch(&settings);
         self.sync_announcement(false);
         self.notify();
     }
@@ -273,6 +297,14 @@ impl Core {
         self.network_epoch.send_modify(|count| *count += 1);
         crate::link::sync_service(self);
         self.notify();
+    }
+
+    pub fn watch_look(&self) -> watch::Receiver<u64> {
+        self.look_epoch.subscribe()
+    }
+
+    pub fn look_changed(&self) {
+        self.look_epoch.send_modify(|count| *count += 1);
     }
 
     pub fn sharing(&self) -> bool {
