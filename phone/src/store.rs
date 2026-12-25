@@ -318,15 +318,20 @@ impl Store {
         let path = dir.join("settings.json");
         let (loaded, legacy) = match std::fs::read(&path) {
             Ok(bytes) => match bytes.strip_prefix(MAGIC) {
-                Some(encrypted) => (protect(encrypted, false).and_then(|data| serde_json::from_slice(&data).ok()), false),
-                None => (serde_json::from_slice(&bytes).ok(), true),
+                Some(sealed) => (unseal(sealed).and_then(|data| parse(&data)), false),
+                None => (parse(&bytes), true),
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Some(Settings::default()), false),
-            Err(_) => (None, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Ok(Settings::default()), false),
+            Err(_) => (Err(Unread::NotNow), false),
         };
-        let locked = loaded.is_none();
-        let mut settings = loaded.unwrap_or_else(|| {
-            log::error!("Settings unavailable. Leaving the original file intact.");
+        let locked = matches!(loaded, Err(Unread::NotNow));
+        let mut settings = loaded.unwrap_or_else(|why| {
+            if why == Unread::Lost {
+                log::error!("The settings can't be read any more. Setting them aside and starting anew.");
+                let _ = std::fs::rename(&path, path.with_extension("damaged"));
+            } else {
+                log::error!("Settings unavailable. Leaving the original file intact.");
+            }
             Settings { imported: true, ..Default::default() }
         });
         let changed = settings.complete() || legacy;
@@ -372,7 +377,7 @@ impl Store {
     fn save(&self, settings: &Settings) {
         if self.locked { return; }
         let Ok(plain) = serde_json::to_vec(settings) else { return };
-        let Some(sealed) = protect(&plain, true) else {
+        let Some(sealed) = seal(&plain) else {
             log::error!("Could not protect settings");
             return;
         };
@@ -387,22 +392,47 @@ impl Store {
 
 const MAGIC: &[u8] = b"LUMEN-KEYSTORE-1\0";
 
+/// Why the settings that are there can't be read.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// The file is damaged, or the key it was sealed with is gone. No later try can read it.
+    Lost,
+    /// The phone doesn't give them out right now, as can happen just after it starts.
+    NotNow,
+}
+
+fn parse(json: &[u8]) -> Result<Settings, Unread> {
+    serde_json::from_slice(json).map_err(|_| Unread::Lost)
+}
+
+fn seal(plain: &[u8]) -> Option<Vec<u8>> {
+    protect(plain, true).flatten()
+}
+
+fn unseal(sealed: &[u8]) -> Result<Vec<u8>, Unread> {
+    protect(sealed, false).ok_or(Unread::NotNow)?.ok_or(Unread::Lost)
+}
+
+/// None when Android's Keystore doesn't answer, and None inside when it can never open `input`.
 #[cfg(target_os = "android")]
-fn protect(input: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+fn protect(input: &[u8], encrypt: bool) -> Option<Option<Vec<u8>>> {
     use jni::objects::{JByteArray, JValue};
     crate::jvm::with_env(|env| {
         let class = crate::jvm::bridge(env)?;
         let bytes = env.byte_array_from_slice(input)?;
         let result = env.call_static_method(class, "protect", "([BZ)[B", &[JValue::Object(&bytes), JValue::Bool(encrypt as u8)])?.l()?;
-        env.convert_byte_array(JByteArray::from(result))
+        if result.is_null() {
+            return Ok(None);
+        }
+        env.convert_byte_array(JByteArray::from(result)).map(Some)
     })
 }
 
 // The host runs the store's migration tests without an Android VM.
 #[cfg(all(test, not(target_os = "android")))]
-fn protect(input: &[u8], _: bool) -> Option<Vec<u8>> { Some(input.to_vec()) }
+fn protect(input: &[u8], _: bool) -> Option<Option<Vec<u8>>> { Some(Some(input.to_vec())) }
 #[cfg(all(not(test), not(target_os = "android")))]
-fn protect(_: &[u8], _: bool) -> Option<Vec<u8>> { None }
+fn protect(_: &[u8], _: bool) -> Option<Option<Vec<u8>>> { None }
 
 pub fn is_pin(text: &str) -> bool {
     text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -471,6 +501,21 @@ mod tests {
         store.update(|settings| settings.sound = false);
         assert!(!Store::open(&dir).get().sound);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_not_in_the_way() {
+        let dir = std::env::temp_dir().join(format!("lumen-phone-damaged-{}", std::process::id()));
+        for damaged in [&b"half a"[..], b"", b"LUMEN-KEYSTORE-1\0half a"] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), damaged).unwrap();
+            let store = Store::open(&dir);
+            store.update(|settings| settings.sound = false);
+            assert_eq!(Store::open(&dir).get(), store.get(), "what the person sets from now on is kept");
+            assert!(!store.get().sound);
+            assert_eq!(std::fs::read(dir.join("settings.damaged")).unwrap(), damaged);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

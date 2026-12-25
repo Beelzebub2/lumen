@@ -50,7 +50,7 @@ Everything between the two devices is encrypted from one to the other, video inc
 
 1. From the repository root, build the image with `docker build -t lumen-relay:phase1 -f relay/Dockerfile .`. The example targets Linux x86-64.
 2. Create `/var/lib/lumen-relay` with owner 65532 and mode 0700. Create `/etc/lumen-relay` as root with mode 0700 and a mode 0600 file named `relay.env` inside it. Set `LUMEN_LISTEN=0.0.0.0:18210`, `LUMEN_HEALTH=0.0.0.0:18211` and `LUMEN_DB=/var/lib/lumen-relay/state.db` for the container.
-3. For screen sharing, add `LUMEN_VIDEO_LISTEN=0.0.0.0:18212` and open UDP port 18212 in the firewall. This port has to be reached directly: a web proxy doesn't carry it. If the outside port differs, set `LUMEN_VIDEO_PORT` to it. Without `LUMEN_VIDEO_LISTEN` the port stays closed and screens are shared at home only.
+3. For screen sharing, add `LUMEN_VIDEO_LISTEN=0.0.0.0:18212` and open UDP port 18212 in the firewall. This port has to be reached directly: a web proxy doesn't carry it. Docker opens it past `ufw`, but not in a firewall of your hosting provider. If the outside port differs, set `LUMEN_VIDEO_PORT` to it. Without `LUMEN_VIDEO_LISTEN` the port stays closed and screens are shared at home only.
 4. For GitHub sign-in, register an OAuth app on GitHub, turn on **Enable Device Flow** and set `LUMEN_GITHUB_CLIENT_ID` to its client ID. It needs no client secret. Without it, devices join with codes from the command line only.
 5. Set `RELAY_NETWORK` to a dedicated Docker network shared only with your TLS reverse proxy. Run `docker compose -f relay/compose.yml up -d`. Check `http://127.0.0.1:18211/health` and `/metrics` from the host.
 6. Point a DNS record at the proxy. Use a valid certificate and TLS 1.3. Only forward WebSocket upgrades for the paths below. Overwrite the client IP header and restrict upstream access to trusted processes. Suppress request headers, query strings and bodies in logs. A Caddy example follows.
@@ -74,6 +74,7 @@ relay.example.org {
 
 7. For CrowdSec, install the three files from `relay/crowdsec` under `acquis.d`, `parsers/s01-parse` and `scenarios` respectively, each named `lumen-relay.yaml`. Validate with `crowdsec -t`, reload and check acquisition metrics. The parser expects the Docker log message without a timestamp prefix.
 8. Back up the access database with SQLite's online backup API. Protect backups like the live database. Restoring an older copy can restore revoked access, so reconcile revocations before accepting traffic.
+9. To update, build the new image, run `docker stop lumen-relay` and copy the whole folder `/var/lib/lumen-relay`: the newest changes can be in `state.db-wal`, and `account.key` belongs to the database. Then run `docker compose -f relay/compose.yml up -d` again. Devices stay enrolled. Check that your proxy forwards every path above: a server from before GitHub sign-in had no `/v1/signin`. To go back to an older version, put its image and the copied folder back together, because an older relay can't add devices to a newer database.
 
 Each limit is a setting in `relay.env`, a whole number:
 
@@ -90,7 +91,7 @@ Each limit is a setting in `relay.env`, a whole number:
 
 ## How it works
 
-Each device has an Ed25519 key for one pairing and one server, and proves it at every connection. Over that connection the phone and the PC make fresh X25519 keys, bound to the key they share since pairing, and encrypt with ChaCha20-Poly1305, one key for each direction. They reconnect for fresh keys after 24 hours or 2²⁴ frames. A frame starts with a byte for its kind, a message or sound, which is also inside the encrypted part. The settings on both devices are sealed with DPAPI on Windows and an Android Keystore key on Android; older versions of Lumen can't read them.
+Each device has an Ed25519 key for one pairing and one server, and proves it at every connection. Over that connection the phone and the PC make fresh X25519 keys, bound to the key they share since pairing, and encrypt with ChaCha20-Poly1305, one key for each direction. They reconnect for fresh keys after 24 hours or 2²⁴ frames. A frame starts with a byte for its kind, a message or sound, which is also inside the encrypted part. The settings on both devices are sealed with DPAPI on Windows and an Android Keystore key on Android; older versions of Lumen can't read them. If a device can't read its own any more, because the file is damaged or its key is gone, it sets the file aside as `settings.damaged` and starts anew, and the two have to be paired again.
 
 **Sign-in.** The server runs GitHub's device flow and asks for no scope. It passes on the code to type, reads the account's number and creation date, and drops GitHub's token. The device that signed in also gets a code for its partner, which it sends over the encrypted local link. Lumen never opens an address a server gives it: the page to type the code on is fixed in the app.
 
