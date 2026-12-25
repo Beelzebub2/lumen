@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import dev.lumen.screencast.Bridge;
 import dev.lumen.screencast.LinkService;
+import dev.lumen.screencast.ShareService;
 import dev.lumen.screencast.control.ControlMath.Drag;
 import dev.lumen.screencast.control.ControlMath.Spot;
 import dev.lumen.screencast.control.ControlMath.TextChange;
@@ -98,7 +99,9 @@ public class ControlService extends AccessibilityService {
     }
 
     public static void type(long viewer, String text) {
-        run(service -> service.typing.type(viewer, text));
+        run(service -> {
+            if (service.reaches(viewer)) service.typing.type(viewer, text);
+        });
     }
 
     /** Lifts the finger the viewer holds down, if any. */
@@ -167,8 +170,32 @@ public class ControlService extends AccessibilityService {
         thread = null;
     }
 
+    /**
+     * Why what a PC does would land where it can't see, as the notice that tells it; null when it lands in the picture.
+     * That can only be while one app is shared: another one may be in front, or both side by side. Android tells neither
+     * which app is shared nor where on the display it is, so only one that fills the display can be controlled.
+     */
+    private String outOfReach(Point display) {
+        if (ShareService.away()) return "away";
+        Point shared = ShareService.content();
+        return shared == null || ControlMath.fills(shared.x, shared.y, display.x, display.y) ? null : "partly";
+    }
+
+    /** Whether the viewer sees what it is about to control. Tells it when it doesn't. */
+    private boolean reaches(long viewer) {
+        String why = outOfReach(displaySize());
+        if (why != null) Bridge.controlNotice(viewer, why);
+        return why == null;
+    }
+
     private void onTouch(long viewer, int action, double x, double y) {
         Point size = displaySize();
+        if (action == DOWN && !reaches(viewer)) return;
+        if (action == MOVE && outOfReach(size) != null) {
+            // The app went away under the finger: lift it where it is.
+            touch.release(viewer);
+            return;
+        }
         Spot spot = ControlMath.toDisplay(x, y, size.x, size.y);
         if (action == DOWN) {
             // The press may put the cursor somewhere else.
@@ -184,11 +211,13 @@ public class ControlService extends AccessibilityService {
     private void onScroll(double x, double y, double dx, double dy) {
         Point size = displaySize();
         Spot at = ControlMath.toDisplay(x, y, size.x, size.y);
-        if (at == null || !Double.isFinite(dx) || !Double.isFinite(dy)) return;
+        if (at == null || !Double.isFinite(dx) || !Double.isFinite(dy) || outOfReach(size) != null) return;
         touch.scroll((float) (dx * size.x), (float) (dy * size.y), at, size);
     }
 
     private void onKey(long viewer, String key, boolean shift, boolean ctrl) {
+        // The volume and the lock are the phone's, whatever is in front.
+        if (!key.startsWith("volume_") && !key.equals("lock") && !reaches(viewer)) return;
         switch (key) {
             case "back": performGlobalAction(GLOBAL_ACTION_BACK); break;
             case "home": performGlobalAction(GLOBAL_ACTION_HOME); break;

@@ -160,7 +160,7 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         let mbps = BITRATES_MBPS[index];
         change(action, move |settings| settings.bitrate_mbps = mbps);
     }
-    let detail = "Send what the phone plays, such as videos and games. Never the microphone.";
+    let detail = "Send what the phone plays, such as videos and games, from every app even while you share one. Never the microphone.";
     if let Some(on) = card.icon(&icons::SPEAKER, false).switch(ui, "sound", "Phone sound", detail, settings.sound, true) {
         change(action, move |settings| settings.sound = on);
     }

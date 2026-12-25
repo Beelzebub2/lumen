@@ -6,7 +6,7 @@ Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-F
 
 1. Download `lumen-<version>.apk` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it on the phone (Android 10 or later). Android asks you to allow installs from the browser or file manager you open it with.
 2. Connect the phone and the PC to the same network.
-3. Open Lumen and tap **Go live**. Allow screen capture.
+3. Open Lumen and tap **Go live**. Allow screen capture; on Android 14 and later you choose there between the whole screen and [one app](#share-one-app).
 4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
 
 A saved PC connects without the PIN from then on, as soon as you go live. The phone lists them on its **PCs** page; tap the arrow beside one and then **Forget** to make it ask for the PIN again. **New PIN**, next to the PIN on the same page, doesn't affect saved PCs.
@@ -62,6 +62,15 @@ It works like the app for Windows, described above, and this is different:
 - To show the PC on the phone, your desktop asks what to share. This goes through its screen sharing portal, the same one browsers use for video calls.
 
 Video is decoded and encoded through GStreamer, on the graphics card when its driver can. Fedora leaves H.264 out of its graphics drivers; there, `sudo dnf install gstreamer1-plugin-openh264` gives Lumen a decoder that runs on the processor. If a firewall is on, allow mDNS (UDP port 5353) so phones are found quickly.
+
+### Share one app
+
+On Android 14 and later, Android asks what to share each time you go live: one app or the whole screen. Pick one app and your PC sees only that: no notifications, no status bar and no other apps. On Android 14 to 16 the question starts with one app, and on Android 17 with the whole screen.
+
+- The picture takes the app's shape, also in split screen or a window of its own, and changes with it.
+- When you leave the app, the picture goes black and the PC says so. It comes back when you open the app again. Closing the app for good ends sharing.
+- The PC can [control](#control-the-phone-from-your-pc) the app while it fills the phone's screen. In split screen, or while another app is in front, taps and keys from the PC do nothing, because they could land in an app the PC doesn't see. The volume and lock buttons always work.
+- Sound is not limited to the app: Android hands over what every app plays, whichever you choose. To keep other apps' sound off the PC, turn off **Phone sound** before going live.
 
 ### Phone sound
 

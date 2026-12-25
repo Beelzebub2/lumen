@@ -1,5 +1,6 @@
 package dev.lumen.screencast;
 
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.projection.MediaProjection;
@@ -17,13 +19,15 @@ import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.Surface;
 
 /**
  * Keeps screen sharing running while Lumen is in the background: Android allows screen capture only from a
- * foreground service. It holds the MediaProjection and the VirtualDisplay that mirrors the screen into the
- * encoder's surface, which libLumen.so makes. Everything else (what to show, when to stop) is decided in Rust.
+ * foreground service. It holds the MediaProjection and the VirtualDisplay that mirrors the screen, or the one app the
+ * person picked, into the encoder's surface, which libLumen.so makes. Everything else (what to show, when to stop) is
+ * decided in Rust.
  */
 public class ShareService extends Service {
 
@@ -33,10 +37,16 @@ public class ShareService extends Service {
     static final String EXTRA_RESULT = "result";
     static final String EXTRA_DATA = "data";
     private static final String ACTION_STOP = "dev.lumen.screencast.STOP";
+    /** An app that opens, or that the person only passes by in Recents, is out of sight for less. */
+    private static final long AWAY_AFTER_MS = 1_000;
 
     private static volatile ShareService running;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable resized = Bridge::captureResized;
+    private final Runnable tellAway = () -> {
+        if (away()) Bridge.captureAway(true);
+    };
     private MediaProjection projection;
     private VirtualDisplay display;
     private DisplayManager.DisplayListener rotation;
@@ -44,6 +54,10 @@ public class ShareService extends Service {
     private String title = "Sharing your screen";
     private String text = "";
     private boolean stopped;
+    /** The size of what is shared, one app or the screen. Null until Android tells, which it does since Android 14. */
+    private volatile Point content;
+    /** Whether Android says that what is shared can be seen. */
+    private volatile boolean visible = true;
 
     static void start(Context context, int resultCode, Intent data) {
         Intent intent = new Intent(context, ShareService.class)
@@ -59,14 +73,7 @@ public class ShareService extends Service {
             return START_NOT_STICKY;
         }
         ensureChannel(this);
-        try {
-            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-            }
-            startForeground(NOTIFICATION, notification(), type);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Not allowed to start in the foreground", e);
+        if (!enterForeground()) {
             Bridge.captureFailed("Android did not allow screen sharing to start. Please try again.");
             stopSelf();
             return START_NOT_STICKY;
@@ -93,6 +100,22 @@ public class ShareService extends Service {
                 Log.i(TAG, "Android ended the screen capture");
                 stopSharing();
             }
+
+            @Override
+            public void onCapturedContentResize(int width, int height) {
+                if (width <= 0 || height <= 0) return;
+                content = new Point(width, height);
+                // Sizes that came in while an encoder was made for an earlier one count as one change.
+                main.removeCallbacks(resized);
+                main.post(resized);
+            }
+
+            @Override
+            public void onCapturedContentVisibilityChanged(boolean isVisible) {
+                visible = isVisible;
+                main.removeCallbacks(tellAway);
+                if (isVisible) Bridge.captureAway(false); else main.postDelayed(tellAway, AWAY_AFTER_MS);
+            }
         }, main);
         running = this;
         rotation = new DisplayManager.DisplayListener() {
@@ -109,7 +132,45 @@ public class ShareService extends Service {
         return START_NOT_STICKY;
     }
 
-    /** Shows the screen on `surface` at the given size: creates the virtual display, or moves it there. */
+    /** False when Android does not let Lumen run in the foreground. */
+    private boolean enterForeground() {
+        int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                startForeground(NOTIFICATION, notification(), type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                return true;
+            } catch (RuntimeException e) {
+                // Android refuses this type to an app that isn't in front, and the one app that was picked is by now.
+                Log.i(TAG, "Sharing without the microphone type: " + e.getMessage());
+            }
+        }
+        try {
+            startForeground(NOTIFICATION, notification(), type);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Not allowed to start in the foreground", e);
+            return false;
+        }
+    }
+
+    /** The size of what is shared, one app or the screen; null when Android didn't tell or nothing is shared. */
+    public static Point content() {
+        ShareService service = running;
+        return service == null ? null : service.content;
+    }
+
+    /**
+     * Whether one app is shared and something else is on the screen. Android also calls a whole screen out of sight while
+     * it is off or locked; that is no reason to keep the PC from it.
+     */
+    public static boolean away() {
+        ShareService service = running;
+        return service != null && !service.visible
+            && service.getSystemService(PowerManager.class).isInteractive()
+            && !service.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    /** Shows what is shared on `surface` at the given size: creates the virtual display, or moves it there. */
     static boolean show(Surface surface, int width, int height, int dpi) {
         ShareService service = running;
         if (service == null) return false;
@@ -156,6 +217,8 @@ public class ShareService extends Service {
         Log.i(TAG, "Stopping");
         SoundCapture.stop();
         if (running == this) running = null;
+        main.removeCallbacks(resized);
+        main.removeCallbacks(tellAway);
         if (rotation != null) {
             getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);
             rotation = null;

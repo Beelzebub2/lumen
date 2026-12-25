@@ -142,6 +142,9 @@ async fn session(ws: &mut Socket, core: &'static Core, id: u64) {
                 Happening::ControlOpen => {
                     let state = *control_state.borrow_and_update();
                     peer.send_control(&control::state_message(state));
+                    if let Some(notice) = control::away_notice() {
+                        peer.send_control(&notice);
+                    }
                 }
                 Happening::Control(text) => control::handle(core, id, &text),
                 Happening::Picture(data, whole) => present::picture(id, data, whole),

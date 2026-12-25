@@ -16,6 +16,8 @@ use crate::ui::Control;
 
 /// Whether the accessibility service runs.
 static SERVICE: AtomicBool = AtomicBool::new(false);
+/// Whether the one app that is shared left the phone's screen: its picture is black until it is back.
+static AWAY: AtomicBool = AtomicBool::new(false);
 
 /// Works out whether PCs may control the phone and tells the viewers if that changed.
 pub fn refresh(core: &Core) {
@@ -47,6 +49,27 @@ pub fn state_message(state: Control) -> Value {
         Control::On => "on",
     };
     json!({ "type": "control", "state": state })
+}
+
+/// Something to tell the person at a viewer, by a code it has words for.
+fn notice(code: &str) -> Value {
+    json!({ "type": "notice", "code": code })
+}
+
+/// What a viewer that comes while the shared app is away is told about its black picture.
+pub fn away_notice() -> Option<Value> {
+    AWAY.load(Ordering::Relaxed).then(|| notice("away"))
+}
+
+/// Records whether the shared app is away, and tells everyone who watches once it is.
+pub fn set_away(core: &Core, away: bool) {
+    if AWAY.swap(away, Ordering::Relaxed) || !away {
+        return;
+    }
+    log::info!("The shared app left the screen");
+    for viewer in core.state().viewers {
+        let _ = core.to_viewer.send((viewer.id, ToViewer::Control(notice("away"))));
+    }
 }
 
 /// Does what a viewer asks, while control is on.
@@ -102,6 +125,13 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_controlReady(_env: JNIEnv, _
 extern "system" fn Java_dev_lumen_screencast_Bridge_controlNotice(mut env: JNIEnv, _class: JClass, viewer: jlong, code: JString) {
     let Ok(code) = env.get_string(&code).map(String::from) else { return };
     if let Some(core) = core::get() {
-        let _ = core.to_viewer.send((viewer as u64, ToViewer::Control(json!({ "type": "notice", "code": code }))));
+        let _ = core.to_viewer.send((viewer as u64, ToViewer::Control(notice(&code))));
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_captureAway(_env: JNIEnv, _class: JClass, away: jboolean) {
+    if let Some(core) = core::get() {
+        set_away(core, away != 0);
     }
 }
