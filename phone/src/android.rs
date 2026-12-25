@@ -23,6 +23,7 @@ use lumen_link::message::Look;
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 
+use crate::core::Core;
 use crate::ui::{self, Action, Insets, Linked, Nav, Need, Screen, Speaker, View};
 use crate::{apps, jvm};
 
@@ -82,6 +83,9 @@ static BACK: AtomicBool = AtomicBool::new(false);
 
 /// The first Android version that reports Back to the activity. It may send the key as well.
 const REPORTS_BACK: i32 = 33;
+
+/// The first Android version where an app can offer its Quick Settings tile.
+const ADDS_TILE: i32 = 33;
 
 /// Android reports Back, pressed or swiped.
 #[no_mangle]
@@ -407,7 +411,7 @@ impl Phone {
         }
         match (action, core) {
             (Some(Action::Share), Some(core)) => {
-                if !crate::share::request(core) {
+                if !crate::share::request() {
                     core.change(|state| state.problem = Some("Could not ask Android to share the screen.".into()));
                 }
             }
@@ -417,7 +421,7 @@ impl Phone {
                 core.change_settings(change);
                 let now = core.store.get();
                 // Turning one on asks Android right away.
-                let on = |settings: &crate::store::Settings| [settings.photos, settings.storage, settings.texts, settings.calls];
+                let on = |settings: &crate::store::Settings| [settings.photos, settings.storage, settings.texts, settings.calls, settings.wallpaper];
                 let turned_on = Need::ALL.into_iter().find(|need| on(&now)[*need as usize] && !on(&before)[*need as usize]);
                 if let Some(need) = turned_on.filter(|need| !said.allowed[*need as usize]) {
                     self.said = None;
@@ -481,6 +485,9 @@ impl Phone {
                 self.said = None;
                 jvm::call("requestBatteryUnrestricted", "()V", &[]);
             }
+            (Some(Action::Add(shortcut)), _) => {
+                jvm::call("addShortcut", "(I)V", &[jni::objects::JValue::Int(shortcut as i32)]);
+            }
             _ => {}
         }
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
@@ -510,11 +517,26 @@ fn size(window: &NativeWindow) -> Option<[NonZeroU32; 2]> {
     Some([side(window.width())?, side(window.height())?])
 }
 
-/// What the screens show, read from the core.
+/// What the screens show.
 fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
         return View { problem: Some("Lumen did not start.".into()), ..View::default() };
     };
+    View {
+        restricted_settings: said.restricted_settings,
+        adds_tile: AndroidApp::sdk_version() >= ADDS_TILE,
+        notification_access: said.notification_access,
+        screenshot_access: said.screenshot_access,
+        battery_restricted: said.battery_restricted,
+        allowed: said.allowed,
+        apps: apps::read(),
+        max_fps: said.max_fps,
+        ..core_view(core)
+    }
+}
+
+/// What the core knows, without what Android says.
+pub fn core_view(core: &Core) -> View {
     let state = core.state();
     View {
         sharing: core.sharing(),
@@ -539,17 +561,10 @@ fn screen_view(said: Said) -> View {
         update: state.update,
         check: state.check,
         control: *core.control.borrow(),
-        restricted_settings: said.restricted_settings,
         meter: state.meter,
         status: core.link_state().status,
-        notification_access: said.notification_access,
-        screenshot_access: said.screenshot_access,
-        battery_restricted: said.battery_restricted,
-        allowed: said.allowed,
-        apps: apps::read(),
         remote: state.remote,
-        max_fps: said.max_fps,
         now_ms: crate::signal::now_ms(),
-        look: None,
+        ..View::default()
     }
 }

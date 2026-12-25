@@ -6,10 +6,12 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
 - **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, folders, text messages and the phone as a remote work at home only. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
 
 ### Fixed
 
+- Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
 - The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
 - A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 
@@ -28,6 +30,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
 - Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
 - The **Notifications** page of the desktop app lists your phones' notifications, and each phone's page its latest ones. Dismiss one there, or clear them all. They follow the same privacy settings as the ones that pop up, and are still kept in memory only.
+- A Lumen button in the phone's Quick Settings: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching, and holding it opens Lumen.
+- Widgets for the phone's home screen. **Your PC** shows whether your PC is linked or watching, with buttons to go live, play the PC's sound and copy to the PC. **Go live** and **PC sound** are one button each. They change shape with their size.
+- **Copy to PC** in the **Your PC** widget sends what you copied last, text or a picture, to your linked PCs. It works with clipboard sync off too.
+- **Settings > Shortcuts** in the phone app adds the button and the widgets for you.
 
 Photos, folders, text messages and calls stay off until you turn each on under **Files and photos** and **Texts and calls** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
 

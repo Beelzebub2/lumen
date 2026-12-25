@@ -31,7 +31,7 @@ Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Bee
 
 The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, what plays on it, who calls, and its latest notifications. Below them are the phones' messages, photos and files, the notifications of all your phones, the clipboard, screen and sound, and Lumen's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
-Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. The wallpaper itself stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
+Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. Turn on **Wallpaper** in the phone app, under **Settings > Files and photos**, and the PC draws it with the wallpaper itself; until then that stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
 
 Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that Lumen is open on it, press the search button under **Add phone**, or type the address the phone app shows under **By its address**.
 
@@ -107,6 +107,16 @@ A linked phone and PC show what plays on the other, with play, pause and skip: o
 Turn on **Let your phones control this PC** under **Settings** in the desktop app, then tap **Remote** on Lumen's home screen on the phone, or under the PC's name on **PCs**. It has a touchpad and keyboard, buttons for slides (the phone's volume buttons turn them too), media keys, and commands.
 
 A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let Lumen control windows that run as administrator.
+
+### Widgets and the Quick Settings button
+
+You can use Lumen on the phone without opening it. Add what you like under **Settings > Shortcuts** in the phone app:
+
+- **Lumen button**, in the panel you pull down from the top: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching. Hold it to open Lumen. Android 13 and later add it for you; before that, edit the panel and drag Lumen in.
+- **Your PC**, a widget that shows whether your PC is linked or watching. Its buttons go live, play the PC's sound on the phone, and copy what you copied last, text or a picture, to the PC. **Copy to PC** works with clipboard sync off too.
+- **Go live** and **PC sound**, widgets that are one button each.
+
+Going live still shows Android's own question whether to share the screen; no app can skip it. The widgets change shape when you resize them.
 
 ### Your phone in the Start menu
 

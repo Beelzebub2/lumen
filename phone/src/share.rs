@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use jni::objects::{JClass, JObject, JString, JValue};
+use jni::sys::jboolean;
 use jni::JNIEnv;
 
 use crate::core::{self, Core};
@@ -69,9 +70,8 @@ pub fn viewers_changed(core: &Core) {
 }
 
 /// Asks Android to share the screen (the person confirms). False when Lumen isn't on screen to ask.
-pub fn request(core: &Core) -> bool {
-    let sound = core.store.get().sound;
-    jvm::call_bool("requestCapture", "(Z)Z", &[JValue::Bool(sound as u8)]).unwrap_or(false)
+pub fn request() -> bool {
+    jvm::call_bool("requestCapture", "()Z", &[]).unwrap_or(false)
 }
 
 /// Ends sharing; ShareService then reports `captureStopped`.
@@ -203,6 +203,12 @@ pub fn describe(core: &Core) {
         env.call_static_method(class, "describeCapture", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&title), JValue::Object(&text)])?;
         Ok(())
     });
+}
+
+/// Whether the phone's sound goes along, for which Android wants a permission.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_sharesSound(_env: JNIEnv, _class: JClass) -> jboolean {
+    core::get().is_some_and(|core| core.store.get().sound) as jboolean
 }
 
 #[no_mangle]

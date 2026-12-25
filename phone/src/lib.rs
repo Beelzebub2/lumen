@@ -9,6 +9,7 @@ pub mod command;
 pub mod data;
 pub mod folders;
 pub mod gate;
+pub mod glance;
 pub mod meter;
 pub mod net;
 pub mod peer;
@@ -56,6 +57,8 @@ mod sound;
 mod speaker;
 #[cfg(target_os = "android")]
 mod updates;
+#[cfg(target_os = "android")]
+mod widgets;
 
 /// Sends `log` to Android's log, tagged Lumen, and panics with it; once.
 #[cfg(target_os = "android")]

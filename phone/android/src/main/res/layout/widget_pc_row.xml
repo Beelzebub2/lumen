@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same on one row. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:baselineAligned="false"
+    android:gravity="center_vertical"
+    android:paddingHorizontal="8dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/title"
+            style="@style/WidgetTitle"
+            android:text="@string/app_name" />
+
+        <TextView
+            android:id="@+id/detail"
+            style="@style/WidgetDetail"
+            android:text="@string/widget_sample" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:id="@+id/share"
+        android:layout_width="44dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="6dp"
+        android:layout_marginVertical="8dp"
+        android:background="@drawable/widget_button"
+        android:contentDescription="@string/widget_go_live">
+
+        <ImageView
+            android:id="@+id/share_icon"
+            style="@style/WidgetIcon"
+            android:contentDescription="@null"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_share_screen" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/sound"
+        android:layout_width="44dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="6dp"
+        android:layout_marginVertical="8dp"
+        android:background="@drawable/widget_button"
+        android:contentDescription="@string/widget_sound">
+
+        <ImageView
+            android:id="@+id/sound_icon"
+            style="@style/WidgetIcon"
+            android:contentDescription="@null"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_speaker" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/copy"
+        android:layout_width="44dp"
+        android:layout_height="match_parent"
+        android:layout_marginStart="6dp"
+        android:layout_marginVertical="8dp"
+        android:background="@drawable/widget_button"
+        android:contentDescription="@string/widget_copy">
+
+        <ImageView
+            android:id="@+id/copy_icon"
+            style="@style/WidgetIcon"
+            android:contentDescription="@null"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_clipboard" />
+    </FrameLayout>
+</LinearLayout>

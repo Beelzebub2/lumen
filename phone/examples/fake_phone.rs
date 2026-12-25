@@ -14,7 +14,8 @@
 //! `ffmpeg -i in.mp4 -an -c:v libx264 -bf 0 -g 30 -bsf:v h264_metadata=aud=insert screen.h264`. With FAKE_PHONE_PICTURE set to a PNG or JPEG file, it copies that
 //! picture after eight seconds, and keeps a picture copied on the PC next to it, as "<file>.from-pc". FAKE_PHONE_FOLDER
 //! is the folder that stands in for its storage, a new one unless set. FAKE_PHONE_MODEL and FAKE_PHONE_LOOK (JSON, see
-//! `Look`) say what it looks like.
+//! `Look`) say what it looks like. With a `wallpaper` number in the look, such as 7, the picture is `wallpaper-7.jpg` in
+//! that folder.
 //!
 //! cargo run -p lumen-phone --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 

@@ -42,7 +42,7 @@ public class ShareActivity extends Activity {
                 done(getString(R.string.share_opened, pc[1]));
             });
         } else {
-            sendText(text.toString());
+            done(PhoneLink.describeShared(Bridge.textShared(text.toString(), false), R.string.share_waiting));
         }
     }
 
@@ -59,17 +59,6 @@ public class ShareActivity extends Activity {
         // Only what the other app may share: a path could name Lumen's own files.
         files.removeIf(file -> file == null || !ContentResolver.SCHEME_CONTENT.equals(file.getScheme()));
         return files;
-    }
-
-    private void sendText(String text) {
-        int sent = Bridge.textShared(text);
-        if (sent < 0) {
-            done(getString(R.string.share_link_off));
-        } else if (sent == 0) {
-            done(getString(R.string.share_waiting));
-        } else {
-            done(getResources().getQuantityString(R.plurals.share_sent, sent, sent));
-        }
     }
 
     private void sendFiles(List<Uri> files) {

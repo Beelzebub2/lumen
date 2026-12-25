@@ -346,7 +346,8 @@ fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action:
     }
 
     let open = Corner::Mark(&icons::CHEVRON);
-    let on = settings.link && (settings.files || settings.open_links || (settings.photos && view.allows(Need::Photos)) || (settings.storage && view.allows(Need::Storage)));
+    let shows = [(settings.photos, Need::Photos), (settings.storage, Need::Storage), (settings.wallpaper, Need::Wallpaper)];
+    let on = settings.link && (settings.files || settings.open_links || shows.into_iter().any(|(on, need)| on && view.allows(need)));
     if put(ui, 4, &icons::FOLDER, "Files and photos", &files_summary(view), open, on, settings.link).is_some() {
         nav.open(Screen::Files, now);
     }
