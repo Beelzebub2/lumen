@@ -141,7 +141,7 @@ in `hello`, neither asks by the clock (`link/src/pulse.rs`):
   connection.
 
 With a side that does not list `calm`, both send `ping` after 25 seconds of silence and drop the link after 60 seconds
-without hearing anything, as Lumen 1.11 and earlier do.
+without hearing anything, as Lumen did before it knew `calm`.
 
 Through a server neither side lists `calm`, because the server drops a connection that is silent for 130 seconds. The times are longer there,
 because a phone asleep on its battery may answer late: a `ping` after 50 seconds, a 10-second deadline for a probe, and 115
