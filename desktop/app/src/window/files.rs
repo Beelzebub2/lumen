@@ -98,6 +98,9 @@ impl Pages {
             if card.button(ui, "send-files", &format!("Send files to {}", phone.name), detail, "Choose…", true) {
                 requests.push(Request::ChooseFiles(phone.id.clone(), None));
             }
+        } else if phone.link.remote {
+            let detail = format!("{} is linked over the internet. Files go both ways once it is on the same network as this PC.", phone.name);
+            card.icon(&icons::SHARE, false).text(ui, "Files only go on the same network", &detail);
         } else {
             card.icon(&icons::SHARE, false);
             card.text(ui, "This phone takes no files", &format!("On {}, open Lumen's settings, then Files and photos, and turn on Take files from your PCs.", phone.name));
@@ -241,6 +244,10 @@ impl Pages {
 
     /// The phone's folders.
     fn folders(&mut self, ui: &mut Ui, page: &Page, phone: &Who, requests: &mut Vec<Request>) {
+        if phone.link.remote {
+            // Said above, where files are sent.
+            return;
+        }
         page.subheading(ui, &format!("On {}", phone.name));
         if !phone.can(features::STORAGE) {
             let mut card = Card::begin(ui, page);

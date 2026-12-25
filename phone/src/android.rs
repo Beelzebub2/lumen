@@ -453,6 +453,14 @@ impl Phone {
                 jvm::tell("openRemote", &[&pc]);
             }
             (Some(Action::Media { pc, player, action }), _) => crate::shelf::remote(&pc, lumen_link::Message::MediaDo { player, action, at: None }),
+            (Some(Action::RemoteOn(pc)), Some(core)) => crate::remote::turn_on_ours(core, pc),
+            (Some(Action::RemoteElsewhere(pc)), _) => {
+                jvm::tell("remoteDialog", &[&pc]);
+            }
+            (Some(Action::RemoteCode(code)), _) => {
+                jvm::tell("openSignIn", &[&code, lumen_link::relay::SIGN_IN_PAGE]);
+            }
+            (Some(Action::RemoteCancel(pc)), Some(core)) => crate::remote::cancel(core, &pc),
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
                 self.said = None;
@@ -565,7 +573,18 @@ pub fn core_view(core: &Core) -> View {
         viewers: state.viewers.iter().map(|viewer| viewer.pc.clone().unwrap_or_else(|| viewer.address.to_string())).collect(),
         problem: state.problem,
         settings: core.store.get(),
-        linked: state.linked.into_iter().map(|linked| Linked { id: linked.pc.clone(), name: linked.name.clone(), plays: linked.plays, remote: linked.remote, player: linked.media.players.into_iter().next() }).collect(),
+        linked: state
+            .linked
+            .into_iter()
+            .map(|linked| Linked {
+                id: linked.pc,
+                name: linked.name,
+                plays: linked.plays,
+                away: linked.away,
+                remote: linked.remote,
+                player: linked.media.players.into_iter().next(),
+            })
+            .collect(),
         speaker: state.speaker.map(|speaker| Speaker { id: speaker.pc, name: speaker.name, speaking: speaker.speaking }),
         presenting: state.presenting,
         update: state.update,
@@ -575,6 +594,7 @@ pub fn core_view(core: &Core) -> View {
         access_tried,
         meter: state.meter,
         status: core.link_state().status,
+        remote: state.remote,
         now_ms: crate::signal::now_ms(),
         ..View::default()
     }

@@ -33,8 +33,11 @@ jobs:
           shared-key: tests-phone
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Test the phone app and the link
-        run: cargo test --locked -p lumen-phone -p lumen-link
+      - name: Test the phone app, the link and the relay
+        run: |
+          cargo test --locked -p lumen-phone -p lumen-link -p lumen-relay
+          cargo build --locked -p lumen-relay
+          LUMEN_TEST_RELAY="$PWD/target/debug/lumen-relay" cargo test --locked -p lumen-link --test relay -- --ignored
 
   windows:
     name: Windows app

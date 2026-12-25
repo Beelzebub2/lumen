@@ -110,7 +110,7 @@ fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Re
     let name = link.and_then(|link| link.hello.as_ref()).map(|hello| hello.name.as_str()).filter(|name| !name.is_empty()).unwrap_or(&saved.name);
     let name = if name.is_empty() { "Saved phone" } else { name };
     let status = linked.and_then(|link| link.status);
-    let screen = match (live, facts.open.contains(id)) {
+    let screen = match (live || linked.is_some_and(PhoneLink::shows_screen), facts.open.contains(id)) {
         (_, true) => Screen::Open,
         (true, false) => Screen::Ready,
         _ => Screen::Off,
@@ -144,6 +144,7 @@ fn doing(settings: &Settings, saved: &SavedPhone, link: Option<&PhoneLink>, live
         return "Saved, not linked";
     }
     match link.map(|link| &link.state) {
+        Some(LinkState::Linked) if link.is_some_and(|link| link.remote) => "Linked remotely",
         Some(LinkState::Linked) => "Linked",
         Some(LinkState::Connecting) => "Linking…",
         Some(LinkState::Refused) => "Forgot this PC",
@@ -173,7 +174,7 @@ mod tests {
     fn link(state: LinkState, can: &[&str], speaker: bool) -> PhoneLink {
         let hello = Hello { name: "Rui's phone".into(), features: can.iter().map(|feature| feature.to_string()).collect(), ..Hello::default() };
         let status = PhoneStatus { battery: Some(54), charging: true, dnd: false };
-        PhoneLink { state, hello: Some(hello), status: Some(status), speaker }
+        PhoneLink { state, remote: false, limited: false, trouble: None, hello: Some(hello), status: Some(status), speaker }
     }
 
     fn shared(id: &str, live: bool) -> discovery::Phone {
@@ -207,6 +208,10 @@ mod tests {
         assert_eq!((ready.screen, ready.ring, ready.speaker, ready.battery), (Screen::Ready, true, Speaker::Ready, Some(54)));
         let busy = of(link(LinkState::Linked, &[features::SPEAKER], true), &[shared("a", true)], &open);
         assert_eq!((busy.screen, busy.ring, busy.speaker), (Screen::Open, false, Speaker::Playing));
+        // On another network, it can show its screen all the same.
+        let far = PhoneLink { remote: true, ..link(LinkState::Linked, &[features::SCREEN], false) };
+        let far = of(far, &[shared("a", false)], &HashSet::new());
+        assert_eq!((far.screen, far.status.as_str(), far.here), (Screen::Ready, "Linked remotely", true));
         // What a phone last said does not count once it is away.
         let away = of(link(LinkState::Waiting, &[features::RING, features::SPEAKER], true), &[], &HashSet::new());
         assert_eq!((away.screen, away.ring, away.speaker, away.battery, away.here), (Screen::Off, false, Speaker::Unable, None, false));

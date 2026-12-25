@@ -21,11 +21,12 @@ use crate::gfx::video::Frame;
 use crate::media::h264;
 use crate::media::recorder::{Recorded, Recorder};
 use crate::media::sound::{Output, Player};
-use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Stats, VideoFrame, Welcome};
+use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Path, Route, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
 use crate::scene;
 use crate::shared::Shared;
 use crate::store::is_hex;
+use crate::sync::link::State as LinkState;
 use crate::ui::icons::{self, Icon};
 use crate::ui::pulse;
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
@@ -52,6 +53,8 @@ const TOAST_FOR: Duration = Duration::from_millis(1800);
 fn toast_for(message: &str) -> Duration {
     TOAST_FOR + Duration::from_millis(45) * message.chars().count().saturating_sub(30).min(100) as u32
 }
+/// The last picture stays this long while the window changes from the internet to the local network.
+const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
 
@@ -147,6 +150,12 @@ struct State {
 
     generation: u64,
     commands: Option<UnboundedSender<Command>>,
+    /// The phone is reached on another network.
+    away: bool,
+    /// Whether the phone's link goes through a server, while there is one that the screen can use.
+    reach: Option<bool>,
+    /// The phone came back to this network: until when its picture has to follow there.
+    moving: Option<Instant>,
     messages: (Sender<(u64, Message)>, Receiver<(u64, Message)>),
     halted: bool,
     had_welcome: bool,
@@ -241,6 +250,9 @@ impl Viewer {
             remember: settings.remember,
             generation: 0,
             commands: None,
+            away: false,
+            reach: None,
+            moving: None,
             messages: channel(),
             halted: true,
             had_welcome: false,
@@ -326,6 +338,17 @@ impl Viewer {
         self.state.address = address.to_string();
     }
 
+    /// Once the phone can be reached another way, a window that waits to try again does so at once.
+    pub fn link_changed(&mut self) {
+        let state = &mut self.state;
+        let link = state.shared.links.get(&state.phone_id).filter(|link| link.state == LinkState::Linked);
+        let reach = link.filter(|link| !link.remote || link.shows_screen()).map(|link| link.remote);
+        if std::mem::replace(&mut state.reach, reach) != reach && reach.is_some() && state.retry_at.is_some() {
+            state.retry_at = Some(Instant::now());
+            self.shell.window.request_redraw();
+        }
+    }
+
     pub fn draw(&mut self) {
         let window = Arc::clone(&self.shell.window);
         let changed = self.state.update(&window);
@@ -366,7 +389,9 @@ impl State {
             self.set_gate_message("Checking the PIN…", false);
             self.checking = true;
         } else {
-            self.show_status("Connecting…", "Reaching your phone on the local network.", true, None, false);
+            let away = self.shared.links.get(&self.phone_id).is_some_and(|link| link.shows_screen());
+            let detail = if away { "Reaching your phone over the internet." } else { "Reaching your phone on the local network." };
+            self.show_status("Connecting…", detail, true, None, false);
         }
         self.connect();
     }
@@ -389,6 +414,17 @@ impl State {
                 return;
             }
         };
+        // Only a saved phone has a remote link, and only while it isn't on this network.
+        let route = match self.shared.links.screen(&self.phone_id).filter(|_| self.key.is_some()) {
+            Some(line) => Route::Away(line),
+            None => {
+                if let Some(phone) = self.shared.discovery.phone(&self.phone_id) {
+                    self.address = phone.address;
+                }
+                Route::Here(self.address.clone())
+            }
+        };
+        self.away = matches!(route, Route::Away(_));
         let (commands, command_queue) = tokio::sync::mpsc::unbounded_channel();
         let (video, frames) = std::sync::mpsc::sync_channel(240);
         self.sound.clear();
@@ -415,11 +451,10 @@ impl State {
         let events_sender = sender.clone();
         let proxy = self.shared.proxy.clone();
         let events_proxy = proxy.clone();
-        let address = self.address.clone();
         self.shared.runtime.spawn(async move {
             let media: Arc<dyn Media> = Arc::new(Sink { video, sound, recorder });
             let end = session::run(
-                address,
+                route,
                 credential,
                 media,
                 move |event| {
@@ -439,6 +474,7 @@ impl State {
     fn teardown(&mut self) {
         self.stop_recording(false);
         self.generation += 1;
+        self.moving = None;
         self.live_deadline = None;
         self.control_phone = None;
         self.presenter = None;
@@ -492,6 +528,10 @@ impl State {
             self.connect();
         }
         if self.live_deadline.is_some_and(|at| now >= at) && !matches!(self.view, View::Live) {
+            changed = true;
+            self.reconnect_soon();
+        }
+        if self.moving.is_some_and(|at| now >= at) {
             changed = true;
             self.reconnect_soon();
         }
@@ -853,8 +893,21 @@ impl State {
         }
     }
 
+    /// The phone came home while this window showed its screen over the internet: goes on there. The last picture
+    /// stays until the first one from the local network, which comes at full quality.
+    fn move_home(&mut self) {
+        let frame = self.frame.take();
+        self.connect();
+        self.frame = frame;
+        self.moving = Some(Instant::now() + MOVE_TIMEOUT);
+    }
+
     fn on_end(&mut self, end: End, window: &Window) {
         self.stop_recording(false);
+        let home = self.shared.links.get(&self.phone_id).is_some_and(|link| link.state == LinkState::Linked && !link.remote);
+        if self.away && home && !self.halted && end != End::Closed && matches!(self.view, View::Live) {
+            return self.move_home();
+        }
         self.commands = None;
         self.presenter = None;
         self.present_ready = false;
@@ -867,6 +920,11 @@ impl State {
             self.leave_fullscreen(window);
             self.show_status("Sharing stopped", "Start sharing again in the Lumen app and this window reconnects by itself.", true, None, true);
             self.retry_delay = Duration::from_secs(2);
+        } else if end == End::InUse {
+            self.leave_fullscreen(window);
+            let detail = "Someone watches it on its own network, which comes first. This window connects once they stop.";
+            self.show_status("Your phone is being watched", detail, true, None, false);
+            self.retry_delay = LONGEST_RETRY;
         } else if !self.had_welcome {
             self.show_status("Waiting for your phone", "Open Lumen on your phone and tap Go live. This window connects by itself.", true, None, true);
         } else {
@@ -986,9 +1044,15 @@ impl State {
         };
         if fresh {
             self.shown += 1;
+            if self.moving.take().is_some() {
+                self.toast("Your phone is on this network now: full quality");
+            }
             if !matches!(self.view, View::Live) && !self.halted && self.commands.is_some() {
                 self.live_deadline = None;
                 self.set_view(View::Live);
+                if self.away {
+                    self.toast("Over the internet: a smaller picture to save data");
+                }
                 self.last_activity = Instant::now();
             }
             if let Some(frame) = &self.frame {
@@ -1002,9 +1066,10 @@ impl State {
         }
     }
 
-    /// What the interface around the picture depends on: whether it shows, and its size.
-    fn pictured(&self) -> (bool, Option<(u32, u32)>) {
-        (matches!(self.view, View::Live), self.frame.as_ref().map(|frame| (frame.width(), frame.height())))
+    /// What the interface around the picture depends on: whether it shows, its size, and whether it is still the last
+    /// one from the internet.
+    fn pictured(&self) -> (bool, Option<(u32, u32)>, bool) {
+        (matches!(self.view, View::Live), self.frame.as_ref().map(|frame| (frame.width(), frame.height())), self.moving.is_some())
     }
 
     /// When to look again although nothing happens; for the interface only while it is `seen`. A time that has passed
@@ -1018,6 +1083,7 @@ impl State {
             }
         };
         consider(self.retry_at.filter(|_| !self.halted));
+        consider(self.moving);
         consider(self.live_deadline.filter(|_| !live));
         consider(self.lock_until.map(|until| {
             let now = Instant::now();
@@ -1867,6 +1933,11 @@ impl State {
         let welcome = self.welcome.clone().unwrap_or_default();
         let display = self.display_hz.map(|hz| format!("{hz:.0} Hz")).unwrap_or_else(|| "–".into());
         let rows: Vec<(&str, String)> = vec![
+            ("Connection", match self.stats.path {
+                Path::Local => "Local network",
+                Path::Direct => "Internet, direct",
+                Path::Relayed => "Internet, server",
+            }.to_string()),
             ("Resolution", format!("{} × {}", frame.width(), frame.height())),
             ("Received", format!("{:.0} fps", self.meter.received_fps)),
             ("Shown", format!("{:.0} fps", self.meter.shown_fps)),

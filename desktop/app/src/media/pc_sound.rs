@@ -32,8 +32,8 @@ fn bitrate(layout: Layout) -> i32 {
 /// What a listener gets.
 #[derive(Clone, Debug)]
 pub enum Heard {
-    /// 20 ms of sound: one Opus packet, in base64 as the link carries it, and how many channels it has.
-    Sound { data: Arc<str>, channels: u8 },
+    /// 20 ms of sound: one raw Opus packet, and how many channels it has.
+    Sound { data: Arc<[u8]>, channels: u8 },
     /// This PC's sound can't be captured.
     Failed,
 }
@@ -139,7 +139,7 @@ impl PcSound {
             let (surround, stereo) = (self.surround.receiver_count() > 0, self.stereo.receiver_count() > 0);
             while let Some(()) = stream.read(|frames| {
                 blocks.push(frames, watch.gain(), surround, stereo, |to, layout, packet| {
-                    let data: Arc<str> = lumen_link::message::base64::encode(&packet).into();
+                    let data: Arc<[u8]> = packet.into();
                     let heard = Heard::Sound { data, channels: layout.channels() as u8 };
                     if to != To::Stereo {
                         let _ = self.surround.send(heard.clone());
@@ -334,7 +334,7 @@ mod tests {
             while let Ok(item) = heard.try_recv() {
                 let Heard::Sound { data, channels } = item else { panic!("capture failed") };
                 widest = widest.max(channels);
-                player.push(Layout::from_channels(channels.into()).unwrap(), &lumen_link::message::base64::decode(&data).unwrap());
+                player.push(Layout::from_channels(channels.into()).unwrap(), &data);
                 count += 1;
                 let mut out = vec![0f32; BLOCK_FRAMES * loudest.len()];
                 player.fill(&mut out, loudest.len(), &mut ramp);

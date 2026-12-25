@@ -279,9 +279,18 @@ impl App {
         self.refresh();
     }
 
+    /// The phone whose screen opens: one that shares it on this network, or one that can show it from another network.
+    fn opens(&self, id: &str) -> Option<discovery::Phone> {
+        let here = self.shared.discovery.phones().into_iter().find(|phone| phone.id == id && phone.live);
+        here.or_else(|| {
+            self.shared.links.get(id).filter(PhoneLink::shows_screen)?;
+            Some(discovery::Phone::away(id, &self.shared.store.get().phones.get(id)?.name))
+        })
+    }
+
     fn on_start(&mut self, event_loop: &ActiveEventLoop, event: StartEvent) {
         match event {
-            StartEvent::Act(Act::Screen(id)) => match self.shared.discovery.phones().into_iter().find(|phone| phone.id == id && phone.live) {
+            StartEvent::Act(Act::Screen(id)) => match self.opens(&id) {
                 Some(phone) => {
                     self.open_phone(event_loop, &phone);
                     // A phone's window may open behind others; this one was asked for.
@@ -629,6 +638,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.refresh();
             }
             UserEvent::Link(event) => {
+                if matches!(event, LinkEvent::Changed) {
+                    self.viewers.values_mut().for_each(Viewer::link_changed);
+                }
                 let changed = self.hub.as_mut().is_none_or(|hub| hub.on_link(event));
                 self.do_card_jobs(event_loop);
                 if self.floats && self.shared.store.get().cards && !self.shared.links.linked().is_empty() {

@@ -127,6 +127,18 @@ public class ShareService extends Service {
         return true;
     }
 
+    /** Makes Android draw the screen again: it draws everything on a surface that the display just got. */
+    static void redraw() {
+        ShareService service = running;
+        if (service == null) return;
+        service.main.post(() -> {
+            if (service.display == null) return;
+            Surface surface = service.display.getSurface();
+            service.display.setSurface(null);
+            service.display.setSurface(surface);
+        });
+    }
+
     /** The token audio playback capture needs; null when not sharing. */
     static MediaProjection projection() {
         ShareService service = running;

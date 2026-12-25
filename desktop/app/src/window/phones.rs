@@ -11,6 +11,7 @@ use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInf
 use lumen_link::message::features;
 
 use super::add::Add;
+use super::away::Away;
 use super::parts::Textures;
 use super::{feed, ground, Request, Tab, View, APART, GAP};
 use crate::discovery::{Phone, Via};
@@ -51,6 +52,11 @@ impl Row {
     pub fn there(&self, view: &View) -> bool {
         self.live.is_some() || view.links.get(&self.id).is_some_and(|link| link.state == LinkState::Linked)
     }
+}
+
+/// The phone to open: one that shares its screen on this network, or one on another network that can show it from there.
+fn opens(row: &Row, link: Option<&PhoneLink>) -> Option<Phone> {
+    row.live.clone().or_else(|| link.is_some_and(PhoneLink::shows_screen).then(|| Phone::away(&row.id, &row.name)))
 }
 
 /// What one frame of the window shows.
@@ -121,12 +127,14 @@ pub struct Phones {
     /// The phone that was asked to ring, and when.
     rang: Option<(String, Instant)>,
     covers: super::playing::Covers,
+    away: Away,
     wallpapers: Textures,
 }
 
 impl Phones {
     pub fn new(shared: Arc<Shared>) -> Phones {
         Phones {
+            away: Away::new(Arc::clone(&shared)),
             wallpapers: Textures::new(Arc::clone(&shared)),
             shared,
             previous: HashSet::new(),
@@ -183,9 +191,10 @@ impl Phones {
         self.first_list = true;
     }
 
-    pub fn prepare(&self) -> List {
+    pub fn prepare(&mut self) -> List {
         let found = self.shared.discovery.phones();
         let settings = self.shared.store.get();
+        self.away.keep(&settings);
         List { rows: saved_rows(&found, &settings), nearby: nearby_phones(&found, &settings), searching: self.shared.discovery.is_searching(), settings }
     }
 
@@ -207,8 +216,9 @@ impl Phones {
     /// A phone as it looks, with its wallpaper when it shows it, at most `side` pixels tall.
     fn device(&mut self, ui: &Ui, row: &Row, view: &View, settings: &Settings, side: u32) -> Device {
         let saved = settings.phones.get(&row.id);
-        let linked = view.links.get(&row.id).is_some_and(|link| link.state == LinkState::Linked);
-        let wallpaper = saved.and_then(|saved| self.wallpapers.wallpaper(ui, &row.id, saved, linked, side));
+        // The picture doesn't go through a server.
+        let here = view.links.get(&row.id).is_some_and(|link| link.state == LinkState::Linked && !link.remote);
+        let wallpaper = saved.and_then(|saved| self.wallpapers.wallpaper(ui, &row.id, saved, here, side));
         looks(saved, &row.name).with_picture(wallpaper)
     }
 
@@ -295,24 +305,27 @@ impl Phones {
             if wide { [cell(0.0, 0.0), cell(1.0, 0.0), cell(2.0, 0.0)] } else { [cell(0.0, 0.0).union(cell(1.0, 0.0)), cell(0.0, 1.0), cell(1.0, 1.0)] };
         let base = Id::unique(("tile", &row.id));
 
-        let live = row.live.is_some();
+        let (phone, live) = (opens(row, link), row.live.is_some());
+        let ready = phone.is_some();
         let tile = Tile {
             icon: &icons::PRESENT,
-            title: if live && !is_open { "Open screen" } else { "Screen" },
-            state: match (live, is_open) {
+            title: if ready && !is_open { "Open screen" } else { "Screen" },
+            state: match (ready, is_open) {
                 (true, true) => "Open on this PC",
-                (true, false) => "See and use it on this PC",
+                (true, false) if live => "See and use it on this PC",
+                (true, false) => "Over the internet, while the phone is live",
                 _ if settings.open_saved => "Opens here when you tap Go live on the phone",
                 _ => "Tap Go live on the phone first",
             },
-            corner: if live { Corner::Mark(&icons::CHEVRON) } else { Corner::Nothing },
+            corner: if ready { Corner::Mark(&icons::CHEVRON) } else { Corner::Nothing },
             on: is_open,
+            // Whether one that is away shares its screen is not known here.
             primary: live && !is_open,
-            enabled: live,
+            enabled: ready,
             touch: false,
         };
-        if let (Some(_), Some(phone)) = (widgets::tile(ui, base.with("screen"), screen, &tile), &row.live) {
-            requests.push(Request::Open(phone.clone()));
+        if let (Some(_), Some(phone)) = (widgets::tile(ui, base.with("screen"), screen, &tile), phone) {
+            requests.push(Request::Open(phone));
         }
 
         let linked = link.is_some_and(|link| link.state == LinkState::Linked);
@@ -380,6 +393,7 @@ impl Phones {
                     }
                 });
             }
+            self.away.options(ui, &mut card, &row.id, saved, settings.link && saved.link, requests);
         }
         if link.is_some_and(|link| link.state == LinkState::Linked && !link.can(features::SPEAKER)) {
             let detail = "To play this PC's sound, the phone needs Lumen 1.4 or later, with Play a PC's sound turned on in its Link settings.";
@@ -393,6 +407,10 @@ impl Phones {
                     Via::Added => "added by you",
                 };
                 card.icon(&icons::PHONE, false).text(ui, "Address", &format!("{address} · {via}"));
+            }
+            None if link.is_some_and(|link| link.state == LinkState::Linked && link.remote) => {
+                let detail = "Files, photos and texts, and using the phone as a remote, work once it is on this PC's network again.";
+                card.icon(&icons::INFO, false).text(ui, "On another network", detail);
             }
             None => {
                 card.icon(&icons::INFO, false).text(ui, "Not on this network", "Open Lumen on the phone, on the same Wi-Fi as this PC. It links by itself.");
@@ -429,10 +447,10 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, row: &Row, device: &Device, view
     // The phone. Its picture opens it too.
     let slot = Rect::from_min_max(pos2(hero.max.x - if page.width < 420.0 { 104.0 } else { 150.0 }, hero.min.y + 2.0), hero.max - vec2(6.0, 0.0));
     let live = row.live.is_some();
-    let hover = if live {
+    let hover = if let Some(phone) = opens(row, link) {
         let response = ui.interact(slot, base.with("picture"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
-        if let (true, Some(phone)) = (response.clicked(), &row.live) {
-            requests.push(Request::Open(phone.clone()));
+        if response.clicked() {
+            requests.push(Request::Open(phone));
         }
         ui.ctx().animate_bool_with_time(base.with("hover"), response.hovered(), theme::motion(0.2))
     } else {
@@ -520,13 +538,14 @@ fn brief(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: bool
         return (if is_open { "Its screen is open" } else { "Sharing its screen" }.to_string(), MUTED);
     }
     let state = link.filter(|_| linking(row, settings)).map(|link| (&link.state, link.speaker, link.status.and_then(|status| status.battery)));
+    let linked = if link.is_some_and(|link| link.remote) { "Linked remotely" } else { "Linked" };
     match state {
         Some((LinkState::Refused, ..)) => ("Needs its PIN again".into(), AMBER),
         Some((LinkState::Failed(_), ..)) => ("Trying again".into(), FAINT),
         Some((LinkState::Connecting, ..)) => ("Linking…".into(), MUTED),
         Some((LinkState::Linked, true, _)) => ("Playing this PC".into(), MUTED),
-        Some((LinkState::Linked, _, Some(percent))) => (format!("Linked · {percent}%"), MUTED),
-        Some((LinkState::Linked, ..)) => ("Linked".into(), MUTED),
+        Some((LinkState::Linked, _, Some(percent))) => (format!("{linked} · {percent}%"), MUTED),
+        Some((LinkState::Linked, ..)) => (linked.into(), MUTED),
         _ if linking(row, settings) => ("Away".into(), FAINT),
         _ => ("Not linked".into(), FAINT),
     }
@@ -542,8 +561,12 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
             Some(LinkState::Refused) => return "It forgot this PC.".into(),
             Some(LinkState::Failed(_)) => return "Could not link. Trying again…".into(),
             Some(LinkState::Connecting) => return "Linking…".into(),
+            Some(LinkState::Linked) if link.is_some_and(|link| link.remote) => "Linked with this PC over the internet",
             Some(LinkState::Linked) => "Linked with this PC",
-            Some(LinkState::Waiting) | None if linking(row, settings) => return "Not on this network".into(),
+            Some(LinkState::Waiting) | None if linking(row, settings) => {
+                // With Remote Link on, why the server can't be used.
+                return link.and_then(|link| link.trouble).unwrap_or("Not on this network").into();
+            }
             _ => return "Saved, not linked".into(),
         }
     };
@@ -554,7 +577,7 @@ fn status(row: &Row, link: Option<&PhoneLink>, settings: &Settings, is_open: boo
 mod tests {
     use super::*;
     use crate::store::SavedPhone;
-    use lumen_link::Status;
+    use lumen_link::{Hello, Status};
 
     fn phone(id: &str, name: &str, address: &str, via: Via, live: bool, link: bool, pair: bool) -> Phone {
         Phone { id: id.into(), name: name.into(), address: address.into(), via, live, link, pair }
@@ -573,7 +596,7 @@ mod tests {
     }
 
     fn link(state: LinkState) -> PhoneLink {
-        PhoneLink { state, hello: None, status: None, speaker: false }
+        PhoneLink { state, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false }
     }
 
     #[test]
@@ -601,6 +624,22 @@ mod tests {
         assert_eq!(said(Some(&away)), both("Not on this network", "Away"));
         assert_eq!(said(None), both("Not on this network", "Away"));
         assert_eq!(said(Some(&link(LinkState::Refused))), both("It forgot this PC.", "Needs its PIN again"));
+    }
+
+    #[test]
+    fn a_phone_on_another_network_says_so() {
+        let settings = settings();
+        let hello = |can: &[&str]| Hello { features: can.iter().map(|feature| feature.to_string()).collect(), ..Hello::default() };
+        let mut far = PhoneLink { remote: true, hello: Some(hello(&[features::SCREEN])), ..link(LinkState::Linked) };
+        assert_eq!(status(&row(false), Some(&far), &settings, false), "Linked with this PC over the internet");
+        assert_eq!(brief(&row(false), Some(&far), &settings, false).0, "Linked remotely");
+        assert!(opens(&row(false), Some(&far)).is_some_and(|phone| phone.id == "a" && !phone.live));
+        assert!(opens(&row(true), Some(&far)).is_some_and(|phone| phone.live), "its own network comes first");
+        far.hello = Some(hello(&[]));
+        assert!(opens(&row(false), Some(&far)).is_none(), "it can't show its screen from there");
+        let waits = PhoneLink { trouble: Some("Lumen's server is full"), ..link(LinkState::Waiting) };
+        assert_eq!(status(&row(false), Some(&waits), &settings, false), "Lumen's server is full");
+        assert_eq!(brief(&row(false), Some(&waits), &settings, false).0, "Away");
     }
 
     #[test]
