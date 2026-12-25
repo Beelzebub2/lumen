@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, ClippedPrimitive, CursorIcon, Id, Rect, Sense, TexturesDelta, Ui, ViewportId};
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use egui_winit::accesskit_winit;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -15,7 +15,6 @@ use winit::window::{ResizeDirection, Window, WindowAttributes};
 
 use crate::gfx::video::Frame;
 use crate::gfx::{Canvas, Gpu, VideoSlot};
-#[cfg(target_os = "linux")]
 use crate::system;
 use crate::ui::icons;
 use crate::ui::pulse::{self, Pulse};
@@ -25,6 +24,8 @@ use crate::ui::widgets::{self, IconLook};
 /// A drawn interface stands in for a new one this long at most, so what it says about the time ("5 minutes ago")
 /// stays right in a window that keeps drawing.
 const STANDS_FOR: Duration = Duration::from_secs(1);
+/// How soon a floating window draws its next frame on a system where nothing else holds it back.
+const PACE: Duration = Duration::from_millis(if cfg!(windows) { 0 } else { 8 });
 
 pub struct Shell {
     pub window: Arc<Window>,
@@ -43,6 +44,16 @@ pub struct Shell {
     pub hidden: bool,
     /// The person asked for the window, so it comes forward as soon as drawing shows it.
     forward: bool,
+    /// For a window that floats.
+    float: Option<Float>,
+}
+
+/// Where a floating window is, in physical pixels.
+#[derive(Default)]
+struct Float {
+    place: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>,
+    /// It is on the screen, or on its way there.
+    shown: bool,
 }
 
 /// A drawn interface, to show again while only the phone's picture or a small animation moves.
@@ -65,6 +76,29 @@ impl Shell {
     ) -> Result<Shell, String> {
         let attributes = attributes.with_decorations(false).with_visible(false).with_window_icon(window_icon());
         let (window, canvas) = Canvas::open(event_loop, gpu, attributes)?;
+        Ok(Shell::with(event_loop, window, canvas, proxy, None))
+    }
+
+    /// A window that floats above all others without taking the keyboard: a notification, or what opens at Lumen's icon.
+    /// It is in sight once it has a place ([`Self::place`]) and is drawn.
+    pub fn floating(
+        event_loop: &ActiveEventLoop,
+        gpu: &Arc<Gpu>,
+        title: &str,
+        proxy: EventLoopProxy<impl From<accesskit_winit::Event> + Send + 'static>,
+    ) -> Result<Shell, String> {
+        let attributes = Window::default_attributes().with_title(title).with_decorations(false).with_visible(false).with_resizable(false);
+        let (window, canvas) = Canvas::floating(event_loop, gpu, attributes.with_inner_size(PhysicalSize::new(16, 16)))?;
+        Ok(Shell::with(event_loop, window, canvas, proxy, Some(Float::default())))
+    }
+
+    fn with(
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+        canvas: Canvas,
+        proxy: EventLoopProxy<impl From<accesskit_winit::Event> + Send + 'static>,
+        float: Option<Float>,
+    ) -> Shell {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         super::brand::install(&ctx);
@@ -80,7 +114,7 @@ impl Shell {
         // Screen readers and other assistive tools see the interface's buttons and fields by name. The
         // adapter has to exist before the window is first shown.
         state.init_accesskit(event_loop, &window, proxy);
-        Ok(Shell {
+        Shell {
             window,
             ctx,
             state,
@@ -91,14 +125,59 @@ impl Shell {
             stale: Cell::new(true),
             hidden: false,
             forward: false,
-        })
+            float,
+        }
     }
 
-    /// Takes the window out of sight until `show`.
+    /// Whether what is behind a floating window shows where nothing is drawn, so it can have a shadow and fade.
+    pub fn is_see_through(&self) -> bool {
+        self.canvas.is_see_through()
+    }
+
+    /// Moves a floating window there, in physical pixels. A new size has it drawn again; a new place alone does not.
+    pub fn place(&mut self, at: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+        let Some(float) = &mut self.float else { return };
+        let before = float.place.replace((at, size));
+        if before == Some((at, size)) {
+            return;
+        }
+        system::put(&self.window, at, size, false);
+        if before.is_none_or(|(_, before)| before != size) {
+            self.redraw();
+        }
+    }
+
+    /// Whether a floating window is on the screen.
+    pub fn is_shown(&self) -> bool {
+        self.float.as_ref().is_some_and(|float| float.shown)
+    }
+
+    /// Gives a floating window the keyboard, now or as soon as it is on the screen.
+    pub fn take_keyboard(&mut self) {
+        match &self.float {
+            Some(float) if float.shown => system::take_keyboard(&self.window),
+            _ => self.forward = true,
+        }
+    }
+
+    /// Gives the keyboard back to the window that had it before [`Self::take_keyboard`].
+    pub fn give_back_keyboard(&mut self) {
+        self.forward = false;
+        system::give_back_keyboard(&self.window);
+    }
+
+    /// Takes the window out of sight until `show`. A floating one needs a new place then.
     pub fn hide(&mut self) {
         self.hidden = true;
         self.forward = false;
-        self.window.set_visible(false);
+        match &mut self.float {
+            Some(float) => {
+                *float = Float::default();
+                system::give_back_keyboard(&self.window);
+                system::put_away(&self.window);
+            }
+            None => self.window.set_visible(false),
+        }
         self.rest();
     }
 
@@ -142,10 +221,13 @@ impl Shell {
         [self.repaint_at, self.pulse_at].into_iter().flatten().min()
     }
 
-    /// Lets the next `draw` show the window again, and brings it forward.
+    /// Lets the next `draw` show the window again, and brings it forward unless it floats.
     pub fn show(&mut self) {
         self.hidden = false;
         self.stale.set(true);
+        if self.float.is_some() {
+            return;
+        }
         if self.window.is_minimized().unwrap_or(false) {
             self.window.set_minimized(false);
         }
@@ -174,8 +256,15 @@ impl Shell {
 
     /// Passes a window event to egui; returns whether the window should draw again.
     pub fn on_event(&mut self, event: &WindowEvent) -> bool {
-        if let WindowEvent::Resized(size) = event {
-            self.canvas.resize(size.width, size.height);
+        match event {
+            WindowEvent::Resized(size) => self.canvas.resize(size.width, size.height),
+            // Windows then changes its size as well; it gets its place again.
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(float) = &mut self.float {
+                    float.place = None;
+                }
+            }
+            _ => {}
         }
         let response = self.state.on_window_event(&self.window, event);
         if response.repaint {
@@ -226,7 +315,7 @@ impl Shell {
             .get(&ViewportId::ROOT)
             .map(|viewport| viewport.repaint_delay)
             .filter(|delay| *delay < Duration::from_secs(3600))
-            .map(|delay| Instant::now() + delay);
+            .map(|delay| Instant::now() + if self.float.is_some() { delay.max(PACE) } else { delay });
 
         let pixels_per_point = output.pixels_per_point;
         let mut primitives = self.ctx.tessellate(output.shapes, pixels_per_point);
@@ -236,7 +325,15 @@ impl Shell {
         self.canvas.paint(&self.window, pixels_per_point, &mut primitives, output.textures_delta, video);
         self.pulse_at = pulse::next(&pulses).map(|every| Instant::now() + every);
         self.drawn = lasts.then_some(Drawn { primitives, pulses, pixels_per_point, size, time, at });
-        if !self.window.is_visible().unwrap_or(true) {
+        if let Some(float) = &mut self.float {
+            if let (Some((at, size)), false) = (float.place, float.shown) {
+                system::put(&self.window, at, size, true);
+                float.shown = true;
+                if std::mem::take(&mut self.forward) {
+                    system::take_keyboard(&self.window);
+                }
+            }
+        } else if !self.window.is_visible().unwrap_or(true) {
             // Shown after the first frame is drawn, so it never flashes white.
             self.window.set_visible(true);
             if std::mem::take(&mut self.forward) {

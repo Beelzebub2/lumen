@@ -5,7 +5,7 @@
 //! there with the video processor, in order with the rest of the user interface.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use egui::epaint::{ImageDelta, Primitive, Vertex};
 use egui::{ClippedPrimitive, TextureId, TexturesDelta};
@@ -63,13 +63,12 @@ pub struct Painter {
 impl Painter {
     pub fn new(gpu: Arc<Gpu>) -> Result<Painter> {
         let device = &gpu.device;
-        let vs_blob = compile(SHADER, s!("vs"), s!("vs_4_0"))?;
-        let ps_blob = compile(SHADER, s!("ps"), s!("ps_4_0"))?;
+        let (vs, ps) = shaders()?;
         unsafe {
             let mut vertex_shader = None;
-            device.CreateVertexShader(blob(&vs_blob), None, Some(&mut vertex_shader))?;
+            device.CreateVertexShader(vs, None, Some(&mut vertex_shader))?;
             let mut pixel_shader = None;
-            device.CreatePixelShader(blob(&ps_blob), None, Some(&mut pixel_shader))?;
+            device.CreatePixelShader(ps, None, Some(&mut pixel_shader))?;
 
             let elements = [
                 element(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, 0),
@@ -77,7 +76,7 @@ impl Painter {
                 element(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, 16),
             ];
             let mut layout = None;
-            device.CreateInputLayout(&elements, blob(&vs_blob), Some(&mut layout))?;
+            device.CreateInputLayout(&elements, vs, Some(&mut layout))?;
 
             let constants_desc = D3D11_BUFFER_DESC {
                 ByteWidth: 16,
@@ -394,6 +393,18 @@ fn element(name: PCSTR, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FOR
         InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
         InstanceDataStepRate: 0,
     }
+}
+
+/// The shaders, compiled for the first window and kept for the next: a notification should not wait for them.
+fn shaders() -> Result<(&'static [u8], &'static [u8])> {
+    static COMPILED: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    if COMPILED.get().is_none() {
+        let vs = compile(SHADER, s!("vs"), s!("vs_4_0"))?;
+        let ps = compile(SHADER, s!("ps"), s!("ps_4_0"))?;
+        let _ = COMPILED.set((blob(&vs).to_vec(), blob(&ps).to_vec()));
+    }
+    let (vs, ps) = COMPILED.get().unwrap();
+    Ok((vs, ps))
 }
 
 fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {

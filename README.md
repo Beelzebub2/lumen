@@ -53,6 +53,7 @@ It works like the app for Windows, described above, and this is different:
 
 - The panel in the Start menu is a Windows feature. On Linux there is none.
 - Lumen waits among the desktop's status icons when you close its window. GNOME shows such icons only with an extension, which Ubuntu comes with. Without one, start Lumen again to get its window back; to quit it, right-click its icon among your apps and choose **Quit Lumen**.
+- Your desktop shows the phone's notifications, and the menu at Lumen's icon is the desktop's own. Under X11 you can have Lumen's cards instead (**Notifications > Lumen's own notifications**), and the middle button opens Lumen's menu. Wayland lets no program put windows in a corner of the screen.
 - KDE shows a reply box in the phone's notifications. GNOME has none, so there the notification comes without its **Reply** button.
 - On Wayland, programs can't keep their own windows on top of others. Phone windows have no pin button there; use the window menu of your desktop, if it has one (**Alt+Space**).
 - Playing the PC's sound on the phone needs PipeWire, which these systems come with.
@@ -72,9 +73,11 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their buttons and a reply box; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
+
+Lumen draws them itself, on small cards in a corner of the screen. Which corner, and how long they stay, is under **Notifications > Options** in the desktop app, where you can also leave them to Windows. Lumen does so by itself while the PC is locked, Do not disturb is on or a screen reader runs. The menu at Lumen's icon in the notification area lists them too, with what goes on on the phone now, such as music or a download, and buttons to open the phone's screen, use it as the PC's speaker or ring it. Press the bell there to have them only listed for a while.
 
 New screenshots can go to the PC by themselves, ready to paste. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. This works on phones that show a notification for each screenshot, such as Samsung's; phones with plain Android 11 or later may show none.
 
@@ -126,7 +129,7 @@ Windows offers no official way to do this. Lumen loads a small module of its own
 
 A linked phone can play what the PC plays. Start it from either side:
 
-- On the PC: click **PC sound** on the phone's page in the Lumen window, or pick **Play this PC's sound on** the phone in the notification-area menu.
+- On the PC: click **PC sound** on the phone's page in the Lumen window, or **Speaker** in the menu at Lumen's icon.
 - On the phone: tap **PC sound** on Lumen's home screen, or **Play its sound** under a PC on the **PCs** page.
 
 The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.

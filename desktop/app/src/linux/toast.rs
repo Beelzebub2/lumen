@@ -43,7 +43,7 @@ struct Note {
     title: String,
     body: String,
     icon: Option<String>,
-    actions: Vec<(String, bool)>,
+    actions: Vec<(usize, String, bool)>,
     sound: bool,
     stays: bool,
 }
@@ -98,7 +98,7 @@ impl Toaster {
             title: title.into(),
             body: shown.body.into(),
             icon: shown.icon.and_then(|path| url::Url::from_file_path(path).ok()).map(String::from),
-            actions: shown.actions.iter().map(|(title, typed)| (title.to_string(), *typed)).collect(),
+            actions: shown.actions.iter().map(|(index, title, typed)| (*index, title.to_string(), *typed)).collect(),
             sound: shown.sound,
             stays: shown.stays,
         };
@@ -147,15 +147,15 @@ fn escaped(text: &str) -> String {
 }
 
 /// The buttons as the desktop takes them, name and label in turn, and which of the phone's is the reply box.
-fn buttons(actions: &[(String, bool)], can_reply: bool) -> (Vec<String>, Option<usize>) {
+fn buttons(actions: &[(usize, String, bool)], can_reply: bool) -> (Vec<String>, Option<usize>) {
     let mut buttons = vec!["default".to_string(), "Open".to_string()];
     let mut reply = None;
-    for (index, (title, typed)) in actions.iter().enumerate() {
+    for (index, title, typed) in actions {
         if !typed {
             buttons.extend([format!("act:{index}"), title.clone()]);
         } else if can_reply && reply.is_none() {
             // There is one box: the first reply button gets it.
-            reply = Some(index);
+            reply = Some(*index);
             buttons.extend([REPLY.to_string(), title.clone()]);
         }
     }
@@ -282,11 +282,11 @@ mod tests {
 
     #[test]
     fn the_phones_buttons_keep_their_places() {
-        let actions = [("Mark as read".to_string(), false), ("Reply".to_string(), true), ("Archive".to_string(), false)];
+        let actions = [(0, "Mark as read".to_string(), false), (1, "Reply".to_string(), true), (3, "Archive".to_string(), false)];
         let (shown, reply) = buttons(&actions, false);
-        assert_eq!((shown.join("|").as_str(), reply), ("default|Open|act:0|Mark as read|act:2|Archive", None));
+        assert_eq!((shown.join("|").as_str(), reply), ("default|Open|act:0|Mark as read|act:3|Archive", None));
         let (shown, reply) = buttons(&actions, true);
-        assert_eq!((shown.join("|").as_str(), reply), ("default|Open|act:0|Mark as read|inline-reply|Reply|act:2|Archive", Some(1)));
+        assert_eq!((shown.join("|").as_str(), reply), ("default|Open|act:0|Mark as read|inline-reply|Reply|act:3|Archive", Some(1)));
     }
 
     #[test]
