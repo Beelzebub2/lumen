@@ -1,23 +1,38 @@
 name: CI
 
+# A pull request builds the apps quickly. `main` builds them the way a release does as well, and is the only one to save
+# what it built of other people's code (`save-if`), for everyone after it: a pull request then builds little but Lumen.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'LICENSE']
+    paths: ['**', '!**.md', '!LICENSE', '!website/**', website/assets/icon.svg]
   pull_request:
-    paths-ignore: ['**.md', 'LICENSE']
+    paths: ['**', '!**.md', '!LICENSE', '!website/**', website/assets/icon.svg]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # On `main`, one that is stopped saves nothing.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  build:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
+  android:
+    name: Phone app (${{ matrix.build }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(github.event_name == 'pull_request' && '["quick"]' || '["quick", "full"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,26 +47,41 @@ jobs:
         with:
           cache-provider: basic
 
+      # Unoptimised, it is built in a fraction of the time. `full` is what a release ships.
+      - name: Build quickly
+        if: matrix.build == 'quick'
+        run: printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 OPT_LEVEL=1 >> "$GITHUB_ENV"
+
       # The Rust library, libLumen.so, is built for each kind of phone by Gradle through cargo-ndk.
       - name: Set up Rust for Android
         run: |
           rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
           rustup default stable
           rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: android-${{ matrix.build }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set up cargo-ndk and the NDK
+        run: |
           cargo install cargo-ndk --locked --version 4.1.2
           ndk="$(sed -n 's/^ndk = "\(.*\)"/\1/p' gradle/libs.versions.toml)"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
-
-      - name: Test the Rust code
-        run: cargo test --locked -p lumen-phone -p lumen-link
+          [ -d "$ANDROID_HOME/ndk/$ndk" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
       # The release build runs R8, which is where missing keep rules show up.
       - name: Test, lint and build
         run: ./gradlew :phone:testDebugUnitTest :phone:lintRelease :phone:assembleRelease
 
-  desktop:
+  windows:
+    name: Lumen Setup (${{ matrix.build }})
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(github.event_name == 'pull_request' && '["quick"]' || '["quick", "full"]') }}
     defaults:
       run:
         shell: bash
@@ -65,16 +95,23 @@ jobs:
         with:
           node-version: '22'
 
+      # Unoptimised, it is built in a fraction of the time. `full` is what a release ships.
+      - name: Build quickly
+        if: matrix.build == 'quick'
+        run: printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 OPT_LEVEL=1 >> "$GITHUB_ENV"
+
       - name: Set up Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
 
-      - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop -p lumen-start
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: setup-${{ matrix.build }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Builds the app and Lumen Setup the way a release does, then tests the setup, which carries the app.
+      # Builds the app and Lumen Setup, then tests the setup, which carries the app.
       - name: Build Lumen Setup
         run: |
           node scripts/build-installer.mjs
@@ -82,8 +119,13 @@ jobs:
 
   # Ubuntu 24.04 is the oldest system the packages run on.
   linux:
+    name: Linux packages (${{ matrix.build }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(github.event_name == 'pull_request' && '["quick"]' || '["quick", "full"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,9 +135,13 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
-            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm makepkg libarchive-tools zstd desktop-file-utils appstream \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-            gstreamer1.0-libav gstreamer1.0-pipewire libegl1 libgles2 libgl1-mesa-dri
+            libpipewire-0.3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            rpm makepkg libarchive-tools zstd desktop-file-utils appstream
+
+      # Unoptimised, it is built in a fraction of the time. `full` is what a release ships.
+      - name: Build quickly
+        if: matrix.build == 'quick'
+        run: printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 OPT_LEVEL=1 >> "$GITHUB_ENV"
 
       - name: Set up Rust
         run: |
@@ -103,29 +149,53 @@ jobs:
           rustup default stable
           rustc --version
 
-      - name: Test the app
-        run: cargo test --locked -p lumen-kit -p lumen-desktop
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: packages-${{ matrix.build }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the packages
         run: |
           desktop-file-validate desktop/linux/dev.lumen.desktop.desktop
           desktop/linux/package.sh
 
-      - name: Install the package
-        run: |
-          sudo apt-get install -y -q --no-install-recommends ./target/packages/lumen-desktop_*_amd64.deb
-          appstreamcli validate --no-net /usr/share/metainfo/dev.lumen.desktop.metainfo.xml
-          ! ldd /usr/bin/lumen-desktop | grep 'not found'
-
-      # The oldest systems the README names, the newest Fedora, and Arch Linux as it is today.
-      - name: Install the packages elsewhere
+      # Here, the oldest systems the README names, the newest Fedora, and Arch Linux as it is today: all at the same time.
+      - name: Install the packages
         run: |
           check='test -x /usr/bin/lumen-desktop && ! ldd /usr/bin/lumen-desktop | grep "not found"'
-          docker run --rm -v "$PWD/target/packages:/packages:ro" debian:13 sh -ec \
-            "apt-get update -q; apt-get install -y -q --no-install-recommends /packages/*.deb; $check"
+          here() {
+            sudo apt-get install -y -q --no-install-recommends ./target/packages/lumen-desktop_*_amd64.deb
+            appstreamcli validate --no-net /usr/share/metainfo/dev.lumen.desktop.metainfo.xml
+            sh -ec "$check"
+          }
+          on() {
+            docker run --rm -v "$PWD/target/packages:/packages:ro" "$1" sh -ec "$2; $check"
+          }
+          export -f here on
+          export check
+          mkdir "$RUNNER_TEMP/installs"
+          declare -A installs
+          start() {
+            bash -euo pipefail -c '"$@"' - "${@:2}" > "$RUNNER_TEMP/installs/$1.log" 2>&1 &
+            installs[$1]=$!
+          }
+          start ubuntu-24.04 here
+          start debian-13 on debian:13 'apt-get update -q; apt-get install -y -q --no-install-recommends /packages/*.deb'
           for fedora in 40 latest; do
-            docker run --rm -v "$PWD/target/packages:/packages:ro" "fedora:$fedora" sh -ec \
-              "dnf install -y -q --setopt=install_weak_deps=False /packages/*.rpm; $check"
+            start "fedora-$fedora" on "fedora:$fedora" 'dnf install -y -q --setopt=install_weak_deps=False /packages/*.rpm'
           done
-          docker run --rm -v "$PWD/target/packages:/packages:ro" archlinux:latest sh -ec \
-            "pacman -Syu --noconfirm --noprogressbar >/dev/null; pacman -U --noconfirm --noprogressbar /packages/*.pkg.tar.zst; $check"
+          start arch on archlinux:latest \
+            'pacman -Syu --noconfirm --noprogressbar >/dev/null; pacman -U --noconfirm --noprogressbar /packages/*.pkg.tar.zst'
+          failed=0
+          for system in "${!installs[@]}"; do
+            result=0
+            wait "${installs[$system]}" || result=$?
+            echo "::group::$system"
+            cat "$RUNNER_TEMP/installs/$system.log"
+            echo "::endgroup::"
+            if [ "$result" != 0 ]; then
+              echo "::error::The package does not install on $system"
+              failed=1
+            fi
+          done
+          exit "$failed"
