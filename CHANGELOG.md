@@ -4,22 +4,6 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
-### Added
-
-- Share one app instead of the whole screen. On Android 14 and later, Android asks which when you go live. The picture takes the app's shape, and goes black while another app is in front; the PC can control the app while it fills the phone's screen. The phone's sound still comes from every app. On Android 14 to 16 the question starts with one app, so sharing the whole screen takes a tap more than before.
-
-### Changed
-
-- Staying linked costs the phone far less battery. With nothing to send, the PC now wakes a sleeping phone about 6 times an hour. Before, it was about 400 times, or 875 while Lumen's window was open on the PC. With Remote Link on, or where the network keeps the phone's announcements from the PC, it is about 60 times. Both sides ask at once instead when something is sent, when you open Lumen, or when the phone comes back to the network. Both the phone and the PC need this version. Through Remote Link's server nothing changes.
-- Watching for copies wakes the phone's Lumen far less. On Android 13 and later, once Android's clipboard panel has come with three copies in a row, Lumen listens only for that panel, so using other apps no longer wakes it. On all phones it stops listening 5 minutes after the last PC left. What you copied in the 5 minutes before a PC comes back still goes to it.
-
-### Fixed
-
-- A copy, or something shared with **Send to PC**, is no longer lost when the other side left without a word a moment before. It goes out again when the link is back.
-- Copies reach the PC again after you turn Lumen off and on in Android's Accessibility settings. Before, none did until Lumen itself started anew.
-- What a PC already has is not sent to it again after Android ended Lumen in the background.
-- A copy made while the phone is very busy, such as while it installs apps, is no longer lost that easily. Lumen now waits up to 15 seconds for its turn at the clipboard instead of 3.
-
 ## [1.11.0] - 2026-12-25
 
 ### Added
@@ -32,10 +16,13 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - **Calls, alarms and downloads** under **Settings > Notifications** on the phone, to keep all of those on the phone. The desktop app has switches for pictures, for calls, and for the rest.
 - The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
 - Lumen can turn control from the PC back on by itself on phones that turn it off when Lumen updates. It needs one command from a PC, once: see **Settings > Control from your PC > Stay on after updates** on the phone. Without it, Lumen tells you when an update turned control off, and a tap leads to the switch.
+- Share one app instead of the whole screen. On Android 14 and later, Android asks which when you go live. The picture takes the app's shape, and goes black while another app is in front; the PC can control the app while it fills the phone's screen. The phone's sound still comes from every app. On Android 14 to 16 the question starts with one app, so sharing the whole screen takes a tap more than before.
 - **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, folders, text messages and the phone as a remote work at home only. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
 
 ### Changed
 
+- Staying linked costs the phone far less battery. With nothing to send, the PC now wakes a sleeping phone about 6 times an hour. Before, it was about 400 times, or 875 while Lumen's window was open on the PC. With Remote Link on, or where the network keeps the phone's announcements from the PC, it is about 60 times. Both sides ask at once instead when something is sent, when you open Lumen, or when the phone comes back to the network. Both the phone and the PC need this version. Through Remote Link's server nothing changes.
+- Watching for copies wakes the phone's Lumen far less. On Android 13 and later, once Android's clipboard panel has come with three copies in a row, Lumen listens only for that panel, so using other apps no longer wakes it. On all phones it stops listening 5 minutes after the last PC left. What you copied in the 5 minutes before a PC comes back still goes to it.
 - Setting up control from the PC shows what to tap in Android's settings, step by step and with pictures, in the words your phone uses. When Lumen is on, it comes back by itself.
 - Apps' icons in notifications are sharper.
 - The notifications that files arrived and that the phone rings look like the others.
@@ -47,7 +34,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
 - A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 - On Android 13 and later, copies made with a button Lumen does not know reach the PC right away too. Lumen now notices the panel Android shows after a copy. Before, it waited for the message that comes with it, which Android 14 can send too early to hear and later updates of Android 16 send in another way, so such copies waited until you opened Lumen. Samsung's phones have no such panel.
-- A copy is no longer lost when the phone is busy for more than a second just after it.
+- A copy made while the phone is busy, such as while it installs apps, is no longer lost that easily. Lumen now waits up to 15 seconds for its turn at the clipboard instead of 1.
+- A copy, or something shared with **Send to PC**, is no longer lost when the other side left without a word a moment before. It goes out again when the link is back.
+- Copies reach the PC again after you turn Lumen off and on in Android's Accessibility settings. Before, none did until Lumen itself started anew.
+- What a PC already has is not sent to it again after Android ended Lumen in the background.
 - Copies reach the PC right away on phones set to any language Android speaks. In 39 of Android's 86 translations, among them Latin American Spanish, Croatian, Persian, Bengali, Urdu, Tamil and Filipino, Lumen did not understand the message that something was copied, so copies made with an app's own button often waited until you opened Lumen.
 - The PC's 5.1 and 7.1 sound keeps all its channels on a phone's HDMI or USB output that takes them with 16 bits only. Lumen mixed it to stereo there. 5.1 also plays on an output that has 7.1 but not 5.1.
 - On Linux, the phone plays the channels of programs that have more than 7.1, such as the ones above you in 7.1.4. They were left out.
