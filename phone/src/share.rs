@@ -1,5 +1,6 @@
-//! Sharing the screen: asking Android for it, the encoder at the right size, and keeping both in step with the
-//! screen turning. Java's ShareService holds the MediaProjection and reports here through Bridge's natives.
+//! Sharing the screen, or one app on it: asking Android for it, the encoder at the right size, and keeping both in step
+//! with the screen turning or the app changing size. Java's ShareService holds the MediaProjection and reports here
+//! through Bridge's natives.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +30,8 @@ struct Capture {
     /// The bitrate the encoder was last given.
     bitrate: u32,
     last_keyframe: Option<Instant>,
-    screen: (u32, u32),
+    /// The size of what is shared, before it is scaled for the encoder.
+    shared: (u32, u32),
     /// Made for viewers away from this network.
     away: bool,
 }
@@ -69,7 +71,7 @@ pub fn viewers_changed(core: &Core) {
     }
 }
 
-/// Asks Android to share the screen (the person confirms). False when Lumen isn't on screen to ask.
+/// Asks Android to share the screen (the person confirms, and may pick one app). False when Lumen isn't on screen to ask.
 pub fn request() -> bool {
     jvm::call_bool("requestCapture", "()Z", &[]).unwrap_or(false)
 }
@@ -126,19 +128,20 @@ pub fn estimate(viewer: u64, bps: Option<u64>) {
     }
 }
 
-fn screen() -> Option<(u32, u32, u32)> {
+/// The size of what is shared and the screen's density.
+fn captured() -> Option<(u32, u32, u32)> {
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
-        let array = env.call_static_method(class, "screen", "()[I", &[])?.l()?;
+        let array = env.call_static_method(class, "captured", "()[I", &[])?.l()?;
         let mut values = [0i32; 3];
         env.get_int_array_region(jni::objects::JIntArray::from(array), 0, &mut values)?;
         Ok((values[0].max(1) as u32, values[1].max(1) as u32, values[2].max(1) as u32))
     })
 }
 
-/// Picks the size, frame rate and bitrate, and starts an encoder for the screen as it is now.
+/// Picks the size, frame rate and bitrate, and starts an encoder for what is shared as it is now.
 fn open_encoder(core: &Core, away: bool) -> Result<(Encoder, Plan, (u32, u32, u32)), String> {
-    let (width, height, dpi) = screen().ok_or("the screen's size is unknown")?;
+    let (width, height, dpi) = captured().ok_or("the screen's size is unknown")?;
     let settings = core.store.get();
     let description = jvm::call_string("encoder", "()Ljava/lang/String;", &[]).ok_or("this phone has no H.264 encoder")?;
     let fields: Vec<&str> = description.split('|').collect();
@@ -221,7 +224,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureStarted(_env: JNIEnv,
                 log::warn!("No virtual display");
             }
             let bitrate = plan.start_bitrate;
-            *CAPTURE.lock().unwrap() = Some(Capture { encoder, plan, bitrate, last_keyframe: None, screen: (width, height), away });
+            *CAPTURE.lock().unwrap() = Some(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height), away });
             core.change(|state| state.problem = None);
             crate::sound::start();
             core.set_sharing(true);
@@ -238,9 +241,9 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureStarted(_env: JNIEnv,
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_captureResized(_env: JNIEnv, _class: JClass) {
     let Some(core) = core::get() else { return };
-    let Some((width, height, _)) = screen() else { return };
+    let Some((width, height, _)) = captured() else { return };
     let away = AWAY.load(Ordering::Relaxed);
-    if CAPTURE.lock().unwrap().as_ref().is_none_or(|capture| capture.screen == (width, height) && capture.away == away) {
+    if CAPTURE.lock().unwrap().as_ref().is_none_or(|capture| capture.shared == (width, height) && capture.away == away) {
         return;
     }
     // A new encoder at the new size; the display moves to it before the old one goes.
@@ -248,9 +251,9 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureResized(_env: JNIEnv,
         Ok((encoder, plan, (width, height, dpi))) => {
             show(&encoder, dpi);
             let bitrate = plan.start_bitrate;
-            let old = CAPTURE.lock().unwrap().replace(Capture { encoder, plan, bitrate, last_keyframe: None, screen: (width, height), away });
+            let old = CAPTURE.lock().unwrap().replace(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height), away });
             drop(old);
-            log::info!("Screen now {width}x{height}{}", if away { ", for a viewer away from here" } else { "" });
+            log::info!("Sharing {width}x{height} now{}", if away { ", for a viewer away from here" } else { "" });
         }
         Err(error) => log::warn!("Could not set the encoder up again: {error}"),
     }
@@ -263,6 +266,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureStopped(_env: JNIEnv,
     drop(old);
     ESTIMATES.lock().unwrap().clear();
     if let Some(core) = core::get() {
+        crate::control::set_hidden(core, false);
         core.set_sharing(false);
     }
     log::info!("Sharing stopped");

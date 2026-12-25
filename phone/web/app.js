@@ -1231,6 +1231,8 @@
       } else if (message.type === 'notice') {
         if (message.code === 'password') toast('For your safety, type passwords on the phone itself');
         else if (message.code === 'no_field') toast('Tap a text box on the phone first');
+        else if (message.code === 'hidden') toast('Open the shared app on the phone to go on');
+        else if (message.code === 'partly') toast('Let the app fill the phone’s screen to control it');
       }
     });
     channel.addEventListener('close', () => {

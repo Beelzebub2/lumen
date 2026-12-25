@@ -30,6 +30,7 @@ public class TapActivity extends Activity {
     /** Send what was copied last to the linked PCs. */
     static final String COPY = "dev.lumen.screencast.COPY";
 
+    private static final int ANDROID_17 = 37;
     private static final int CAPTURE = 1;
     private static final int PERMISSIONS = 2;
     /** How long the PC has to answer. */
@@ -124,14 +125,23 @@ public class TapActivity extends Activity {
         if (requestCode == PERMISSIONS) askCapture();
     }
 
-    private void askCapture() {
+    /**
+     * Android's own question. Since Android 14 it offers one app or the whole screen, and starts with one app; Android 17
+     * lets Lumen start it with the whole screen.
+     */
+    private Intent consent() {
         MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
-        // Lumen shares the whole screen: skip the single-app choice Android's dialog would start with.
-        Intent consent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            ? manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-            : manager.createScreenCaptureIntent();
+        if (Build.VERSION.SDK_INT < ANDROID_17) return manager.createScreenCaptureIntent();
+        return manager.createScreenCaptureIntent(new MediaProjectionConfig.Builder()
+            .setSourceEnabled(MediaProjectionConfig.PROJECTION_SOURCE_DISPLAY, true)
+            .setSourceEnabled(MediaProjectionConfig.PROJECTION_SOURCE_APP, true)
+            .setInitiallySelectedSource(MediaProjectionConfig.PROJECTION_SOURCE_DISPLAY)
+            .build());
+    }
+
+    private void askCapture() {
         try {
-            startActivityForResult(consent, CAPTURE);
+            startActivityForResult(consent(), CAPTURE);
         } catch (RuntimeException e) {
             Bridge.captureFailed("Screen capture is not available on this phone.");
             finish();
@@ -143,7 +153,12 @@ public class TapActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != CAPTURE) return;
         if (resultCode == RESULT_OK && data != null) {
-            ShareService.start(this, resultCode, data);
+            try {
+                ShareService.start(this, resultCode, data);
+            } catch (IllegalStateException e) {
+                // The app that was picked is in front by now, and Android took Lumen for one in the background.
+                Bridge.captureFailed("Android did not allow screen sharing to start. Please try again.");
+            }
         } else {
             Bridge.captureFailed(null);
         }

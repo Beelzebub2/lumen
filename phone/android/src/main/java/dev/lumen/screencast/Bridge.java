@@ -15,6 +15,7 @@ import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
@@ -124,8 +125,11 @@ public final class Bridge {
     /** Consent given and the projection running: Rust makes the encoder and calls ShareService.show. */
     static native void captureStarted();
 
-    /** The screen turned or changed size while shared. */
+    /** The screen, or the one app that is shared, turned or changed size. */
     static native void captureResized();
+
+    /** The one app that is shared left the screen, or is back on it. */
+    static native void captureHidden(boolean hidden);
 
     /** Sharing ended, by Lumen, the notification or Android. */
     static native void captureStopped();
@@ -133,8 +137,15 @@ public final class Bridge {
     /** Sharing could not start; null when the person declined. */
     static native void captureFailed(String reason);
 
-    /** The screen's full size in pixels, as now turned, and its density: width, height, dpi. */
-    static int[] screen() {
+    /** The size in pixels of what is shared, as now turned, and the screen's density: width, height, dpi. */
+    static int[] captured() {
+        int[] screen = screen();
+        Point content = ShareService.content();
+        return content == null ? screen : new int[] { content.x, content.y, screen[2] };
+    }
+
+    /** The same for the whole screen. */
+    private static int[] screen() {
         WindowManager windows = context.getSystemService(WindowManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Rect bounds = windows.getMaximumWindowMetrics().getBounds();

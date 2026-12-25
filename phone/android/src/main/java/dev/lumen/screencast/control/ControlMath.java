@@ -8,6 +8,8 @@ final class ControlMath {
     /** How far scroll drags keep from the display's edges, which belong to system gestures. */
     private static final float EDGE_SHARE = 0.08f;
     private static final float EDGE_MIN_PX = 24f;
+    /** Android may round the size of what is shared a little differently than the display's. */
+    private static final float SIZE_SLACK = 0.02f;
 
     private ControlMath() {
     }
@@ -71,6 +73,19 @@ final class ControlMath {
         return new Spot(
             clamp((float) (clamp(x, 0, 1) * width), 0, width - 1),
             clamp((float) (clamp(y, 0, 1) * height), 0, height - 1));
+    }
+
+    /**
+     * Whether what is shared covers the display, whichever way each is turned: the whole screen, or one app that fills
+     * it. An app in split screen or a window of its own doesn't.
+     */
+    static boolean fills(int width, int height, int displayWidth, int displayHeight) {
+        return near(Math.min(width, height), Math.min(displayWidth, displayHeight))
+            && near(Math.max(width, height), Math.max(displayWidth, displayHeight));
+    }
+
+    private static boolean near(int shared, int display) {
+        return Math.abs(shared - display) <= display * SIZE_SLACK;
     }
 
     /**

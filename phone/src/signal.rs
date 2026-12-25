@@ -240,6 +240,9 @@ async fn session(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&
                 Happening::ControlOpen => {
                     let state = *control_state.borrow_and_update();
                     peer.send_control(&control::state_message(state));
+                    if let Some(notice) = control::hidden_notice() {
+                        peer.send_control(&notice);
+                    }
                 }
                 Happening::Control(text) => control::handle(core, id, &text),
                 Happening::Picture(data, whole) => present::picture(id, data, whole),

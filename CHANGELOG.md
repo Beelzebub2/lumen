@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Share one app instead of the whole screen. On Android 14 and later, Android asks which when you go live. The picture takes the app's shape, and goes black while another app is in front; the PC can control the app while it fills the phone's screen. The phone's sound still comes from every app. On Android 14 to 16 the question starts with one app, so sharing the whole screen takes a tap more than before.
+
 ## [1.11.0] - 2026-12-25
 
 ### Added

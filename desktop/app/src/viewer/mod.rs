@@ -588,6 +588,8 @@ impl State {
             Event::Notice(code) => match code.as_str() {
                 "password" => self.toast("For your safety, type passwords on the phone itself"),
                 "no_field" => self.toast("Tap a text box on the phone first"),
+                "hidden" => self.toast("Open the shared app on the phone to go on"),
+                "partly" => self.toast("Let the app fill the phone's screen to control it"),
                 _ => {}
             },
             Event::Stats(stats) => self.stats = stats,

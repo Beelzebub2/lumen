@@ -1,7 +1,9 @@
 package dev.lumen.screencast.control;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import dev.lumen.screencast.control.ControlMath.Drag;
 import dev.lumen.screencast.control.ControlMath.Spot;
@@ -31,6 +33,19 @@ public class ControlMathTest {
         assertSpot(1079f, 0f, ControlMath.toDisplay(1.2, -0.1, 1080, 2340));
         assertNull(ControlMath.toDisplay(Double.NaN, 0.5, 1080, 2340));
         assertNull(ControlMath.toDisplay(0.5, 0.5, 0, 2340));
+    }
+
+    @Test
+    public void knowsWhatFillsTheDisplay() {
+        assertTrue(ControlMath.fills(1080, 2340, 1080, 2340));
+        // The display turned, and Android hasn't told the new size of the app yet.
+        assertTrue(ControlMath.fills(1080, 2340, 2340, 1080));
+        assertTrue(ControlMath.fills(1079, 2338, 1080, 2340));
+        // Split screen, half and half and as far as the divider goes, and a window of its own.
+        assertFalse(ControlMath.fills(1080, 1155, 1080, 2340));
+        assertFalse(ControlMath.fills(1080, 2100, 1080, 2340));
+        assertFalse(ControlMath.fills(1155, 1080, 2340, 1080));
+        assertFalse(ControlMath.fills(800, 1000, 1080, 2340));
     }
 
     @Test

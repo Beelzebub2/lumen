@@ -16,6 +16,8 @@ use crate::ui::{Access, Control};
 
 /// Whether the accessibility service runs.
 static SERVICE: AtomicBool = AtomicBool::new(false);
+/// Whether the one app that is shared left the phone's screen: its picture is black until it is back.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Why it doesn't, as ControlAccess.java numbers it, and whether the person came back from its switch without turning
 /// it on.
@@ -62,6 +64,27 @@ pub fn state_message(state: Control) -> Value {
         Control::On => "on",
     };
     json!({ "type": "control", "state": state })
+}
+
+/// Something to tell the person at a viewer, by a code it has words for.
+fn notice(code: &str) -> Value {
+    json!({ "type": "notice", "code": code })
+}
+
+/// What a viewer that comes while the shared app is hidden is told about its black picture.
+pub fn hidden_notice() -> Option<Value> {
+    HIDDEN.load(Ordering::Relaxed).then(|| notice("hidden"))
+}
+
+/// Records whether the shared app is hidden, and tells everyone who watches once it is.
+pub fn set_hidden(core: &Core, hidden: bool) {
+    if HIDDEN.swap(hidden, Ordering::Relaxed) || !hidden {
+        return;
+    }
+    log::info!("The shared app left the screen");
+    for viewer in core.state().viewers {
+        let _ = core.to_viewer.send((viewer.id, ToViewer::Control(notice("hidden"))));
+    }
 }
 
 /// Does what a viewer asks, while control is on.
@@ -135,6 +158,13 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_usesControl(_env: JNIEnv, _c
 extern "system" fn Java_dev_lumen_screencast_Bridge_controlNotice(mut env: JNIEnv, _class: JClass, viewer: jlong, code: JString) {
     let Ok(code) = env.get_string(&code).map(String::from) else { return };
     if let Some(core) = core::get() {
-        let _ = core.to_viewer.send((viewer as u64, ToViewer::Control(json!({ "type": "notice", "code": code }))));
+        let _ = core.to_viewer.send((viewer as u64, ToViewer::Control(notice(&code))));
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_captureHidden(_env: JNIEnv, _class: JClass, hidden: jboolean) {
+    if let Some(core) = core::get() {
+        set_hidden(core, hidden != 0);
     }
 }
