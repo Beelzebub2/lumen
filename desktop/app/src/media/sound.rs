@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use lumen_kit::sound::{RATE, SILENCE};
-pub use lumen_kit::sound::{Layout, Player};
+pub use lumen_kit::sound::Player;
 
 /// When a phone's sound last came out of this PC, in milliseconds since the first time anyone asked.
 static HEARD: AtomicU64 = AtomicU64::new(0);

@@ -20,7 +20,7 @@ use crate::discovery::Phone;
 use crate::gfx::video::Frame;
 use crate::media::h264;
 use crate::media::recorder::{Recorded, Recorder};
-use crate::media::sound::{Layout, Output, Player};
+use crate::media::sound::{Output, Player};
 use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Stats, VideoFrame, Welcome};
 use crate::present::{capture, Presenter};
 use crate::scene;
@@ -107,7 +107,7 @@ impl Media for Sink {
         if let Some(recorder) = self.recorder.lock().unwrap().as_ref() {
             recorder.sound(&packet);
         }
-        self.sound.push(Layout::Stereo, &packet.data);
+        self.sound.push_timed(&packet.data, packet.time_100ns);
     }
 }
 

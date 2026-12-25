@@ -40,6 +40,7 @@ pub(super) struct Decoder {
     state: *mut OpusMSDecoder,
     layout: Layout,
     pcm: Vec<f32>,
+    pub(super) last_time_100ns: Option<i64>,
 }
 
 // The decoder is only used behind the mutex in `Player`.
@@ -56,7 +57,7 @@ impl Decoder {
         if error != 0 || state.is_null() {
             log::warn!("Opus decoder could not start ({error})");
         }
-        Decoder { state, layout, pcm: vec![0.0; LONGEST_PACKET * layout.channels()] }
+        Decoder { state, layout, pcm: vec![0.0; LONGEST_PACKET * layout.channels()], last_time_100ns: None }
     }
 
     pub fn layout(&self) -> Layout {
@@ -65,12 +66,24 @@ impl Decoder {
 
     /// The frames in `packet`, or None when it can't be read.
     pub fn decode(&mut self, packet: &[u8]) -> Option<impl Iterator<Item = Frame> + '_> {
-        if self.state.is_null() || packet.is_empty() {
+        if packet.is_empty() {
             return None;
         }
-        // SAFETY: `pcm` has room for LONGEST_PACKET frames.
+        self.decode_frames(packet, LONGEST_PACKET)
+    }
+
+    /// A zero-length input requests Opus loss concealment for exactly one missing packet.
+    pub fn conceal(&mut self) -> Option<impl Iterator<Item = Frame> + '_> {
+        self.decode_frames(&[], BLOCK_FRAMES)
+    }
+
+    fn decode_frames(&mut self, packet: &[u8], limit: usize) -> Option<impl Iterator<Item = Frame> + '_> {
+        if self.state.is_null() {
+            return None;
+        }
+        // SAFETY: both limits fit in pcm. A zero length enters the decoder's loss path.
         let count = unsafe {
-            opus_multistream_decode_float(self.state, packet.as_ptr(), packet.len() as i32, self.pcm.as_mut_ptr(), LONGEST_PACKET as i32, 0)
+            opus_multistream_decode_float(self.state, packet.as_ptr(), packet.len() as i32, self.pcm.as_mut_ptr(), limit as i32, 0)
         };
         let channels = self.layout.channels();
         let count = usize::try_from(count).ok().filter(|count| *count > 0)?;

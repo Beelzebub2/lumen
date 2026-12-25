@@ -127,16 +127,15 @@ pub fn push(link: u64, channels: u8, packet: &[u8]) {
     let Some(playing) = playing.as_mut().filter(|playing| playing.link == link) else { return };
     let gap = playing.last_packet.elapsed();
     playing.last_packet = Instant::now();
-    let Some(output) = &mut playing.output else { return };
-    if gap > Duration::from_millis(600) {
-        output.stream.reset();
+    if playing.output.is_none() {
+        return;
     }
     playing.player.push(layout, packet);
     if playing.resting {
         playing.rest(false);
     }
     if let Some(output) = &mut playing.output {
-        if let Err(error) = output.stream.write_ready(&playing.player) {
+        if let Err(error) = output.stream.write_ready(&playing.player, gap) {
             log::info!("Audio output ended: {error}");
             playing.player.set_broken(true);
         }
