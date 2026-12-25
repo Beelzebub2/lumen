@@ -4,6 +4,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-25
+
 ### Added
 
 - Once a PC is saved, the phone's home screen offers to share the clipboard. **Turn on** starts it and shows how to turn on Lumen in Android's Accessibility settings, which lets copies go out as you make them. It works with the keyboard you already use, such as Gboard or Samsung's. Before, both steps were in **Settings > Clipboard** only.
@@ -213,7 +215,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Beelzebub2/lumen/compare/v1.7.0...v1.8.0
