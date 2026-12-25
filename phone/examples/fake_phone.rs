@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use lumen::data;
-use lumen::peer::{Frame as Encoded, Happening, Peer, Rates};
+use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
 use lumen_kit::sound::{Encoder, Layout};
 use lumen_link::message::{base64, features, Action, Call, CallAction, CallState, Clip, Hello, Kind, Media, MediaAction, Notification, Player, Progress, Role, Status};
@@ -130,7 +130,7 @@ async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: 
     let welcome = json!({ "type": "welcome", "device": name, "id": id, "codec": "H.264", "sound": true, "saved": true });
     ws.send(Frame::text(welcome.to_string())).await.map_err(text)?;
     let rates = Rates { min: 4_000_000, start: 20_000_000, max: 40_000_000 };
-    let (mut peer, offer) = Peer::new(&[std::net::Ipv4Addr::LOCALHOST.into()], true, rates).await?;
+    let (mut peer, offer) = Peer::new(Place::Here(&[std::net::Ipv4Addr::LOCALHOST.into()]), true, rates).await?;
     ws.send(Frame::text(offer.to_string())).await.map_err(text)?;
     let mut encoder = Encoder::new(Layout::Stereo, 128_000).ok_or("no Opus encoder")?;
     let (start, mut shown, mut heard) = (tokio::time::Instant::now(), 0u64, 0u64);

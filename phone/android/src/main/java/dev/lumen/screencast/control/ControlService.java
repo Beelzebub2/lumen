@@ -135,6 +135,7 @@ public class ControlService extends AccessibilityService {
         handler = new Handler(thread.getLooper());
         running = this;
         Bridge.controlReady(true);
+        ControlAccess.started();
         LinkService.syncIfNeeded(this);
     }
 
@@ -150,6 +151,7 @@ public class ControlService extends AccessibilityService {
     @Override
     public boolean onUnbind(Intent intent) {
         shutDown();
+        ControlAccess.stopped();
         return super.onUnbind(intent);
     }
 
@@ -176,7 +178,7 @@ public class ControlService extends AccessibilityService {
      * which app is shared nor where on the display it is, so only one that fills the display can be controlled.
      */
     private String outOfReach(Point display) {
-        if (ShareService.away()) return "away";
+        if (ShareService.hidden()) return "hidden";
         Point shared = ShareService.content();
         return shared == null || ControlMath.fills(shared.x, shared.y, display.x, display.y) ? null : "partly";
     }
@@ -192,7 +194,7 @@ public class ControlService extends AccessibilityService {
         Point size = displaySize();
         if (action == DOWN && !reaches(viewer)) return;
         if (action == MOVE && outOfReach(size) != null) {
-            // The app went away under the finger: lift it where it is.
+            // The app went out of sight under the finger: lift it where it is.
             touch.release(viewer);
             return;
         }

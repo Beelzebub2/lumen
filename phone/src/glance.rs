@@ -70,7 +70,7 @@ fn title(view: &View) -> String {
 fn detail(view: &View) -> String {
     if view.sharing {
         return match view.viewers.as_slice() {
-            [] if view.url.is_none() => "Live · no Wi-Fi".into(),
+            [] if view.url.is_none() && !view.linked.iter().any(|pc| pc.away) => "Live · no Wi-Fi".into(),
             [] => "Live · waiting for a PC".into(),
             [name] => format!("Live · {name} is watching"),
             viewers => format!("Live · {} PCs are watching", viewers.len()),
@@ -126,7 +126,7 @@ mod tests {
     }
 
     fn linked(name: &str, plays: bool) -> Linked {
-        Linked { id: name.into(), name: name.into(), plays, remote: false, player: None }
+        Linked { id: name.into(), name: name.into(), plays, away: false, remote: false, player: None }
     }
 
     fn at_home() -> View {
@@ -174,6 +174,9 @@ mod tests {
         assert_eq!(says(&view), (true, 2, "Live · 2 PCs are watching".into(), "2 watching".into()));
         view = View { sharing: true, url: None, ..at_home() };
         assert_eq!(says(&view), (true, 0, "Live · no Wi-Fi".into(), "Live".into()));
+        // A PC linked through a server can watch all the same.
+        view.linked = vec![Linked { away: true, ..linked("Desk PC", true) }];
+        assert_eq!(says(&view).2, "Live · waiting for a PC");
         view.sharing = false;
         assert_eq!(Glance::of(&view).sharing, "On your PC");
     }

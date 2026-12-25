@@ -105,6 +105,7 @@ pub const LINK: Icon = Icon(&[
     Path("M11.2 7.4l1.7-1.7a3.8 3.8 0 0 1 5.4 5.4l-1.7 1.7"),
     Path("M12.8 16.6l-1.7 1.7a3.8 3.8 0 0 1-5.4-5.4l1.7-1.7"),
 ], 24.0);
+pub const GLOBE: Icon = Icon(&[Circle { x: 12.0, y: 12.0, r: 8.5 }, Path("M3.5 12h17M12 3.5a13 13 0 0 1 0 17a13 13 0 0 1 0-17z")], 24.0);
 pub const PHOTO: Icon = Icon(&[
     Round { x: 3.5, y: 4.5, w: 17.0, h: 15.0, r: 2.6 },
     Circle { x: 8.8, y: 9.6, r: 1.5 },

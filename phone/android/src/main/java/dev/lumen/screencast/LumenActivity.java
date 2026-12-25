@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.widget.Toast;
+import dev.lumen.screencast.control.ControlAccess;
 import dev.lumen.screencast.remote.RemoteActivity;
 import android.view.View;
 import android.view.Window;
@@ -26,6 +27,33 @@ public class LumenActivity extends NativeActivity {
     private static final int ACCESS = 4;
 
     private static volatile LumenActivity shown;
+
+    static void remoteDialog(String pc) {
+        LumenActivity activity = shown;
+        if (activity == null) return;
+        android.widget.LinearLayout fields = new android.widget.LinearLayout(activity);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int padding = (int) (24 * activity.getResources().getDisplayMetrics().density);
+        fields.setPadding(padding, padding / 2, padding, 0);
+        android.widget.EditText server = new android.widget.EditText(activity);
+        server.setHint("Server address (https://…)");
+        server.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        server.setSingleLine(true);
+        android.widget.EditText token = new android.widget.EditText(activity);
+        token.setHint("Code from its owner, if you got one");
+        token.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setSingleLine(true);
+        token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        fields.addView(server);
+        fields.addView(token);
+        new android.app.AlertDialog.Builder(activity)
+            .setTitle("Another server")
+            .setMessage("Without a code, you sign in with GitHub. Your PC follows by itself while it is linked on this network.")
+            .setView(fields)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Turn on", (dialog, which) -> Bridge.enroll(pc, server.getText().toString(), token.getText().toString()))
+            .show();
+    }
 
     static {
         // NativeActivity opens the library itself, but only System.loadLibrary lets Java find its native methods.
@@ -62,6 +90,17 @@ public class LumenActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, LumenActivity::back);
         }
+        if (savedInstanceState == null) follow(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        follow(intent);
+    }
+
+    private static void follow(Intent intent) {
+        if (intent != null && ControlAccess.SHOW.equals(intent.getAction())) showAccess();
     }
 
     @Override
@@ -72,6 +111,7 @@ public class LumenActivity extends NativeActivity {
         PhoneLink.reportStatus();
         // The person may come from Android's settings.
         Bridge.accessChanged();
+        ControlAccess.look();
         confirmUpdate();
     }
 
@@ -198,6 +238,9 @@ public class LumenActivity extends NativeActivity {
 
     /** Back was pressed or swiped. */
     private static native void back();
+
+    /** Opens the page about Lumen's accessibility service. */
+    private static native void showAccess();
 
     /** The space the system bars, the display cutout and the keyboard take at each edge, in pixels. */
     private static native void setInsets(int left, int top, int right, int bottom);

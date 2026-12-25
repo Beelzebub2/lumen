@@ -4,8 +4,12 @@
 //! design is in `docs/link.md`.
 
 pub mod data;
+pub mod door;
 pub mod message;
 pub mod secure;
+pub mod relay;
+pub mod remote;
+pub mod udp;
 
 pub use message::{Action, Hello, Message, Notification, Status};
 pub use secure::{Channel, Hand, LinkError, PcHandshake, PhoneHandshake, Session};

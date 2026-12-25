@@ -3,6 +3,7 @@
 //! through Bridge's natives.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use jni::JNIEnv;
 use crate::core::{self, Core};
 use crate::encoder::Encoder;
 use crate::jvm;
+use crate::rate::Rates;
 use crate::sizing;
 
 /// What the encoder was set up with, kept to adapt the bitrate later.
@@ -30,6 +32,8 @@ struct Capture {
     last_keyframe: Option<Instant>,
     /// The size of what is shared, before it is scaled for the encoder.
     shared: (u32, u32),
+    /// Made for viewers away from this network.
+    away: bool,
 }
 
 static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
@@ -40,6 +44,32 @@ static ESTIMATES: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 const MIN_FLOOR: u32 = 1_500_000;
 /// A software encoder can't keep up with a phone's native resolution or high frame rates.
 const SOFTWARE_SHORT_SIDE: u32 = 720;
+
+/// The encoder repeats a picture every 100 ms at first, so after this long the screen stands still.
+const STILL: Duration = Duration::from_millis(150);
+
+/// Everyone who watches is away from this network, so the picture is small enough for the internet.
+static AWAY: AtomicBool = AtomicBool::new(false);
+const AWAY_SHORT_SIDE: u32 = 720;
+const AWAY_FPS: u32 = 30;
+const AWAY_RATES: Rates = Rates { min: 400_000, start: 2_000_000, max: 8_000_000 };
+/// A little less than the relay lets through, which leaves room for sound and for packets sent again.
+const RELAYED_MAX: u32 = 3_400_000;
+
+/// The rates for a viewer away from this network, whose packets go through the relay or directly.
+pub fn away_rates(relayed: bool) -> Rates {
+    Rates { max: if relayed { RELAYED_MAX } else { AWAY_RATES.max }, ..AWAY_RATES }
+}
+
+/// Sets the encoder up for who watches now: small and slow only while nobody watches on this network.
+pub fn viewers_changed(core: &Core) {
+    let viewers = core.state().viewers;
+    let away = !viewers.is_empty() && viewers.iter().all(|viewer| viewer.remote);
+    if AWAY.swap(away, Ordering::Relaxed) != away && core.sharing() {
+        // On Java's main thread, where the screen turning changes the encoder too.
+        jvm::call("refreshCapture", "()V", &[]);
+    }
+}
 
 /// Asks Android to share the screen (the person confirms, and may pick one app). False when Lumen isn't on screen to ask.
 pub fn request() -> bool {
@@ -53,18 +83,27 @@ pub fn stop() {
 
 /// Makes the next picture a key frame, at most a few times a second however many viewers ask.
 pub fn request_keyframe() {
-    let mut capture = CAPTURE.lock().unwrap();
-    let Some(capture) = capture.as_mut() else { return };
-    if capture.last_keyframe.is_some_and(|at| at.elapsed() < Duration::from_millis(300)) {
-        return;
+    let still = {
+        let mut capture = CAPTURE.lock().unwrap();
+        let Some(capture) = capture.as_mut() else { return };
+        if capture.last_keyframe.is_some_and(|at| at.elapsed() < Duration::from_millis(300)) {
+            return;
+        }
+        capture.last_keyframe = Some(Instant::now());
+        capture.encoder.request_keyframe();
+        capture.encoder.idle() > STILL
+    };
+    if still {
+        // There would be no next picture until something on the screen moves.
+        jvm::call("redrawCapture", "()V", &[]);
     }
-    capture.last_keyframe = Some(Instant::now());
-    capture.encoder.request_keyframe();
 }
 
 /// The bitrate range the stream may use, while sharing.
-pub fn plan() -> Option<(u32, u32, u32)> {
-    CAPTURE.lock().unwrap().as_ref().map(|capture| (capture.plan.min_bitrate, capture.plan.start_bitrate, capture.plan.max_bitrate))
+pub fn plan() -> Option<Rates> {
+    let capture = CAPTURE.lock().unwrap();
+    let plan = &capture.as_ref()?.plan;
+    Some(Rates { min: plan.min_bitrate, start: plan.start_bitrate, max: plan.max_bitrate })
 }
 
 /// Records the rate a viewer can take (None when it leaves) and sets the encoder to the slowest viewer's.
@@ -101,7 +140,7 @@ fn captured() -> Option<(u32, u32, u32)> {
 }
 
 /// Picks the size, frame rate and bitrate, and starts an encoder for what is shared as it is now.
-fn open_encoder(core: &Core) -> Result<(Encoder, Plan, (u32, u32, u32)), String> {
+fn open_encoder(core: &Core, away: bool) -> Result<(Encoder, Plan, (u32, u32, u32)), String> {
     let (width, height, dpi) = captured().ok_or("the screen's size is unknown")?;
     let settings = core.store.get();
     let description = jvm::call_string("encoder", "()Ljava/lang/String;", &[]).ok_or("this phone has no H.264 encoder")?;
@@ -116,10 +155,15 @@ fn open_encoder(core: &Core) -> Result<(Encoder, Plan, (u32, u32, u32)), String>
         fps = fps.min(60);
         cap = Some(cap.unwrap_or(SOFTWARE_SHORT_SIDE).min(SOFTWARE_SHORT_SIDE));
     }
-    let requested = settings.bitrate_mbps * 1_000_000;
+    let mut requested = settings.bitrate_mbps * 1_000_000;
+    if away {
+        fps = fps.min(AWAY_FPS);
+        cap = Some(cap.unwrap_or(AWAY_SHORT_SIDE).min(AWAY_SHORT_SIDE));
+        requested = requested.min(AWAY_RATES.max);
+    }
     let max_bitrate = encoder_max.map_or(requested, |max| requested.min(max));
-    let min_bitrate = max_bitrate.min(MIN_FLOOR.max(max_bitrate / 10));
-    let start_bitrate = min_bitrate.max(max_bitrate / 2);
+    let min_bitrate = max_bitrate.min(if away { AWAY_RATES.min } else { MIN_FLOOR.max(max_bitrate / 10) });
+    let start_bitrate = min_bitrate.max(if away { AWAY_RATES.start.min(max_bitrate) } else { max_bitrate / 2 });
     // Above 60 fps the size shrinks until the encoder keeps up; up to 60 only the size is checked.
     let check_fps = if fps > 60 { fps as i32 } else { 0 };
     let (capture_width, capture_height) = sizing::target(width, height, cap, align, |w, h| {
@@ -173,13 +217,14 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_sharesSound(_env: JNIEnv, _c
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_captureStarted(_env: JNIEnv, _class: JClass) {
     let Some(core) = core::get() else { return };
-    match open_encoder(core) {
+    let away = AWAY.load(Ordering::Relaxed);
+    match open_encoder(core, away) {
         Ok((encoder, plan, (width, height, dpi))) => {
             if !show(&encoder, dpi) {
                 log::warn!("No virtual display");
             }
             let bitrate = plan.start_bitrate;
-            *CAPTURE.lock().unwrap() = Some(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height) });
+            *CAPTURE.lock().unwrap() = Some(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height), away });
             core.change(|state| state.problem = None);
             crate::sound::start();
             core.set_sharing(true);
@@ -197,19 +242,20 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureStarted(_env: JNIEnv,
 extern "system" fn Java_dev_lumen_screencast_Bridge_captureResized(_env: JNIEnv, _class: JClass) {
     let Some(core) = core::get() else { return };
     let Some((width, height, _)) = captured() else { return };
-    if CAPTURE.lock().unwrap().as_ref().is_none_or(|capture| capture.shared == (width, height)) {
+    let away = AWAY.load(Ordering::Relaxed);
+    if CAPTURE.lock().unwrap().as_ref().is_none_or(|capture| capture.shared == (width, height) && capture.away == away) {
         return;
     }
     // A new encoder at the new size; the display moves to it before the old one goes.
-    match open_encoder(core) {
+    match open_encoder(core, away) {
         Ok((encoder, plan, (width, height, dpi))) => {
             show(&encoder, dpi);
             let bitrate = plan.start_bitrate;
-            let old = CAPTURE.lock().unwrap().replace(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height) });
+            let old = CAPTURE.lock().unwrap().replace(Capture { encoder, plan, bitrate, last_keyframe: None, shared: (width, height), away });
             drop(old);
-            log::info!("Sharing {width}x{height} now");
+            log::info!("Sharing {width}x{height} now{}", if away { ", for a viewer away from here" } else { "" });
         }
-        Err(error) => log::warn!("Could not follow the new size: {error}"),
+        Err(error) => log::warn!("Could not set the encoder up again: {error}"),
     }
 }
 
@@ -220,7 +266,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_captureStopped(_env: JNIEnv,
     drop(old);
     ESTIMATES.lock().unwrap().clear();
     if let Some(core) = core::get() {
-        crate::control::set_away(core, false);
+        crate::control::set_hidden(core, false);
         core.set_sharing(false);
     }
     log::info!("Sharing stopped");

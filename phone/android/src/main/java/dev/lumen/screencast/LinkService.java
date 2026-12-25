@@ -12,14 +12,14 @@ import android.os.IBinder;
 import android.util.Log;
 
 /**
- * Keeps Lumen alive in the background while saved PCs stay linked over the local network, without needing screen
- * sharing or notification access to keep the process running.
+ * Keeps Lumen alive in the background while saved PCs stay linked, on the local network or away from it, without
+ * needing screen sharing or notification access to keep the process running.
  */
 public class LinkService extends Service {
 
     private static final String TAG = "LumenLink";
     private static final String CHANNEL = "link";
-    // 1 = ShareService, 2 = PresentActivity, 3/4 = SpeakerService, 6 = RemoteLinkService.
+    // 1 = ShareService, 2 = PresentActivity, 3/4 = SpeakerService.
     private static final int NOTIFICATION = 5;
 
     private static volatile LinkService running;

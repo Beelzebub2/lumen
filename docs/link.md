@@ -6,6 +6,8 @@ both, the phone's battery at a glance, a way to ring a lost phone, and the PC's 
 companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
 phone unless the person turned it on, and what reaches the PC is encrypted end to end.
 
+The handshake below describes direct Link v1. [Remote Link](remote-link.md) uses a separate v2 handshake for paired devices on different networks, and is off by default.
+
 ## What it does
 
 | Feature | Phone | PC |
@@ -25,7 +27,7 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | Calls | Says who calls; answers, declines, silences and starts calls. The sound stays on the phone | A card with buttons, and the call on the phone's page and in the menu |
 | Music and videos | Says what plays, and plays, pauses, skips and seeks when asked | The same, for the phone to control; shows the phone's players on its page and in the menu; pauses its own while the phone is in a call |
 | Remote | A touchpad, keyboard, slide and media buttons, and the PC's commands | Moves the pointer, presses keys and runs the commands set up on it |
-| Screen | Unchanged: Go live, Show this PC, control | Unchanged; can record what it shows |
+| Screen | Unchanged at home: Go live, Show this PC, control. On another network, a saved PC watches over the remote link, with a smaller picture | Opens a phone that is away from its page, and follows it when it comes home; can record what it shows |
 
 The protocol keeps unknown messages harmless so either side can add features first.
 
@@ -116,6 +118,9 @@ Messages are JSON objects tagged by `type`; the full list is in `link/src/messag
 it does not know. Each side sends `ping` after 25 seconds of silence (expecting `pong` within 5 seconds) and drops
 the link after 60 seconds without hearing anything. Network changes, wake, and unlock events trigger an immediate
 `ping` probe with a 2-second deadline, and a fresh link from the same PC supersedes any stale connection.
+Through a server these times are longer, because a phone asleep on its battery may answer late: a `ping` after 50
+seconds, a 10-second deadline for a probe, and 115 seconds of silence. A link through a server ends as soon as there is
+one on the local network, and never takes the place of one there.
 Both sides keep the most recent outgoing clipboard copy in memory for up to 5 minutes so copies made during a brief
 disconnect are flushed on reconnect. On Android, `CopyWatch` listens for system clipboard overlays, snackbars, and
 toasts (never status-bar notifications) so clipboard sync continues while Lumen's activity is closed.
@@ -214,6 +219,20 @@ It keeps any unwritten samples for the next packet and increases the reserve aft
 surround outputs and routes without fast playback use the audio callback with an adaptive queue. The PC uses the
 same packet size and bitrate on every playback path.
 
+### Remote Link
+
+Both sides list `away` in `hello`. The side that was set up first sends `{"type":"away","server":...,"code":...}`, on the
+local network only; the other one joins that server with the code, which works once and for that pair alone.
+
+A phone that can show its screen from another network lists `screen`. `{"type":"screen","data":{...}}` then carries what a
+viewer and the phone otherwise say on `/signal`: the PC starts with `{"type":"hello"}`, without PIN or key, because the
+link has proven who it is. [remote-link.md](remote-link.md) describes the way the picture takes.
+
+Over a server, neither side lists what needs the data connection (`files`, `photos`, `storage`, `texts`) or `remote`, and a PC
+ignores what a phone sends as its mouse and keyboard. The wallpaper needs that connection too: the PC keeps the one it has
+and asks for a new one when the phone is back on its network.
+A server takes messages of up to 256 KB. A notification that is larger goes without the picture it shows.
+
 ### Music, calls and the remote
 
 These are short messages on the link itself. Both sides send `media` with their players whenever something changes, and
@@ -235,7 +254,7 @@ on Wayland, where the desktop asks the person once. Everything held down is let 
   Before Android 13, and on Samsung's phones, the system shows no panel of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
 - When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
-  service (`LinkService`) and restarts it after reboot or an app update. On Android 12 and later, if the system
+  service (`LinkService`) and restarts it after reboot or an app update. Remote Link uses the same service. On Android 12 and later, if the system
   blocks starting that service from the background, it starts the next time Lumen opens or one of its bound
   services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
   background links.
@@ -260,7 +279,9 @@ for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, 
 Every switch in Settings takes effect at once:
 
 - Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, and phone sound.
-- Control from your PC: set up Android's accessibility service, then allow control or not.
+- Control from your PC: set up Android's accessibility service, then allow control or not. Setting it up has a page of its
+  own, with pictures of what to tap in Android's settings; Lumen comes back to it once the service runs. A second page
+  has the command that lets Lumen turn the service back on by itself (see "When the service stops").
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
 - Notifications: notification access (opens Android's switch for Lumen), send notifications, choose apps, show private
@@ -271,6 +292,16 @@ Every switch in Settings takes effect at once:
 - Files and photos: take files, open links, show photos and videos, show all files, and show the wallpaper.
 - Texts and calls: text messages and calls.
 - About: version and what Lumen does with the data.
+
+### When the service stops
+
+Android starts the accessibility service again after an update, but some phones turn its switch off then, and some leave
+the switch on without starting the service. `ControlAccess.java` remembers that the service ran. The person turning it
+off reaches the running service (`onUnbind`), and it forgets; an update or a force stop ends the process first. Eight
+seconds after Lumen starts or comes to the front, a service that ran and doesn't now is *lost* (its switch is off) or
+*stuck* (its switch is on). Home and the page about control then say so. After an update, Lumen also turns the switch back
+on if it holds `WRITE_SECURE_SETTINGS`, which only `adb` can give it, and otherwise shows a notification that leads to the
+switch. It writes nothing but its own entry in Android's list of accessibility services. PCs are told `setup` in each case.
 
 ## The window on the PC
 
@@ -323,6 +354,8 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
 - `phone/android/.../PhoneWallpaper.java`: reads the wallpaper and tells when it changes.
 - `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.
+- `link/src/remote.rs`: a device's place on a server, and signing in. `link/src/door.rs`: the way through a server for
+  video. `relay/`: the server.
 - `phone/examples/fake_phone.rs`: a pretend phone for testing the PC without a device, with files, photos and texts of its
   own, and a screen to share. With `FAKE_PHONE_ART` it sends every kind of notification. `LUMEN_PAGE=menu` opens the menu
   when a debug build of the desktop app starts.

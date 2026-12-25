@@ -1,11 +1,15 @@
 [package]
 name = "lumen-link"
-version = "1.10.0"
+version = "1.11.0"
 description = "How a Lumen phone and a Lumen PC keep in touch: the messages, the handshake and the encrypted frames"
 license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.89"
 publish = false
+
+[features]
+# Lets the apps use a relay on this computer without TLS. For tests only: released builds never turn it on.
+loopback = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,6 +19,17 @@ hkdf = "0.13"
 hmac = "0.13"
 sha2 = "0.11"
 getrandom = "0.3"
+x25519-dalek = { version = "3", features = ["getrandom"] }
+ed25519-dalek = "2"
+base64 = "0.22"
+tokio = { version = "1", features = ["net", "time", "macros"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+futures-util = { version = "0.3", features = ["sink"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 # For `examples/fake_pc.rs`, which links to a phone the way the desktop app does.
 [dev-dependencies]

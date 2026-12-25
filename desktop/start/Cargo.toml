@@ -1,6 +1,6 @@
 [package]
 name = "lumen-start"
-version = "1.10.0"
+version = "1.11.0"
 description = "Lumen's phone panel in the Windows 11 Start menu"
 license = "GPL-3.0-only"
 edition = "2021"

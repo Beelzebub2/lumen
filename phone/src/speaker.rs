@@ -33,6 +33,8 @@ struct Playing {
     pc: String,
     name: String,
     player: Arc<Player>,
+    /// The sound comes from another network, where packets arrive less evenly.
+    remote: bool,
     /// Open once SpeakerService runs.
     output: Option<Output>,
     resting: bool,
@@ -55,6 +57,7 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
     if !core.store.get().speaker {
         return false;
     }
+    let remote = core.state().linked.iter().any(|p| p.link == link && p.away);
     let replaced = {
         let mut playing = PLAYING.lock().unwrap();
         if let Some(playing) = playing.as_mut().filter(|playing| playing.pc == pc) {
@@ -62,17 +65,29 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
             playing.lost = None;
             playing.last_packet = Instant::now();
             playing.player.clear();
-            if let Some(output) = &mut playing.output {
+            playing.player.set_speaker_path(remote);
+            let moved = std::mem::replace(&mut playing.remote, remote) != remote;
+            if moved && playing.output.take().is_some() {
+                // The way there decides how much sound waits in Android.
+                let resting = playing.resting;
+                playing.open(true);
+                if resting {
+                    jvm::call("speakerAwake", "(Z)V", &[JValue::Bool(1)]);
+                }
+            } else if let Some(output) = &mut playing.output {
                 output.stream.reset();
             }
             show(core, playing);
             return true;
         }
+        let player = Player::patient();
+        player.set_speaker_path(remote);
         playing.replace(Playing {
             link,
             pc: pc.into(),
             name: name.into(),
-            player: Player::patient(),
+            player,
+            remote,
             output: None,
             resting: false,
             last_packet: Instant::now(),
@@ -235,7 +250,7 @@ async fn watch(core: &'static Core) {
 
 impl Playing {
     fn open(&mut self, direct: bool) {
-        match Output::open(&self.player, direct) {
+        match Output::open(&self.player, direct && !self.remote) {
             Ok(output) => {
                 self.output = Some(output);
                 self.resting = false;

@@ -5,7 +5,9 @@
 //! local network a viewer's link is rarely the limit; loss is the signal that it is. So: climb while
 //! reports are clean, back off when packets go missing.
 
-#[derive(Clone, Copy, Debug)]
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rates {
     pub min: u32,
     pub start: u32,
@@ -17,14 +19,40 @@ pub struct RateControl {
     rate: f64,
     nacks: u64,
     packets: u64,
+    /// The shortest way there and back so far.
+    shortest: Option<Duration>,
 }
+
+/// Packets that take this much longer than the fastest ones wait in a queue somewhere. Mobile networks keep long
+/// queues and lose nothing until the picture is seconds late.
+const QUEUED: Duration = Duration::from_millis(150);
 
 /// Fewer packets than this since the last report say too little about the link to back off for.
 const FEW_PACKETS: u64 = 30;
 
 impl RateControl {
     pub fn new(rates: Rates) -> RateControl {
-        RateControl { rates, rate: rates.start as f64, nacks: 0, packets: 0 }
+        RateControl { rates, rate: rates.start as f64, nacks: 0, packets: 0, shortest: None }
+    }
+
+    /// Takes another range, when the encoder's plan or the way to the viewer changed.
+    pub fn set(&mut self, rates: Rates) {
+        if rates != self.rates {
+            // More room than before: start as a new viewer would.
+            let from = if rates.max > self.rates.max { self.rate.max(rates.start as f64) } else { self.rate };
+            self.rate = from.clamp(rates.min as f64, rates.max as f64);
+            self.rates = rates;
+        }
+    }
+
+    /// Slows down when the way there and back got much longer. Only for viewers away from this network.
+    pub fn delay(&mut self, now: Option<Duration>) {
+        let Some(now) = now else { return };
+        let shortest = self.shortest.map_or(now, |shortest| shortest.min(now));
+        self.shortest = Some(shortest);
+        if now > shortest + QUEUED {
+            self.rate = (self.rate * 0.8).max(self.rates.min as f64);
+        }
     }
 
     pub fn rate(&self) -> u32 {
@@ -104,6 +132,28 @@ mod tests {
     use super::*;
 
     const RATES: Rates = Rates { min: 4_000_000, start: 20_000_000, max: 40_000_000 };
+
+    #[test]
+    fn slows_down_when_packets_queue_up_on_the_way() {
+        let mut control = RateControl::new(RATES);
+        let ms = |ms| Some(Duration::from_millis(ms));
+        control.delay(ms(60));
+        control.delay(ms(190));
+        assert_eq!(control.rate(), RATES.start);
+        control.delay(ms(230));
+        assert_eq!(control.rate(), RATES.start / 10 * 8);
+        (0..50).for_each(|_| control.delay(ms(2000)));
+        assert_eq!(control.rate(), RATES.min);
+    }
+
+    #[test]
+    fn follows_a_new_range() {
+        let mut control = RateControl::new(Rates { min: 400_000, start: 2_000_000, max: 8_000_000 });
+        control.set(Rates { min: 400_000, start: 2_000_000, max: 1_000_000 });
+        assert_eq!(control.rate(), 1_000_000);
+        control.set(RATES);
+        assert_eq!(control.rate(), RATES.start);
+    }
 
     #[test]
     fn climbs_to_the_most_while_nothing_is_lost() {

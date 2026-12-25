@@ -9,8 +9,8 @@ use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::widgets::{self, mix, Corner, Kind, Pressed, Tile, QUIET};
 use lumen_kit::ui::{brand, theme};
 
-use super::settings::{apps_summary, files_summary, restricted, texts_summary};
-use super::{change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
+use super::settings::{apps_summary, files_summary, texts_summary};
+use super::{access, change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
 use crate::meter::HISTORY;
 
 /// The row with Lumen's name.
@@ -147,7 +147,7 @@ fn headline(view: &View) -> Headline {
     let saved = &view.settings.pcs;
     if view.sharing {
         let detail = match view.viewers.as_slice() {
-            _ if view.url.is_none() => "Connect to Wi-Fi so your PC can reach this phone.".to_string(),
+            _ if view.url.is_none() && !view.linked.iter().any(|pc| pc.away) => "Connect to Wi-Fi so your PC can reach this phone.".to_string(),
             [] if saved.is_empty() => "Now open Lumen on your PC.".to_string(),
             [] => "Waiting for a PC to watch.".to_string(),
             [name] => format!("{name} is watching."),
@@ -159,9 +159,17 @@ fn headline(view: &View) -> Headline {
         return say("No Wi-Fi", "Join the network your PC is on.".to_string());
     }
     match view.linked.as_slice() {
+        [pc] if pc.away => say(&pc.name, "Linked over the internet.".to_string()),
         [pc] => say(&pc.name, "Linked with this phone.".to_string()),
         [first, second] => say("2 PCs linked", format!("{} and {}.", first.name, second.name)),
-        [_, _, ..] => say(&format!("{} PCs linked", view.linked.len()), "All of them are on this Wi-Fi.".to_string()),
+        linked @ [_, _, ..] => {
+            let place = match linked.iter().filter(|pc| pc.away).count() {
+                0 => "All of them are on this Wi-Fi.".to_string(),
+                1 => "One of them over the internet.".to_string(),
+                away => format!("{away} of them over the internet."),
+            };
+            say(&format!("{} PCs linked", linked.len()), place)
+        }
         [] if saved.is_empty() => say("Connect your PC", "Open Lumen on your PC, click Add phone and enter this PIN.".to_string()),
         [] if !view.settings.link => say("Link is off", "Your PCs get nothing from this phone until you turn it on.".to_string()),
         [] => {
@@ -192,6 +200,17 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
     if let Some(update) = &view.update {
         update_card(ui, page, update, action);
     }
+    if let Some((title, detail, label)) = access::trouble(view.access).filter(|_| view.lost_control() && !settings.hide_control_tip) {
+        let mut card = Card::begin(ui, page);
+        let buttons = [(None, "Not now", Kind::Ghost), (None, label, Kind::Primary)];
+        match entry(ui, &mut card, "control-lost", (&icons::POINTER, true), title, detail, &buttons).1 {
+            Some(0) => change(action, |settings| settings.hide_control_tip = true),
+            Some(_) => access::turn_on(nav, view, now, action),
+            None => {}
+        }
+        card.end(ui);
+        ui.add_space(GAP);
+    }
     if settings.pcs.is_empty() {
         pcs::connect(ui, page, view, action);
         ui.add_space(GAP);
@@ -211,7 +230,7 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
     ui.add_space(GAP);
     there(ui, page, view, action);
     tiles(ui, page, nav, view, now, action);
-    tip(ui, page, view, action);
+    tip(ui, page, nav, view, now, action);
 }
 
 /// The wide tile that shares the screen. While it is shared, how that goes, with the button that ends it.
@@ -329,6 +348,7 @@ fn tiles(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action:
     let state = match view.control {
         Control::On => "Mouse and keyboard",
         Control::Off => "Off",
+        Control::Setup if view.lost_control() => "Needs your permission",
         Control::Setup => "Not set up",
     };
     match put(ui, 3, &icons::POINTER, "Control", state, Corner::Switch(on), on, true) {
@@ -418,7 +438,7 @@ impl Sound<'_> {
 }
 
 /// One thing that is left to set up, with a way to be left alone about it.
-fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+fn tip(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     if !settings.link {
         return;
@@ -435,11 +455,14 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         let buttons = [(None, "Not now", Kind::Ghost), (None, button, Kind::Primary)];
         match entry(ui, &mut card, "clipboard-tip", (&icons::CLIPBOARD, false), title, detail, &buttons).1 {
             Some(0) => change(action, |settings| settings.hide_clipboard_tip = true),
-            Some(_) => *action = Some(Action::SyncClipboard),
+            Some(_) if settings.clipboard => access::turn_on(nav, view, now, action),
+            Some(_) => {
+                change(action, |settings| settings.clipboard = true);
+                if view.control == Control::Setup {
+                    nav.open(Screen::Access, now);
+                }
+            }
             None => {}
-        }
-        if settings.clipboard {
-            restricted(ui, &mut card, view, action);
         }
     } else if notifications {
         let detail = "Let Lumen read them, and you can answer from your linked PCs.";
@@ -464,14 +487,15 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 /// What is left to do before copies go both ways by themselves: a title, a sentence and a button.
 fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static str)> {
     let settings = &view.settings;
-    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip {
+    // That the switch went off has a card of its own.
+    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip || view.lost_control() {
         return None;
     }
     match (settings.clipboard, view.control) {
         (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
         (true, Control::Setup) => {
             let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on Lumen in Android's Accessibility settings, once.";
-            Some(("One switch left for your clipboard", detail, "Open settings"))
+            Some(("One switch left for your clipboard", detail, "Set up"))
         }
         _ => None,
     }
@@ -548,7 +572,7 @@ fn live(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Linked, Speaker};
+    use super::super::{Access, Linked, Speaker};
     use super::*;
     use crate::gate::SavedPc;
 
@@ -556,7 +580,7 @@ mod tests {
         let mut view = View { url: Some("http://192.168.1.2:8080".into()), now_ms: 1, ..View::default() };
         let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
         view.settings.pcs = saved.iter().map(pc).collect();
-        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, remote: false, player: None }).collect();
+        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, away: false, remote: false, player: None }).collect();
         view
     }
 
@@ -578,6 +602,13 @@ mod tests {
         view.url = None;
         assert!(said(&view).1.contains("Wi-Fi"));
         view.sharing = false;
+        // Linked through a server, it can be shared all the same.
+        view.linked[0].away = true;
+        view.sharing = true;
+        view.viewers.clear();
+        assert_eq!(said(&view).1, "Waiting for a PC to watch.");
+        view.sharing = false;
+        assert_eq!(said(&view), ("Desk".into(), "Linked over the internet.".into()));
         view.linked.clear();
         assert_eq!(said(&view).0, "No Wi-Fi");
         view.url = Some("http://192.168.1.2:8080".into());
@@ -589,7 +620,7 @@ mod tests {
     fn the_sound_tile_offers_what_can_play() {
         let mut view = view(&["Desk", "Sofa"], &["Desk"]);
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
-        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, remote: false, player: None });
+        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, away: false, remote: false, player: None });
         assert_eq!(Sound::of(&view), Sound::Choose);
         view.linked[1].plays = false;
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
@@ -611,6 +642,7 @@ mod tests {
         assert_eq!(title(&view), Some("Copy here, paste on your PC"));
         view.settings.clipboard = true;
         assert_eq!(title(&view), Some("One switch left for your clipboard"));
+        assert_eq!(title(&View { access: Access::Lost, ..view.clone() }), None, "another card says so");
         // The switch is on, whether or not PCs may control the phone.
         for control in [Control::On, Control::Off] {
             assert_eq!(title(&View { control, ..view.clone() }), None);

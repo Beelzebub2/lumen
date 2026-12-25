@@ -71,6 +71,8 @@ struct Reserve {
 // Keep the viewer close to the picture even when Wi-Fi is uneven.
 const VIEWER: Reserve = Reserve { floor_ms: START_MS, ceiling_ms: 2 * START_MS, step_ms: BLOCK_FRAMES / PER_MS, repeat_below_ms: Some(5) };
 const SPEAKER: Reserve = Reserve { floor_ms: SPEAKER_START_MS, ceiling_ms: LONGEST_START_MS, step_ms: PATIENCE_MS, repeat_below_ms: None };
+/// The same for a PC on another network.
+const SPEAKER_AWAY: Reserve = Reserve { floor_ms: START_MS, ..SPEAKER };
 
 struct Queue {
     frames: VecDeque<Frame>,
@@ -119,6 +121,15 @@ impl Player {
     /// does not break up.
     pub fn patient() -> Arc<Player> {
         Player::with(SPEAKER)
+    }
+
+    /// Start learning again on a new speaker link. Packets from another network arrive less evenly: more sound is
+    /// kept back for them, and never as little as on the local network.
+    pub fn set_speaker_path(&self, remote: bool) {
+        let mut queue = self.queue.lock().unwrap();
+        (queue.reserve, queue.start_ms) = if remote { (SPEAKER_AWAY, START_MS + 40) } else { (SPEAKER, SPEAKER_START_MS) };
+        queue.release = 0;
+        queue.changed = Instant::now();
     }
 
     fn with(reserve: Reserve) -> Arc<Player> {
@@ -502,6 +513,26 @@ mod tests {
         let mut ramp = 1.0;
         player.fill(&mut out, CHANNELS, &mut ramp);
         assert_eq!(player.queue.lock().unwrap().frames.len(), 16 * PER_MS);
+    }
+
+    #[test]
+    fn speaker_buffer_adapts_again_after_switching_paths() {
+        let player = Player::patient();
+        let start = || player.queue.lock().unwrap().start_ms;
+        player.set_speaker_path(true);
+        assert_eq!(start(), START_MS + 40);
+        let now = Instant::now();
+        player.queue.lock().unwrap().dry = Some(now - Duration::from_millis(80));
+        player.queue.lock().unwrap().learn(now);
+        assert_eq!(start(), START_MS + 40 + PATIENCE_MS);
+        player.queue.lock().unwrap().changed = now - CALM * 2;
+        for minutes in 1..60 {
+            player.queue.lock().unwrap().learn(now + CALM * 2 * minutes);
+        }
+        assert_eq!(start(), START_MS, "a calm connection still keeps more back than the local network");
+        player.clear();
+        player.set_speaker_path(false);
+        assert_eq!(start(), SPEAKER_START_MS);
     }
 
     #[test]

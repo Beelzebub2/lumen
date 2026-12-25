@@ -3,7 +3,7 @@
 [workspace]
 resolver = "2"
 exclude = ["desktop/start/bindings"]
-members = ["desktop/app", "desktop/kit", "desktop/installer", "desktop/start", "link", "phone"]
+members = ["desktop/app", "desktop/kit", "desktop/installer", "desktop/start", "link", "phone", "relay"]
 # Lumen Setup carries the built app, so it is built on its own once the app is (desktop/scripts/build-installer.mjs).
 # The Android app is built for the phone by Gradle (cargo ndk); `cargo test -p lumen-phone` tests its logic here.
 default-members = ["desktop/app", "desktop/kit", "link"]

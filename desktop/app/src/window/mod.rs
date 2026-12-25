@@ -2,6 +2,7 @@
 //! left, and the open one fills the rest. In a narrow window the list shrinks to its pictures.
 
 mod add;
+mod away;
 mod feed;
 mod files;
 mod messages;

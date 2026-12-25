@@ -38,14 +38,14 @@ public class ShareService extends Service {
     static final String EXTRA_DATA = "data";
     private static final String ACTION_STOP = "dev.lumen.screencast.STOP";
     /** An app that opens, or that the person only passes by in Recents, is out of sight for less. */
-    private static final long AWAY_AFTER_MS = 1_000;
+    private static final long HIDDEN_AFTER_MS = 1_000;
 
     private static volatile ShareService running;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable resized = Bridge::captureResized;
-    private final Runnable tellAway = () -> {
-        if (away()) Bridge.captureAway(true);
+    private final Runnable tellHidden = () -> {
+        if (hidden()) Bridge.captureHidden(true);
     };
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -103,8 +103,9 @@ public class ShareService extends Service {
 
             @Override
             public void onCapturedContentResize(int width, int height) {
-                if (width <= 0 || height <= 0) return;
-                content = new Point(width, height);
+                Point size = new Point(width, height);
+                if (width <= 0 || height <= 0 || size.equals(content)) return;
+                content = size;
                 // Sizes that came in while an encoder was made for an earlier one count as one change.
                 main.removeCallbacks(resized);
                 main.post(resized);
@@ -112,9 +113,11 @@ public class ShareService extends Service {
 
             @Override
             public void onCapturedContentVisibilityChanged(boolean isVisible) {
+                // Android tells it again each time the display gets a surface, which redraw() does over and over.
+                if (isVisible == visible) return;
                 visible = isVisible;
-                main.removeCallbacks(tellAway);
-                if (isVisible) Bridge.captureAway(false); else main.postDelayed(tellAway, AWAY_AFTER_MS);
+                main.removeCallbacks(tellHidden);
+                if (isVisible) Bridge.captureHidden(false); else main.postDelayed(tellHidden, HIDDEN_AFTER_MS);
             }
         }, main);
         running = this;
@@ -163,7 +166,7 @@ public class ShareService extends Service {
      * Whether one app is shared and something else is on the screen. Android also calls a whole screen out of sight while
      * it is off or locked; that is no reason to keep the PC from it.
      */
-    public static boolean away() {
+    public static boolean hidden() {
         ShareService service = running;
         return service != null && !service.visible
             && service.getSystemService(PowerManager.class).isInteractive()
@@ -186,6 +189,18 @@ public class ShareService extends Service {
         };
         if (Looper.myLooper() == Looper.getMainLooper()) work.run(); else service.main.post(work);
         return true;
+    }
+
+    /** Makes Android draw the screen again: it draws everything on a surface that the display just got. */
+    static void redraw() {
+        ShareService service = running;
+        if (service == null) return;
+        service.main.post(() -> {
+            if (service.display == null) return;
+            Surface surface = service.display.getSurface();
+            service.display.setSurface(null);
+            service.display.setSurface(surface);
+        });
     }
 
     /** The token audio playback capture needs; null when not sharing. */
@@ -218,7 +233,7 @@ public class ShareService extends Service {
         SoundCapture.stop();
         if (running == this) running = null;
         main.removeCallbacks(resized);
-        main.removeCallbacks(tellAway);
+        main.removeCallbacks(tellHidden);
         if (rotation != null) {
             getSystemService(DisplayManager.class).unregisterDisplayListener(rotation);
             rotation = null;
