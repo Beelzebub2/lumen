@@ -1,8 +1,10 @@
-//! What of a phone notification goes to linked PCs. Nothing is sent for apps the person left out, for Lumen's
-//! own and ongoing notifications (music players, running services), or when sending notifications is off.
-//! Notifications the app or the person marked private, and ones that hold a one-time code, are sent as
-//! "sensitive": without their title and text unless the person chose to send those too.
+//! What of a phone notification goes to linked PCs. Nothing is sent for apps the person left out, for Lumen's own
+//! and those of running services, or when sending notifications is off. Calls, players, downloads and the like go to PCs
+//! that ask for them, while the person lets them. Notifications the app or the person marked private, and ones that hold a
+//! one-time code, are sent as "sensitive": without their title, text and pictures unless the person chose to send those
+//! too.
 
+use lumen_link::message::{Kind, Progress, Wants};
 use lumen_link::{Action, Notification};
 
 use crate::store::Settings;
@@ -21,6 +23,13 @@ pub struct Posted {
     pub silent: bool,
     /// Ongoing: a player, a call, a running service.
     pub ongoing: bool,
+    pub kind: Kind,
+    /// What the app writes next to its name.
+    pub about: String,
+    pub progress: Option<Progress>,
+    /// Who it is from and what it shows: pictures in base64.
+    pub avatar: Option<String>,
+    pub picture: Option<String>,
     pub actions: Vec<Action>,
 }
 
@@ -73,11 +82,18 @@ pub fn is_own(app: &str) -> bool {
     OWN.contains(&app)
 }
 
+/// Whether the person lets this kind of notification from this app go to PCs.
+pub fn lets(settings: &Settings, app: &str, app_name: &str, kind: Kind) -> bool {
+    settings.notifications && (kind == Kind::Plain || settings.notification_live) && !is_own(app) && settings.sends_app(app, app_name)
+}
+
 pub fn shape(posted: Posted, settings: &Settings) -> Option<Notification> {
-    if !settings.notifications || posted.ongoing || is_own(&posted.app) || !settings.sends_app(&posted.app, &posted.app_name) {
+    // An ongoing one of no other kind only says that something runs.
+    if !lets(settings, &posted.app, &posted.app_name, posted.kind) || (posted.ongoing && posted.kind == Kind::Plain) {
         return None;
     }
-    if posted.title.trim().is_empty() && posted.text.trim().is_empty() {
+    // An alarm may just ring.
+    if posted.title.trim().is_empty() && posted.text.trim().is_empty() && posted.kind != Kind::Ringing {
         return None;
     }
     let sensitive = posted.private || holds_code(&posted.title) || holds_code(&posted.text);
@@ -94,7 +110,28 @@ pub fn shape(posted: Posted, settings: &Settings) -> Option<Notification> {
         icon: None,
         // A reply typed on the PC would answer a message the PC never showed.
         actions: if hide { posted.actions.into_iter().filter(|action| !action.reply).collect() } else { posted.actions },
+        kind: posted.kind,
+        about: if hide { String::new() } else { posted.about },
+        avatar: posted.avatar.filter(|_| !hide),
+        picture: posted.picture.filter(|_| !hide),
+        progress: posted.progress.filter(|_| !hide),
     })
+}
+
+/// What a PC gets of a notification: `None` for a kind it did not ask for, and no pictures unless it asked.
+pub fn fit(mut notification: Notification, wants: &Wants) -> Option<Notification> {
+    let wanted = match notification.kind {
+        Kind::Plain => wants.notifications,
+        Kind::Ringing => wants.notifications && wants.calls,
+        Kind::Live => wants.notifications && wants.live,
+    };
+    if !wanted {
+        return None;
+    }
+    if !wants.pictures {
+        (notification.avatar, notification.picture) = (None, None);
+    }
+    Some(notification)
 }
 
 /// Words that come with one-time codes, in the languages Lumen's people most likely use: whole words, and
@@ -136,6 +173,8 @@ pub fn holds_code(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use lumen_link::message::Role;
+
     use super::*;
 
     #[test]
@@ -162,7 +201,7 @@ mod tests {
             title: "Ana".into(),
             text: "Dinner at 8?".into(),
             time: 1,
-            actions: vec![Action { id: "0".into(), title: "Reply".into(), reply: true }],
+            actions: vec![Action { id: "0".into(), title: "Reply".into(), reply: true, ..Action::default() }],
             ..Posted::default()
         }
     }
@@ -187,6 +226,49 @@ mod tests {
         assert!(shape(Posted { app: "dev.lumen.screencast".into(), ..chat() }, &Settings::default()).is_none());
         let off = Settings { notifications: false, ..Settings::default() };
         assert!(shape(chat(), &off).is_none());
+    }
+
+    fn call() -> Posted {
+        let action = |id: &str, title: &str, role| Action { id: id.into(), title: title.into(), role, ..Action::default() };
+        let actions = vec![action("0", "Decline", Role::End), action("1", "Answer", Role::Answer)];
+        Posted { ongoing: true, kind: Kind::Ringing, avatar: Some("face".into()), actions, ..chat() }
+    }
+
+    #[test]
+    fn what_goes_on_is_sent_while_the_person_lets_it() {
+        let settings = Settings::default();
+        assert_eq!(shape(call(), &settings).unwrap().kind, Kind::Ringing);
+        let off = Settings { notification_live: false, ..Settings::default() };
+        assert!(shape(call(), &off).is_none() && shape(Posted { kind: Kind::Live, ..call() }, &off).is_none());
+        assert!(shape(chat(), &off).is_some());
+        // An alarm without a name still rings.
+        let alarm = Posted { title: String::new(), text: String::new(), ..call() };
+        assert!(shape(alarm.clone(), &settings).is_some());
+        assert!(shape(Posted { kind: Kind::Live, ..alarm }, &settings).is_none());
+    }
+
+    #[test]
+    fn a_private_call_can_be_taken_but_not_seen() {
+        let hidden = shape(Posted { private: true, about: "SIM 1".into(), progress: Some(Progress::default()), ..call() }, &Settings::default()).unwrap();
+        assert!(hidden.title.is_empty() && hidden.about.is_empty() && hidden.avatar.is_none() && hidden.progress.is_none());
+        assert_eq!(hidden.actions.iter().map(|action| action.role).collect::<Vec<_>>(), [Role::End, Role::Answer]);
+    }
+
+    #[test]
+    fn a_pc_gets_the_kinds_and_pictures_it_asked_for() {
+        let settings = Settings::default();
+        // What a PC from before these kinds asks for.
+        let old = Wants { notifications: true, ..Wants::default() };
+        let photo = shape(Posted { avatar: Some("face".into()), picture: Some("photo".into()), ..chat() }, &settings).unwrap();
+        let sent = fit(photo.clone(), &old).unwrap();
+        assert_eq!((sent.avatar, sent.picture, sent.title.as_str()), (None, None, "Ana"));
+        let ringing = shape(call(), &settings).unwrap();
+        assert!(fit(ringing.clone(), &old).is_none());
+        let new = Wants { pictures: true, calls: true, ..old };
+        assert_eq!(fit(photo.clone(), &new), Some(photo));
+        assert_eq!(fit(ringing.clone(), &new), Some(ringing.clone()));
+        assert!(fit(Notification { kind: Kind::Live, ..ringing.clone() }, &new).is_none());
+        assert!(fit(ringing, &Wants { notifications: false, ..new }).is_none());
     }
 
     #[test]

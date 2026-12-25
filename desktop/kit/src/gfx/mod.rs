@@ -10,7 +10,7 @@ pub mod video;
 pub use canvas::Canvas;
 pub use painter::VideoSlot;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::HMODULE;
@@ -22,8 +22,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11VideoContext, ID3D11VideoDevice,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory2, IDXGIFactory2, IDXGIFactory5, DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+    CreateDXGIFactory2, IDXGIDevice, IDXGIFactory2, IDXGIFactory5, DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
 };
 
 /// The shared device. Direct3D 11 devices may be used from any thread; the immediate context is guarded by the
@@ -38,6 +39,8 @@ pub struct Gpu {
     pub tearing: bool,
     /// False when Windows offered only its software renderer.
     pub hardware: bool,
+    /// What puts windows that let through what is behind them on the screen; made for the first such window.
+    compositor: OnceLock<Option<IDCompositionDevice>>,
 }
 
 // SAFETY: Direct3D 11 devices are free-threaded, and multithread protection is on for the immediate context.
@@ -76,7 +79,20 @@ impl Gpu {
                     && allowed.as_bool()
             })
             .unwrap_or(false);
-        Ok(Arc::new(Gpu { device, context, video_device, video_context, factory, tearing, hardware }))
+        Ok(Arc::new(Gpu { device, context, video_device, video_context, factory, tearing, hardware, compositor: OnceLock::new() }))
+    }
+
+    /// DirectComposition, or `None` where Windows does not offer it.
+    pub(crate) fn compositor(&self) -> Option<&IDCompositionDevice> {
+        let create = || {
+            // For testing a debug build: LUMEN_OPAQUE=1 does without.
+            if cfg!(debug_assertions) && std::env::var_os("LUMEN_OPAQUE").is_some() {
+                return None;
+            }
+            let device = self.device.cast::<IDXGIDevice>().and_then(|device| unsafe { DCompositionCreateDevice(&device) });
+            device.inspect_err(|error| log::warn!("No see-through windows: {error}")).ok()
+        };
+        self.compositor.get_or_init(create).as_ref()
     }
 }
 
