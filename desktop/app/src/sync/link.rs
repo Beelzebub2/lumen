@@ -521,9 +521,6 @@ impl Links {
         }
         slot.link.hello = None;
         drop(slots);
-        if let Some(discovery) = &self.discovery {
-            discovery.not_told(phone);
-        }
         self.wake.notify_one();
         (self.events)(LinkEvent::Changed);
     }
@@ -689,6 +686,10 @@ impl Links {
         // What tells whether the last copy arrived.
         let mut copy: Option<u64> = None;
         let result = self.keep(phone, &mut ws, &mut session, outbox, probe, &mut pulse, &mut copy).await;
+        // Here and not in `finished`, which leaves out a phone that was removed or has Phone Link off now.
+        if let Some(discovery) = self.discovery.as_ref().filter(|_| !remote) {
+            discovery.not_told(phone);
+        }
         let unsent = std::iter::from_fn(|| outbox.try_recv().ok()).any(|message| matches!(message, Message::Clip(_)));
         if unsent || copy.is_some_and(|receipt| !pulse.arrived(receipt)) {
             (self.events)(LinkEvent::Undelivered { phone: phone.to_string() });
@@ -1265,5 +1266,39 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
         drop(tx);
         server.abort();
+    }
+
+    /// Without a slot, as when the phone was removed or Phone Link switched off while it was linked.
+    #[tokio::test]
+    async fn a_phone_is_asked_again_once_its_link_ended() {
+        let key = lumen_link::link_key(RAW_KEY).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let nothing: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let store = Arc::new(Store::open_memory_for_test());
+        let discovery = Arc::new(Discovery::resting(store, tokio::runtime::Handle::current(), Arc::clone(&nothing), nothing));
+        let greeted = Arc::new(Notify::new());
+        let greet = Arc::clone(&greeted);
+        let mut links = Arc::into_inner(links(Arc::new(move |event| {
+            if matches!(event, LinkEvent::Message { .. }) {
+                greet.notify_one();
+            }
+        })))
+        .unwrap();
+        links.discovery = Some(Arc::clone(&discovery));
+        let (tx, mut rx) = unbounded_channel();
+        let task = tokio::spawn(async move {
+            let connected = links.lan("phone-1", &addr, key).await?;
+            links.exchange("phone-1", connected, &mut rx, &Notify::new()).await
+        });
+        let (mut ws, mut session) = accept(listener, key).await;
+        for message in [Message::Live { on: true }, Message::TextsChanged] {
+            ws.send(Frame::binary(session.seal(&message))).await.unwrap();
+        }
+        greeted.notified().await;
+        assert!(discovery.is_told("phone-1"));
+        drop(tx);
+        assert_eq!(task.await.unwrap(), Ok(()));
+        assert!(!discovery.is_told("phone-1"));
     }
 }

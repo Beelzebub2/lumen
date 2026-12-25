@@ -225,7 +225,7 @@ impl Discovery {
     }
 
     /// One that doesn't look for phones yet.
-    fn resting(
+    pub(crate) fn resting(
         store: Arc<Store>,
         runtime: tokio::runtime::Handle,
         notify: Arc<dyn Fn() + Send + Sync>,
@@ -315,7 +315,7 @@ impl Discovery {
         }
     }
 
-    fn is_told(&self, id: &str) -> bool {
+    pub(crate) fn is_told(&self, id: &str) -> bool {
         self.told_by_link.lock().unwrap().contains(id)
     }
 
