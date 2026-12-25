@@ -467,6 +467,12 @@ impl Phone {
             }
             (Some(Action::CheckForUpdates), Some(core)) => crate::updates::check_now(core),
             (Some(Action::Update), Some(core)) => crate::updates::install(core),
+            (Some(Action::SyncClipboard), Some(core)) => {
+                core.change_settings(|settings| settings.clipboard = true);
+                if *core.control.borrow() == ui::Control::Setup {
+                    jvm::call("openAccessibility", "()V", &[]);
+                }
+            }
             (Some(Action::Accessibility), _) => {
                 jvm::call("openAccessibility", "()V", &[]);
             }

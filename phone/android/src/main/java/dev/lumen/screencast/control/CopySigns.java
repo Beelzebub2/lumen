@@ -16,11 +16,17 @@ final class CopySigns {
         "копирай", "העתק", "نسخ", "कॉपी करें", "คัดลอก", "复制", "複製", "コピー", "복사",
     };
 
-    /** How "copied" starts in them. */
+    /**
+     * How "copied" starts in every language Android speaks. Since Android 13 the system itself says "Text copied" in the
+     * phone's language after each copy, so a language missing here loses copies that show no other sign.
+     */
     private static final String[] COPIED = {
-        "copied", "copiad", "copié", "copiat", "kopiert", "gekopieerd", "kopierat", "kopieret", "kopioitu", "skopiowan",
-        "zkopírov", "skopírov", "másolva", "kopyalan", "disalin", "sao chép", "αντιγράφ", "скопирован", "скопійован", "копиран",
-        "הועתק", "نسخ", "कॉपी", "คัดลอก", "复制", "複製", "コピー", "복사",
+        "copied", "copiad", "copió", "copié", "copiat", "kopiert", "gekopieer", "kopierat", "kopieret", "kopioitu", "skopiowan",
+        "zkopírov", "skopírov", "másolva", "kopyalan", "disalin", "sao chép", "kopiran", "kopeerit", "kopiatu", "afrit",
+        "nukopijuot", "nokopēt", "kopju", "nakopya", "imenakiliwa", "yamenakiliwa", "ukopishiwe", "kukopishiwe", "nusxa", "nuxsa",
+        "αντιγράφ", "скопирован", "скопійован", "скапіраван", "копиран", "көшіріл", "көчүрүл", "хуулс", "պատճենվ", "დაკოპირ",
+        "הועתק", "نسخ", "کپی", "کاپی", "कॉपी", "कपी", "কপি", "প্ৰতিলিপি", "કૉપિ", "ਕਾਪੀ", "କପି", "కాపీ", "ನಕಲಿಸ", "പകർത്തി", "நகலெடுக்க",
+        "පිටපත්", "ተቀድቷል", "คัดลอก", "ສຳເນົາ", "ចម្លង", "ကူး", "复制", "複製", "コピー", "복사",
     };
 
     /** Longer than any button's name: a list's row, or a whole message. */
