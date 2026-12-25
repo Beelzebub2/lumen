@@ -250,7 +250,7 @@ impl Link<'_> {
     async fn run(&mut self, core: &'static Core, out: &mut broadcast::Receiver<Out>, mut cancel: oneshot::Receiver<()>) -> Result<(), String> {
         self.hello(core).await?;
         let mut changes = core.watch_settings();
-        let lets_live = |settings: &Settings| settings.notifications && settings.notification_live;
+        let lets_live = |settings: &crate::store::Settings| settings.notifications && settings.notification_live;
         let mut let_live = lets_live(&core.store.get());
         let mut network = core.watch_network();
         let mut last_heard = tokio::time::Instant::now();
