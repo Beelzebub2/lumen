@@ -1,10 +1,10 @@
 //! Lumen's icon in the notification area, and the hidden window behind it. The same window hears when the
-//! clipboard changes and when the PC is locked or unlocked.
+//! clipboard changes and when the PC is locked or unlocked. The icon's menu is Lumen's own (`notes::menu`).
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{AddClipboardFormatListener, RemoveClipboardFormatListener};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
@@ -13,15 +13,14 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics,
-    LoadImageW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_NULL, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, LoadImageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, HICON,
+    IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON, WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 use crate::sync::clipboard;
 
-pub use crate::events::{TrayEvent, TrayPhone};
+pub use crate::events::TrayEvent;
 
 /// The icon's callback message.
 const CALLBACK: u32 = WM_APP + 1;
@@ -36,18 +35,8 @@ const WM_POWERBROADCAST: u32 = 0x0218;
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
-const OPEN: usize = 1;
-const SETTINGS: usize = 2;
-const QUIT: usize = 3;
-/// Ring phone `n` of the menu's list is `RING + n`; play this PC's sound on it, `SPEAKER + n`.
-const RING: usize = 100;
-const SPEAKER: usize = 200;
-/// The most phones the menu lists.
-const LISTED: usize = 20;
-
 /// Where the window procedure sends what happened.
 static EVENTS: OnceLock<Box<dyn Fn(TrayEvent) + Send + Sync>> = OnceLock::new();
-static PHONES: Mutex<Vec<TrayPhone>> = Mutex::new(Vec::new());
 /// Sent to every top-level window when Explorer restarts; the icon must then be added again.
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -81,11 +70,6 @@ impl Tray {
 
     pub fn window(&self) -> clipboard::Owner {
         clipboard::Owner(self.window)
-    }
-
-    /// The linked phones the menu lists.
-    pub fn set_phones(&self, phones: Vec<TrayPhone>) {
-        *PHONES.lock().unwrap() = phones;
     }
 
     /// The text shown when the pointer rests on the icon.
@@ -159,63 +143,18 @@ fn send(event: TrayEvent) {
     }
 }
 
-fn menu(window: HWND) {
-    let phones = PHONES.lock().unwrap().clone();
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Lumen"));
-        let _ = AppendMenuW(menu, MF_STRING, SETTINGS, w!("Settings"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        if phones.is_empty() {
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("No phone is linked"));
-        }
-        for (index, phone) in phones.iter().enumerate().take(LISTED) {
-            // An ampersand marks a menu shortcut; a real one is written twice.
-            let name = phone.name.replace('&', "&&");
-            if phone.plays || phone.speaker {
-                let label = HSTRING::from(format!("Play this PC's sound on {name}"));
-                let check = if phone.speaker { MF_CHECKED } else { MF_STRING };
-                let _ = AppendMenuW(menu, MF_STRING | check, SPEAKER + index, &label);
-            }
-            if phone.rings {
-                let label = HSTRING::from(format!("Ring {name}"));
-                let _ = AppendMenuW(menu, MF_STRING, RING + index, &label);
-            }
-        }
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Lumen"));
-        let mut point = POINT::default();
-        let _ = GetCursorPos(&mut point);
-        // Without this the menu stays open when the person clicks elsewhere.
-        let _ = SetForegroundWindow(window);
-        let chosen = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN).0, point.x, point.y, window, None).0 as usize;
-        let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        match chosen {
-            OPEN => send(TrayEvent::Open),
-            SETTINGS => send(TrayEvent::Settings),
-            QUIT => send(TrayEvent::Quit),
-            speaker if speaker >= SPEAKER => {
-                if let Some(phone) = phones.get(speaker - SPEAKER) {
-                    send(TrayEvent::Speaker(phone.id.clone(), !phone.speaker));
-                }
-            }
-            ring if ring >= RING => {
-                if let Some(phone) = phones.get(ring - RING) {
-                    send(TrayEvent::Ring(phone.id.clone()));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         CALLBACK => {
             match (lparam.0 & 0xffff) as u32 {
                 NIN_SELECT | NIN_KEYSELECT => send(TrayEvent::Open),
-                WM_CONTEXTMENU => menu(window),
+                WM_CONTEXTMENU => {
+                    // Lumen just got the right to come to the front, for this click. Its menu makes use of it later, once
+                    // it is drawn; until then this window keeps it.
+                    let _ = SetForegroundWindow(window);
+                    let place = wparam.0 as u32;
+                    send(TrayEvent::Menu { x: (place as u16 as i16).into(), y: ((place >> 16) as u16 as i16).into() });
+                }
                 _ => {}
             }
             LRESULT(0)

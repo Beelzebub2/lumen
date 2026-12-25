@@ -3130,6 +3130,7 @@ dependencies = [
  "unsafe-libopus",
  "windows",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

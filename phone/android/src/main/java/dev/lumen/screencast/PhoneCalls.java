@@ -23,6 +23,8 @@ final class PhoneCalls {
     private static final int ACTIVE = 2;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
+    /** The app that shows the phone's own calls, while PCs hear of them from here; null otherwise. */
+    private static volatile String dialer;
     // Main thread only.
     private static BroadcastReceiver receiver;
     private static String number = "";
@@ -38,6 +40,7 @@ final class PhoneCalls {
             if (!wanted) {
                 context.unregisterReceiver(receiver);
                 receiver = null;
+                dialer = null;
                 ended(context);
                 return;
             }
@@ -49,7 +52,16 @@ final class PhoneCalls {
             };
             // Only the system can send this one.
             context.registerReceiver(receiver, new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED));
+            String app = context.getSystemService(TelecomManager.class).getDefaultDialerPackage();
+            dialer = app == null ? "" : app;
         });
+    }
+
+    /** Whether PCs hear of this app's calls from here, so its notifications about them would only say it again. */
+    static boolean tells(String app) {
+        String calls = dialer;
+        // Samsung and others show a call with an app of its own, next to the one that dials.
+        return calls != null && (app.equals(calls) || app.endsWith(".incallui"));
     }
 
     @SuppressWarnings("deprecation")

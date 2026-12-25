@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::{features, Command};
 use lumen_link::secure::PairError as WirePairError;
-use lumen_link::{Hand, Hello, LinkError, Message, PcHandshake, Session, Status};
+use lumen_link::{Hand, Hello, LinkError, Message, Notification, PcHandshake, Session, Status};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Notify};
@@ -17,6 +17,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::discovery::Discovery;
 use crate::media::pc_sound::{Heard, PcSound};
+use crate::notes::art::Arts;
 use crate::store::Store;
 use crate::sync::data::Door;
 
@@ -65,6 +66,8 @@ pub enum LinkEvent {
     Changed,
     /// A phone sent something for the rest of the app.
     Message { phone: String, message: Message },
+    /// A phone sent a notification. Its pictures are read already, which takes too long for the window thread.
+    Notification { phone: String, notification: Box<Notification>, arts: Arts },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -450,6 +453,10 @@ impl Links {
                                 }
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
+                            Ok(Message::Notification(mut notification)) => {
+                                let arts = Arts::take(&mut notification);
+                                (self.events)(LinkEvent::Notification { phone: phone.to_string(), notification: Box::new(notification), arts });
+                            }
                             Ok(message) => (self.events)(LinkEvent::Message { phone: phone.to_string(), message }),
                             Err(LinkError::Malformed) => log::debug!("Skipped a link message from {phone} that could not be read"),
                             Err(error) => return Err(error.to_string()),

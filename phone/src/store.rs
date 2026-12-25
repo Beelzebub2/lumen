@@ -71,6 +71,8 @@ pub struct Settings {
     /// Whether notifications marked private, and one-time codes, are sent with their text; off sends them as
     /// "Hidden".
     pub notification_sensitive: bool,
+    /// Whether calls and alarms that ring go too, and what goes on for a while: downloads, timers, directions.
+    pub notification_live: bool,
     /// Send only the notifications of `picked_apps`, instead of every app's but those in `muted_apps`.
     pub only_picked_apps: bool,
     /// Apps the person picked for `only_picked_apps`: package name to the app's label.
@@ -129,6 +131,7 @@ impl Default for Settings {
             link: true,
             notifications: true,
             notification_sensitive: false,
+            notification_live: true,
             only_picked_apps: false,
             picked_apps: BTreeMap::new(),
             muted_apps: BTreeMap::new(),
