@@ -18,6 +18,7 @@ pub mod pretend;
 pub mod privacy;
 pub mod rate;
 pub mod releases;
+pub mod shape;
 pub mod sizing;
 pub mod store;
 pub mod touch;

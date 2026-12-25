@@ -86,10 +86,16 @@ impl Decoder {
             opus_multistream_decode_float(self.state, packet.as_ptr(), packet.len() as i32, self.pcm.as_mut_ptr(), limit as i32, 0)
         };
         let channels = self.layout.channels();
+        // The one pair around the listener that 5.1 has belongs beside them, where 7.1 speakers have their side pair.
+        let beside = self.layout == Layout::FiveOne;
         let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
-        Some(self.pcm[..count * channels].chunks_exact(channels).map(|samples| {
+        Some(self.pcm[..count * channels].chunks_exact(channels).map(move |samples| {
             let mut frame = Frame::default();
             frame[..samples.len()].copy_from_slice(samples);
+            if beside {
+                frame.swap(4, 6);
+                frame.swap(5, 7);
+            }
             frame
         }))
     }
@@ -203,7 +209,8 @@ mod tests {
         (2.0 * (re * re + im * im).sqrt() / count) as f32
     }
 
-    /// Every channel plays its own tone; each must come out of the same channel, and only there.
+    /// Every channel plays its own tone; each must come out of the same channel, and only there. The pair that 5.1
+    /// carries as its back pair comes out beside the listener.
     #[test]
     fn every_channel_comes_out_where_it_went_in() {
         // The low-frequency channel carries nothing above 120 Hz or so.
@@ -228,7 +235,8 @@ mod tests {
             for channel in 0..8 {
                 for (from, tone) in TONES.iter().enumerate() {
                     let found = level(heard.iter().map(|frame| frame[channel]), *tone);
-                    let wanted = if channel == from && channel < layout.channels() { 0.1 } else { 0.0 };
+                    let place = if layout == Layout::FiveOne && from >= 4 { from + 2 } else { from };
+                    let wanted = if channel == place && from < layout.channels() { 0.1 } else { 0.0 };
                     assert!((found - wanted).abs() < 0.01, "{layout:?}: channel {channel} has {found} of channel {from}");
                 }
             }

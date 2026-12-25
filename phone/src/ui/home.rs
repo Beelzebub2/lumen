@@ -9,7 +9,7 @@ use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::widgets::{self, mix, Corner, Kind, Pressed, Tile, QUIET};
 use lumen_kit::ui::{brand, theme};
 
-use super::settings::{apps_summary, files_summary, texts_summary};
+use super::settings::{apps_summary, files_summary, restricted, texts_summary};
 use super::{change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
 use crate::meter::HISTORY;
 
@@ -431,14 +431,25 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     if !settings.link {
         return;
     }
+    let clipboard = clipboard_tip(view);
     let notifications = settings.notifications && !view.notification_access && !settings.hide_notification_tip;
     let screenshots = settings.clipboard && view.notification_access && !view.screenshot_access && !settings.hide_screenshot_tip;
-    if !notifications && !screenshots {
+    if clipboard.is_none() && !notifications && !screenshots {
         return;
     }
     ui.add_space(GAP);
     let mut card = Card::begin(ui, page);
-    if notifications {
+    if let Some((title, detail, button)) = clipboard {
+        let buttons = [(None, "Not now", Kind::Ghost), (None, button, Kind::Primary)];
+        match entry(ui, &mut card, "clipboard-tip", (&icons::CLIPBOARD, false), title, detail, &buttons).1 {
+            Some(0) => change(action, |settings| settings.hide_clipboard_tip = true),
+            Some(_) => *action = Some(Action::SyncClipboard),
+            None => {}
+        }
+        if settings.clipboard {
+            restricted(ui, &mut card, view, action);
+        }
+    } else if notifications {
         let detail = "Let Lumen read them, and you can answer from your linked PCs.";
         let buttons = [(None, "Not now", Kind::Ghost), (None, "Allow", Kind::Primary)];
         match entry(ui, &mut card, "tip", (&icons::BELL, false), "Get notifications on your PC", detail, &buttons).1 {
@@ -456,6 +467,22 @@ fn tip(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         }
     }
     card.end(ui);
+}
+
+/// What is left to do before copies go both ways by themselves: a title, a sentence and a button.
+fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static str)> {
+    let settings = &view.settings;
+    if !settings.link || settings.pcs.is_empty() || settings.hide_clipboard_tip {
+        return None;
+    }
+    match (settings.clipboard, view.control) {
+        (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
+        (true, Control::Setup) => {
+            let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on Lumen in Android's Accessibility settings, once.";
+            Some(("One switch left for your clipboard", detail, "Open settings"))
+        }
+        _ => None,
+    }
 }
 
 /// How sharing goes: what goes out now, over the frame rate of the last minute, and the button that ends it.
@@ -589,6 +616,22 @@ mod tests {
         assert_eq!(Sound::of(&view).state(), "Playing Desk");
         view.speaker = None;
         assert_eq!(Sound::of(&view), Sound::Unable("Off"));
+    }
+
+    #[test]
+    fn the_clipboard_is_offered_until_copies_go_both_ways() {
+        let title = |view: &View| clipboard_tip(view).map(|(title, ..)| title);
+        assert_eq!(title(&view(&[], &[])), None, "no PC to share it with");
+        let mut view = view(&["Desk"], &[]);
+        assert_eq!(title(&view), Some("Copy here, paste on your PC"));
+        view.settings.clipboard = true;
+        assert_eq!(title(&view), Some("One switch left for your clipboard"));
+        // The switch is on, whether or not PCs may control the phone.
+        for control in [Control::On, Control::Off] {
+            assert_eq!(title(&View { control, ..view.clone() }), None);
+        }
+        view.settings.hide_clipboard_tip = true;
+        assert_eq!(title(&view), None, "closed");
     }
 
     #[test]

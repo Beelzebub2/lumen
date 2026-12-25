@@ -355,6 +355,8 @@ pub enum Action {
     Change(Change),
     /// Open Android's page that lets Lumen read notifications.
     NotificationAccess,
+    /// Turn clipboard sync on, and open Android's switch for sending copies as they are made if that is still off.
+    SyncClipboard,
     /// Turn on Remote Link for a saved PC, by its ID: on Lumen's server, or on another one the person names.
     RemoteOn(String),
     RemoteElsewhere(String),

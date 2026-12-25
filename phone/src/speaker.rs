@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use jni::objects::{JClass, JString, JValue};
 use jni::sys::jboolean;
 use jni::JNIEnv;
-use lumen_kit::sound::{Layout, Player, BLOCK_FRAMES, CHANNELS, RATE};
+use lumen_kit::sound::{Layout, Player, BLOCK_FRAMES, RATE};
 use lumen_link::Message;
 
 use crate::audio_out::{AudioOut, Wanted};
 use crate::core::{self, Core, Out, SpeakerPc};
 use crate::glance::{self, Glance, Sound};
 use crate::jvm;
+use crate::shape::{Samples, Shape};
 use crate::ui::Speaking;
 
 /// After this long without a packet the PC is silent: the audio output and the locks rest until there is sound.
@@ -229,7 +230,7 @@ async fn watch(core: &'static Core) {
             if reserve
                 || disconnected
                 || playing.player.is_broken()
-                || open_with.is_some_and(|channels| channels != output_channels(&playing.player))
+                || open_with.is_some_and(|shape| shape != output_shape(&playing.player))
             {
                 playing.output = None;
                 playing.open(!reserve);
@@ -275,49 +276,44 @@ impl Playing {
     }
 }
 
-/// How many channels to open the output with for what arrives. Android gets every channel when it can place them
-/// around the listener: with spatial audio, or on an HDMI or USB output that has them. 7.1 goes as 5.1 where only that
-/// can be placed. Otherwise Android gets stereo, mixed by the Player, because its own mixing differs from phone to
-/// phone.
-fn output_channels(player: &Player) -> usize {
-    let places = |channels: usize| jvm::call_bool("placesSurround", "(I)Z", &[JValue::Int(channels as i32)]) == Some(true);
-    [Layout::SevenOne, Layout::FiveOne]
-        .map(Layout::channels)
-        .into_iter()
-        .find(|channels| *channels <= player.channels() && places(*channels))
-        .unwrap_or(CHANNELS)
+/// What to open the output with for what arrives. Android takes every channel when it can place them around the
+/// listener: with spatial audio, or on an HDMI or USB output that has them.
+fn output_shape(player: &Player) -> Shape {
+    Shape::choose(player.channels(), |channels| {
+        jvm::call_int("surroundEncoding", "(I)I", &[JValue::Int(channels as i32)]).and_then(Samples::from_encoding)
+    })
 }
 
 /// The phone's audio output; dropping it closes it.
 struct Output {
     stream: AudioOut,
-    /// How many channels it was to have.
-    asked: usize,
+    /// What it was to be opened with.
+    asked: Shape,
 }
 
 impl Output {
     fn open(player: &Arc<Player>, direct: bool) -> Result<Output, String> {
         player.set_broken(false);
-        let asked = output_channels(player);
+        let asked = output_shape(player);
         let stream = match Output::stream(player, asked, direct) {
-            Err(error) if asked > CHANNELS => {
-                log::warn!("No output with {asked} channels: {error}");
-                Output::stream(player, CHANNELS, direct)?
+            Err(error) if asked != Shape::STEREO => {
+                log::warn!("No output with {asked:?}: {error}");
+                Output::stream(player, Shape::STEREO, direct)?
             }
             stream => stream?,
         };
         Ok(Output { stream, asked })
     }
 
-    fn stream(player: &Arc<Player>, channels: usize, direct: bool) -> Result<AudioOut, String> {
+    fn stream(player: &Arc<Player>, shape: Shape, direct: bool) -> Result<AudioOut, String> {
         let (playing, failed) = (Arc::clone(player), Arc::clone(player));
         let mut ramp = 0f32;
         // One packet at a time, so the Player's reserve lasts.
-        let buffer = if channels == CHANNELS && direct { BLOCK_FRAMES * 2 } else { OUTPUT_FRAMES };
-        let wanted = Wanted { channels, rate: RATE, block: BLOCK_FRAMES, buffer, direct };
+        let buffer = if shape == Shape::STEREO && direct { BLOCK_FRAMES * 2 } else { OUTPUT_FRAMES };
+        let wanted = Wanted { shape, rate: RATE, block: BLOCK_FRAMES, buffer, direct };
         AudioOut::open(
             &wanted,
-            Box::new(move |out| playing.fill(out, channels, &mut ramp)),
+            Box::new(move |out| playing.fill(out, shape.channels, &mut ramp)),
             Box::new(move |error| {
                 log::info!("Audio output ended: {error}");
                 failed.set_broken(true);

@@ -83,6 +83,9 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     away.settings.link = false;
     away.settings.pcs.push(pc("d", "Office", 900_000_000));
     let clipboard_setup = View { control: Control::Setup, restricted_settings: true, ..home.clone() };
+    let clipboard_left = View { restricted_settings: false, ..clipboard_setup.clone() };
+    let mut clipboard_off = clipboard_left.clone();
+    clipboard_off.settings.clipboard = false;
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
     let mut both = home.clone();
@@ -123,6 +126,9 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("home-busy", vec![], busy.clone()),
         ("home-offline", vec![], offline),
         ("home-away", vec![], away),
+        ("home-clipboard-off", vec![], clipboard_off),
+        ("home-clipboard-left", vec![], clipboard_left),
+        ("home-clipboard-restricted", vec![], clipboard_setup.clone()),
         ("home-updating", vec![], updating.clone()),
         ("settings", vec![Settings], home.clone()),
         ("sharing", vec![Settings, Sharing], home.clone()),

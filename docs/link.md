@@ -163,8 +163,12 @@ or read the file, it leaves the PC clipboard alone. The usual picture size limit
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
 windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
-language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. It then opens
-an empty window for a fraction of a second, which gets the focus and may read the clipboard. The keyboard and the
+language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. Android 13
+and later also show a panel after a copy, whichever app or keyboard made it, and `CopyWatch` looks for that panel coming and
+going. It does not count on the "Text copied" the panel announces: on Android 14 that can come too early for any service to
+hear, and later updates of Android 16 no longer announce it that way. `CopySigns` still knows the message in every language
+Android speaks. Samsung's phones have their own clipboard instead of the panel. Lumen then opens
+an empty window for a moment, which gets the focus and may read the clipboard. The keyboard and the
 selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
 
 On Android 12 and later the system then shows "Lumen pasted from your clipboard"; on older phones Lumen shows "Copied to"
@@ -247,7 +251,7 @@ on Wayland, where the desktop asks the person once. Everything held down is let 
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
   should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
-  Before Android 13 the system shows no message of its own, so this happens more often there.
+  Before Android 13, and on Samsung's phones, the system shows no panel of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
 - When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
   service (`LinkService`) and restarts it after reboot or an app update. Remote Link uses the same service. On Android 12 and later, if the system
@@ -265,8 +269,8 @@ picture on that PC while it watches. Under it are Go live, or what sharing sends
 for each thing the two share: notifications, the clipboard, the PC's sound, control from the PC, files and photos, and
 texts and calls. A tile's switch turns it on and off; the tile opens its settings. Above the tiles is what plays on a
 linked PC, with buttons to pause and skip it, and the remote for a PC that allows one. Until a PC is saved, Home shows
-the address and PIN for a new one. It offers notification access once a PC is saved, with "Not now" to hide the offer,
-and says so when Link is off.
+the address and PIN for a new one. Once a PC is saved it offers clipboard sync until copies go both ways, then
+notification access, each with "Not now" to hide the offer, and says so when Link is off.
 
 PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, buttons that play its sound
 here, open the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
