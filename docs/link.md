@@ -15,7 +15,7 @@ phone unless the person turned it on, and what reaches the PC is encrypted end t
 | What goes on | Sends downloads, timers, directions and calls under way, and what changes about them | Lists them in the menu at its icon, with their buttons and progress; they never pop up |
 | Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
 | Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in Lumen's window and in the notification-area menu |
-| Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper | Draws the phone that way, also while it is away |
+| Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper; sends the wallpaper itself once the person turns that on | Draws the phone that way, also while it is away |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's page, and in the notification-area menu |
 | Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Files | Keeps what a PC sends in `Download/Lumen`; "Send to PC" in the share sheet offers files to a PC | Sends files and folders, chosen or dropped on a window; fetches what a phone offers into a `Lumen` folder in the downloads |
@@ -75,6 +75,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
 
 - The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
   saved phone, and forgets it with the phone.
+- The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. Android 13 and later let an app
+  read it only with access to all files, so Lumen asks for that; PCs still see no files unless All files is on too.
 - The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
   notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
   include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
@@ -131,6 +133,8 @@ sealed frame tells a JSON message from a piece of a file (256 KB at most). `link
 - `photos`, `folder`, `conversations`, `texts` and `people` are answered with lists, a page at a time.
 - `get` names an offered file, a photo, a thumbnail (made on the phone, 2048 pixels at most) or a path. The answer is
   `file` with its name and size, then its bytes, then `end`.
+- `get` also names the wallpaper, by the number in the phone's `look`. The number is there only while the phone shows its
+  wallpaper, and the phone says `hello` again when it changes. The answer is a JPEG cut to the shape of the screen.
 - `put` names a file, its size and its place. The phone answers `ready`, takes the bytes and an `end`, and answers `saved`
   with the name it got. A file that doesn't arrive whole is deleted.
 - `text` sends a text message, answered with `sent`.
@@ -219,6 +223,8 @@ on Wayland, where the desktop asks the person once. Everything held down is let 
 
 ### Known limits
 
+- A live wallpaper has no picture that an app can read, so the PC draws that phone in the wallpaper's colours. Android 13
+  doesn't tell apps that a wallpaper is live; there Lumen compares the picture's main colour with the one on the screen.
 - Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
   should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
@@ -258,7 +264,7 @@ Every switch in Settings takes effect at once:
   first; the picked apps and the turned-off ones are both kept when the switch for all apps changes.
 - Clipboard: sync the clipboard, send copies right away (sets up the accessibility service), and keep sensitive copies
   on the phone.
-- Files and photos: take files, open links, show photos and videos, and show all files.
+- Files and photos: take files, open links, show photos and videos, show all files, and show the wallpaper.
 - Texts and calls: text messages and calls.
 - About: version and what Lumen does with the data.
 
@@ -311,6 +317,7 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   the pretend phone.
   `phone/src/ui/`: the phone's home and settings screens. `phone/examples/screens.rs` draws them into pictures on
   the PC, with made-up PCs and settings: `cargo run -p lumen-phone --example screens -- <folder>`.
+- `phone/android/.../PhoneWallpaper.java`: reads the wallpaper and tells when it changes.
 - `desktop/kit/src/ui/form.rs`: the settings cards and rows both apps draw; `device.rs` next to it draws a phone.
 - `phone/examples/fake_phone.rs`: a pretend phone for testing the PC without a device, with files, photos and texts of its
   own, and a screen to share. With `FAKE_PHONE_ART` it sends every kind of notification. `LUMEN_PAGE=menu` opens the menu

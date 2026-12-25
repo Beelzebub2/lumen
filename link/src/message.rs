@@ -140,7 +140,8 @@ pub struct Hello {
     pub look: Option<Look>,
 }
 
-/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: no pictures.
+/// The phone's shape and colours, so the PC can draw that phone. Only what Android tells any app: the wallpaper's picture
+/// is asked for apart from it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Look {
@@ -153,6 +154,10 @@ pub struct Look {
     pub cutouts: Vec<[u32; 4]>,
     /// The wallpaper's main colours as 0xRRGGBB, the strongest first.
     pub colors: Vec<u32>,
+    /// The wallpaper's number, while the phone shows PCs its picture (`crate::data::What::Wallpaper`). Another wallpaper
+    /// has another number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<u32>,
 }
 
 impl Hello {

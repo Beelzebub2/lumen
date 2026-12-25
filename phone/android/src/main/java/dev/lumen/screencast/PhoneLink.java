@@ -245,7 +245,7 @@ public final class PhoneLink {
         }
         if (about == null || about.getTimestamp() == lastCopy) return CLIP_UNCHANGED;
         long copy = about.getTimestamp();
-        boolean sensitive = about.getExtras() != null && about.getExtras().getBoolean(SENSITIVE, false);
+        boolean sensitive = isSensitive(about);
         // Passwords that stay here are not even read.
         if (sensitive && wanted == 1) {
             lastCopy = copy;
@@ -287,6 +287,55 @@ public final class PhoneLink {
             return CLIP_SENT;
         }
         return CLIP_RETRY;
+    }
+
+    /**
+     * Sends what was copied last because the person asked for it, so also with clipboard sync off, and says how it
+     * went. Like readClip it needs the focus and the main thread.
+     */
+    static void shareClip() {
+        ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+        ClipData clip = null;
+        try {
+            if (clipboard != null) clip = clipboard.getPrimaryClip();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read clipboard", e);
+        }
+        if (clip == null || clip.getItemCount() == 0) {
+            say(context.getString(R.string.copy_nothing));
+            return;
+        }
+        boolean sensitive = isSensitive(clip.getDescription());
+        ClipData.Item item = clip.getItemAt(0);
+        Uri address = item.getUri();
+        boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
+        if (file && isImageUri(clip.getDescription(), address)) {
+            pictureWorker.execute(() -> {
+                byte[] picture = ClipPictures.read(context, address);
+                String message = picture == null ? context.getString(R.string.copy_unreadable)
+                    : describeShared(Bridge.pictureShared(picture, sensitive), R.string.copy_no_pc);
+                clips.post(() -> say(message));
+            });
+            return;
+        }
+        CharSequence text = file ? item.getText() : item.coerceToText(context);
+        if (text == null || text.toString().trim().isEmpty()) {
+            say(context.getString(R.string.copy_nothing));
+            return;
+        }
+        say(describeShared(Bridge.textShared(text.toString(), sensitive), R.string.share_waiting));
+    }
+
+    /** Where something sent on purpose went, from what Bridge.textShared or pictureShared answered. */
+    static String describeShared(int sent, int nowhere) {
+        if (sent < 0) return context.getString(R.string.share_link_off);
+        if (sent == 0) return context.getString(nowhere);
+        return context.getResources().getQuantityString(R.plurals.share_sent, sent, sent);
+    }
+
+    /** Whether the app that copied it marked it as a password or the like. */
+    private static boolean isSensitive(ClipDescription about) {
+        return about.getExtras() != null && about.getExtras().getBoolean(SENSITIVE, false);
     }
 
     /** A notification signals a save. Only the matching file can supply the pixels. */

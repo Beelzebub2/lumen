@@ -11,6 +11,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - What goes on on the phone, such as a download, a timer, directions or a call, shows in the menu at Lumen's icon, with its buttons and how far along it is. What plays on the phone is there too.
 - The menu at Lumen's icon is new: each phone with its battery and buttons for its screen, the PC's sound and ringing it, what goes on on it, and its notifications, to answer, close or clear. Its bell keeps notifications from popping up until you press it again or Lumen quits. On Linux, the desktop's own menu has the same things in it; under X11 the middle button opens Lumen's.
 - **Calls, alarms and downloads** under **Settings > Notifications** on the phone, to keep all of those on the phone. The desktop app has switches for pictures, for calls, and for the rest.
+- The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
 
 ### Changed
 
@@ -33,6 +34,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - Record the phone's screen and sound to an MP4 with the new button in the phone's window, or **R**.
 - Typing on the phone from the PC takes the arrow keys, Home, End, Delete and Tab too. Shift selects, Ctrl goes by words, and Ctrl+A, C and X work.
 - The **Notifications** page of the desktop app lists your phones' notifications, and each phone's page its latest ones. Dismiss one there, or clear them all. They follow the same privacy settings as the ones that pop up, and are still kept in memory only.
+- A Lumen button in the phone's Quick Settings: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching, and holding it opens Lumen.
+- Widgets for the phone's home screen. **Your PC** shows whether your PC is linked or watching, with buttons to go live, play the PC's sound and copy to the PC. **Go live** and **PC sound** are one button each. They change shape with their size.
+- **Copy to PC** in the **Your PC** widget sends what you copied last, text or a picture, to your linked PCs. It works with clipboard sync off too.
+- **Settings > Shortcuts** in the phone app adds the button and the widgets for you.
 
 Photos, folders, text messages and calls stay off until you turn each on under **Files and photos** and **Texts and calls** on the phone, which then asks for Android's permission. Both the phone and the PC need this version.
 

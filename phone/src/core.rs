@@ -48,6 +48,8 @@ pub struct Core {
     settings_changed: watch::Sender<u64>,
     /// Counts network changes reported by Android, so active links probe immediately.
     network_epoch: watch::Sender<u64>,
+    /// Counts when this phone may look different: another wallpaper, or one that PCs may now see.
+    look_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -139,8 +141,8 @@ pub struct LinkState {
     pub last_clip_hash: Option<u64>,
     /// Most recent copy queued while no PC was linked, kept briefly in memory for the next reconnect.
     pub pending_clip: Option<(Instant, lumen_link::message::Clip, u64)>,
-    /// Text shared to "Send to PC" while no PC was linked, and when: the next PC to link gets it, for a while.
-    pub shared: Option<(Instant, String)>,
+    /// Text the person sent on purpose while no PC was linked, and when: the next PC to link gets it, for a while.
+    pub shared: Option<(Instant, lumen_link::message::Clip)>,
     /// Last notification sent to Android's LinkService, to avoid redundant JNI calls.
     pub service_notice: Option<(bool, String, String)>,
     /// Port currently announced over mDNS, or `None` when not announced.
@@ -191,6 +193,7 @@ pub fn start(files: PathBuf, name: String) {
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
         network_epoch: watch::channel(0).0,
+        look_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -201,6 +204,8 @@ pub fn start(files: PathBuf, name: String) {
     core.runtime.spawn(crate::server::run(core));
     crate::shelf::watch(&core.store.get());
     crate::link::sync_service(core);
+    core.on_change(move || crate::widgets::refresh(core));
+    crate::widgets::refresh(core);
     log::info!("Core started for {}", core.name);
 }
 
@@ -292,6 +297,14 @@ impl Core {
         self.network_epoch.send_modify(|count| *count += 1);
         crate::link::sync_service(self);
         self.notify();
+    }
+
+    pub fn watch_look(&self) -> watch::Receiver<u64> {
+        self.look_epoch.subscribe()
+    }
+
+    pub fn look_changed(&self) {
+        self.look_epoch.send_modify(|count| *count += 1);
     }
 
     pub fn sharing(&self) -> bool {

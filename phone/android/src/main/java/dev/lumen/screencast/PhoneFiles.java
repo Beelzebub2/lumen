@@ -158,6 +158,9 @@ final class PhoneFiles {
                 return has(context, Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE);
             case "storage":
                 return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager() : has(context, Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            case "wallpaper":
+                // From Android 13 on, only what may read every file may read the wallpaper.
+                return Build.VERSION.SDK_INT >= 33 ? Environment.isExternalStorageManager() : has(context, Manifest.permission.READ_EXTERNAL_STORAGE);
             case "texts":
                 return has(context, Manifest.permission.READ_SMS) && has(context, Manifest.permission.SEND_SMS);
             case "calls":
@@ -183,6 +186,8 @@ final class PhoneFiles {
                 return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE };
             case "storage":
                 return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE };
+            case "wallpaper":
+                return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE };
             case "texts":
                 return new String[] { Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS };
             case "calls":
