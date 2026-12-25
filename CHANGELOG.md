@@ -17,6 +17,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 - A copy, or something shared with **Send to PC**, is no longer lost when the other side left without a word a moment before. It goes out again when the link is back.
 - Copies reach the PC again after you turn Lumen off and on in Android's Accessibility settings. Before, none did until Lumen itself started anew.
+- What a PC already has is not sent to it again after Android ended Lumen in the background.
 - A copy made while the phone is very busy, such as while it installs apps, reaches the PC as soon as the phone gets to it. Lumen gave up after three seconds.
 
 ## [1.11.0] - 2026-12-25

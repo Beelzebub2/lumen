@@ -9,6 +9,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
@@ -95,6 +96,7 @@ public final class PhoneLink {
 
     static void init(Context appContext) {
         context = appContext;
+        lastCopy = clipMemory().getLong("last", 0);
         BroadcastReceiver receiver = new BroadcastReceiver() {
             private int battery;
 
@@ -223,7 +225,7 @@ public final class PhoneLink {
         try {
             clipboard.setPrimaryClip(clip);
             ClipDescription written = clipboard.getPrimaryClipDescription();
-            if (written != null) lastCopy = written.getTimestamp();
+            if (written != null) keepLastCopy(written.getTimestamp());
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not update clipboard", e);
             return;
@@ -245,6 +247,16 @@ public final class PhoneLink {
     /** When what was sent last was copied, on the clock of System.currentTimeMillis(). */
     public static long lastCopy() {
         return lastCopy;
+    }
+
+    /** The PCs have what was copied at `copy`. Android can end Lumen at any time, and it must not send this again then. */
+    private static void keepLastCopy(long copy) {
+        lastCopy = copy;
+        clipMemory().edit().putLong("last", copy).apply();
+    }
+
+    private static SharedPreferences clipMemory() {
+        return context.getSharedPreferences("clipboard", Context.MODE_PRIVATE);
     }
 
     /** Whether Android shows a preview of every copy by itself. Samsung's phones leave it out. */
@@ -311,7 +323,9 @@ public final class PhoneLink {
                 byte[] picture = ClipPictures.read(context, address);
                 if (picture != null && clipGeneration.get() == gen) {
                     lastCopy = copy;
-                    sentTo(Bridge.clipCopied(null, picture, sensitive));
+                    String pcs = Bridge.clipCopied(null, picture, sensitive);
+                    if (pcs != null) keepLastCopy(copy);
+                    sentTo(pcs);
                 }
             });
             return CLIP_SENT;
@@ -320,7 +334,9 @@ public final class PhoneLink {
         if (text != null && text.length() > 0) {
             clipGeneration.incrementAndGet();
             lastCopy = copy;
-            sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+            String pcs = Bridge.clipCopied(text.toString(), null, sensitive);
+            if (pcs != null) keepLastCopy(copy);
+            sentTo(pcs);
             return CLIP_SENT;
         }
         return CLIP_RETRY;
