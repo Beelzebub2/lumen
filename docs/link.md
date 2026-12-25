@@ -133,8 +133,9 @@ in `hello`, neither asks by the clock (`link/src/pulse.rs`):
 - The announcement over mDNS has a random `n`, another one each time the phone makes it. A new one tells the PC that the
   phone came back to the network, perhaps without the old connection, so it asks at once.
 - Apart from that the PC asks after 10 minutes of silence, or after 1 minute where it hears no announcement from the
-  phone or has Remote Link for it: such a phone may have left and wait at the server. The phone asks after 5 minutes on a clock that stands still while it sleeps, so that alone never wakes it. While
-  the phone plays the PC's sound it is awake as it is, and both ask after 25 seconds.
+  phone or has Remote Link for it: such a phone may have left and wait at the server. The phone asks after 5 minutes on a
+  clock that stands still while it sleeps, so that alone never wakes it. While the phone plays the PC's sound it is awake
+  as it is, and both ask after 25 seconds.
 - The phone says `{"type":"live","on":false}` first and whenever it starts or stops sharing its screen, and the PC then
   leaves its `/info` alone. The PC looks there every 5 to 15 seconds for phones without such a link, each time over a new
   connection.
@@ -142,7 +143,7 @@ in `hello`, neither asks by the clock (`link/src/pulse.rs`):
 With a side that does not list `calm`, both send `ping` after 25 seconds of silence and drop the link after 60 seconds
 without hearing anything, as Lumen 1.11 and earlier do.
 
-Through a server neither side lists `calm`, because the server drops a silent connection. The times are longer there,
+Through a server neither side lists `calm`, because the server drops a connection that is silent for 130 seconds. The times are longer there,
 because a phone asleep on its battery may answer late: a `ping` after 50 seconds, a 10-second deadline for a probe, and 115
 seconds of silence. A link through a server ends as soon as there is one on the local network, and never takes the place of
 one there.
