@@ -156,6 +156,19 @@ impl Nav {
     }
 }
 
+/// Where Remote Link stands for one PC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Remote {
+    /// Turning it on.
+    Starting,
+    /// Waits for the person to type this code on GitHub's page.
+    Code(String),
+    /// It could not be turned on.
+    Failed(&'static str),
+    /// It is on, but the server can't be used now.
+    Trouble(&'static str),
+}
+
 /// How playing a PC's sound on this phone goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaking {
@@ -230,6 +243,8 @@ pub struct Linked {
     pub name: String,
     /// It can play its sound here.
     pub plays: bool,
+    /// It is on another network, and linked through a server.
+    pub away: bool,
     /// It lets this phone be its mouse and keyboard.
     pub remote: bool,
     /// What plays on it, and can be controlled from here.
@@ -306,6 +321,8 @@ pub struct View {
     pub battery_restricted: bool,
     /// The apps on this phone, once they are read; only while the page that lists them is open.
     pub apps: Option<Arc<Vec<App>>>,
+    /// Where Remote Link stands, by the saved PC's ID.
+    pub remote: std::collections::HashMap<String, Remote>,
     /// The screen's highest refresh rate, 0 when unknown.
     pub max_fps: u32,
     /// Milliseconds since the epoch.
@@ -340,6 +357,12 @@ pub enum Action {
     NotificationAccess,
     /// Turn clipboard sync on, and open Android's switch for sending copies as they are made if that is still off.
     SyncClipboard,
+    /// Turn on Remote Link for a saved PC, by its ID: on Lumen's server, or on another one the person names.
+    RemoteOn(String),
+    RemoteElsewhere(String),
+    /// Copy the sign-in code and open GitHub's page for it.
+    RemoteCode(String),
+    RemoteCancel(String),
     ChooseScreenshots,
     ForgetScreenshots,
     /// Copy the address for the PC's browser, or send it with another app.

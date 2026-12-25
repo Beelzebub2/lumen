@@ -205,7 +205,7 @@ pub fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option
 fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "Saved PCs on this Wi-Fi reach this phone while Lumen runs.";
+    let detail = "Stay in touch with saved PCs while Lumen runs, even when screen sharing is off.";
     if let Some(on) = card.icon(&icons::LINK, settings.link).switch(ui, "link", "Stay linked", detail, settings.link, true) {
         change(action, move |settings| settings.link = on);
     }
@@ -230,6 +230,9 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
             card.end(ui);
         }
     }
+    page.space(ui, APART);
+    page.subheading(ui, "Remote Link");
+    page.note(ui, "Reach a PC when you are away from home, through Lumen's server or your own. Everything stays encrypted between your devices. Turn it on in the PC's options, on the PCs page.", theme::MUTED);
     page.space(ui, APART);
     page.subheading(ui, "What linked PCs get");
     let mut card = Card::begin(ui, page);
@@ -266,7 +269,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
         change(action, move |settings| settings.speaker = on);
     }
     card.end(ui);
-    page.note(ui, "Links go straight from this phone to your PCs over Wi-Fi, encrypted. Nothing goes through the internet.", theme::FAINT);
+    page.note(ui, "Link always uses your own network when both devices are on it.", theme::FAINT);
 }
 
 fn notifications(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
@@ -557,7 +560,7 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
     card.icon(&icons::PRESENT, false).text(ui, "Your phone on your PC", detail);
-    let detail = "No account and no servers. Your PCs connect to this phone directly over Wi-Fi, and links are encrypted.";
+    let detail = "No account required. Link works directly over Wi-Fi and supports an optional relay with end-to-end encryption.";
     card.icon(&icons::SHIELD, false).text(ui, "Private by design", detail);
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
     card.end(ui);

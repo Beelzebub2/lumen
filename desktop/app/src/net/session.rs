@@ -6,6 +6,8 @@
 //! phone -> PC: `welcome {device, id, codec, sound, saved, key?}`, `offer {sdp, presentMid?}`, `ice {...}`,
 //! `present {on: false}`, `error {code, retryAfter?}`, `bye {reason}`.
 //!
+//! A phone on another network says the same inside the remote link (`ScreenLine`), which has proven who this PC is.
+//!
 //! The phone makes the offer: video and sound it sends, a video slot it receives this PC's screen on, and the
 //! "control" data channel.
 
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use lumen_link::door::{Heard, Way};
 use serde_json::{json, Value};
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
@@ -25,12 +28,22 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::sync::link::ScreenLine;
+
 /// How long a phone that is off the network may take to answer before we give up and try again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// Larger control messages are never needed; anything bigger is not from Lumen.
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
 /// A path that stops answering for this long is given up and the connection starts over.
 const DISCONNECT_GRACE: Duration = Duration::from_secs(4);
+
+/// How the phone is reached.
+pub enum Route {
+    /// At this address on the local network.
+    Here(String),
+    /// On another network, over the remote link.
+    Away(ScreenLine),
+}
 
 pub enum Credential {
     Key(String),
@@ -57,6 +70,18 @@ pub struct Stats {
     pub rtt: Option<Duration>,
     pub nacks: u64,
     pub plis: u64,
+    pub path: Path,
+}
+
+/// The way the picture takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Path {
+    #[default]
+    Local,
+    /// Over the internet, straight from the phone.
+    Direct,
+    /// Over the internet, through the server.
+    Relayed,
 }
 
 pub enum Event {
@@ -91,6 +116,8 @@ pub enum End {
     Stopped,
     /// The phone refused the PC (see [`Event::Refused`]).
     Refused,
+    /// Someone watches on the phone's own network, which comes first.
+    InUse,
     /// The connection could not be made, or broke.
     Lost { welcomed: bool },
 }
@@ -126,17 +153,21 @@ pub trait Media: Send + Sync {
 }
 
 pub async fn run(
-    address: String,
+    route: Route,
     credential: Credential,
     media: Arc<dyn Media>,
     events: impl Fn(Event) + Send + 'static,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> End {
     let mut welcomed = false;
-    match session(&address, credential, media, &events, &mut commands, &mut welcomed).await {
+    let place = match &route {
+        Route::Here(address) => address.clone(),
+        Route::Away(_) => "the phone away from here".into(),
+    };
+    match session(route, credential, media, &events, &mut commands, &mut welcomed).await {
         Ok(end) => end,
         Err(error) => {
-            log::info!("Connection to {address} ended: {error}");
+            log::info!("Connection to {place} ended: {error}");
             End::Lost { welcomed }
         }
     }
@@ -144,37 +175,72 @@ pub async fn run(
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// What the phone says and hears.
+enum Line {
+    Socket(Socket),
+    Link(ScreenLine),
+}
+
+impl Line {
+    /// What the phone said: `Ok(None)` for nothing to act on, an error once it is gone.
+    async fn next(&mut self) -> Result<Option<Value>, String> {
+        match self {
+            Line::Socket(ws) => read(ws.next().await),
+            Line::Link(line) => line.next().await.map(Some).ok_or_else(|| "the remote link ended".into()),
+        }
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), String> {
+        match self {
+            Line::Socket(ws) => ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string()),
+            Line::Link(line) => line.send(message).then_some(()).ok_or_else(|| "the remote link ended".into()),
+        }
+    }
+
+    async fn close(&mut self) {
+        if let Line::Socket(ws) = self {
+            let _ = ws.close(None).await;
+        }
+    }
+}
+
 async fn session(
-    address: &str,
+    route: Route,
     credential: Credential,
     media: Arc<dyn Media>,
     events: &(impl Fn(Event) + Send),
     commands: &mut mpsc::UnboundedReceiver<Command>,
     welcomed: &mut bool,
 ) -> Result<End, String> {
-    let url = format!("ws://{address}/signal");
-    let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
-        .await
-        .map_err(|_| "the phone did not answer".to_string())?
-        .map_err(|error| error.to_string())?;
-    let phone_ip = ws_peer_ip(&ws);
-
-    let hello = match credential {
-        Credential::Key(key) => json!({ "type": "hello", "key": key }),
-        Credential::Pin { pin, remember: true, name, pc } => {
-            json!({ "type": "hello", "pin": pin, "remember": true, "name": name, "pc": pc })
+    let (mut line, hello, phone_ip) = match route {
+        Route::Here(address) => {
+            let url = format!("ws://{address}/signal");
+            let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
+                .await
+                .map_err(|_| "the phone did not answer".to_string())?
+                .map_err(|error| error.to_string())?;
+            let phone_ip = ws_peer_ip(&ws);
+            let hello = match credential {
+                Credential::Key(key) => json!({ "type": "hello", "key": key }),
+                Credential::Pin { pin, remember: true, name, pc } => {
+                    json!({ "type": "hello", "pin": pin, "remember": true, "name": name, "pc": pc })
+                }
+                Credential::Pin { pin, .. } => json!({ "type": "hello", "pin": pin }),
+            };
+            (Line::Socket(ws), hello, phone_ip)
         }
-        Credential::Pin { pin, .. } => json!({ "type": "hello", "pin": pin }),
+        // The link has proven who this PC is. Its key to the screen never leaves the local network.
+        Route::Away(line) => (Line::Link(line), json!({ "type": "hello" }), None),
     };
-    send(&mut ws, hello).await?;
+    line.send(hello).await?;
 
     // Only the welcome or an error comes first.
     let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
     loop {
-        let message = tokio::time::timeout_at(deadline, ws.next())
+        let message = tokio::time::timeout_at(deadline, line.next())
             .await
             .map_err(|_| "no welcome from the phone".to_string())?;
-        let Some(message) = read(message)? else { continue };
+        let Some(message) = message? else { continue };
         match message["type"].as_str() {
             Some("welcome") => {
                 *welcomed = true;
@@ -188,6 +254,7 @@ async fn session(
                 }));
                 break;
             }
+            Some("error") if message["code"] == "in_use" => return Ok(End::InUse),
             Some("error") => {
                 events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
                 return Ok(End::Refused);
@@ -197,36 +264,40 @@ async fn session(
         }
     }
 
-    let mut peer = Peer::new(phone_ip).await?;
+    let mut peer = match &line {
+        Line::Socket(_) => Peer::new(Place::Here(phone_ip)).await?,
+        Line::Link(line) => Peer::new(Place::Away(&line.door)).await?,
+    };
     let mut stop_reason: Option<End> = None;
     loop {
         // Drain str0m completely before waiting on anything (its single-mutation rule).
         let timeout = peer.drive(events, &media)?;
+        for news in peer.news() {
+            line.send(news).await?;
+        }
         if let Some(end) = peer.ended.take() {
-            let _ = send(&mut ws, json!({ "type": "bye" })).await;
+            let _ = line.send(json!({ "type": "bye" })).await;
             return Ok(end);
         }
         let wait = timeout.saturating_duration_since(Instant::now());
         tokio::select! {
             packet = peer.packets.recv() => {
-                let Some((data, source, destination)) = packet else { return Err("network closed".into()) };
-                let Ok(contents) = data.as_slice().try_into() else { continue };
-                let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
-                if let Err(error) = peer.rtc.handle_input(input) {
-                    log::debug!("Packet ignored: {error}");
-                }
+                let Some(packet) = packet else { return Err("network closed".into()) };
+                peer.receive(packet);
             }
-            message = ws.next() => {
-                let message = match read(message) {
+            message = line.next() => {
+                let message = match message {
                     Ok(Some(message)) => message,
                     Ok(None) => continue,
                     // The socket closed: the phone left, or stopped sharing.
                     Err(_) => return Ok(stop_reason.unwrap_or(End::Lost { welcomed: true })),
                 };
                 match message["type"].as_str() {
-                    Some("offer") => peer.accept_offer(&mut ws, &message).await?,
+                    Some("offer") => peer.accept_offer(&mut line, &message).await?,
                     Some("ice") => peer.add_candidate(&message),
                     Some("present") if message["on"].as_bool() == Some(false) => events(Event::PresentStopped),
+                    // The remote link stays when the phone ends the screen. A socket closes next.
+                    Some("bye") if matches!(line, Line::Link(_)) => return Ok(bye_end(&message)),
                     Some("bye") => stop_reason = Some(bye_end(&message)),
                     Some("error") => {
                         events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
@@ -237,8 +308,8 @@ async fn session(
             }
             command = commands.recv() => match command {
                 None | Some(Command::Close) => {
-                    let _ = send(&mut ws, json!({ "type": "bye" })).await;
-                    let _ = ws.close(None).await;
+                    let _ = line.send(json!({ "type": "bye" })).await;
+                    line.close().await;
                     return Ok(End::Closed);
                 }
                 Some(Command::Keyframe) => peer.request_keyframe(),
@@ -248,7 +319,7 @@ async fn session(
                     if let Some(source) = source {
                         message["source"] = Value::String(source);
                     }
-                    send(&mut ws, message).await?;
+                    line.send(message).await?;
                 }
                 Some(Command::PresentFrame { data, rtp_time }) => peer.send_present(data, rtp_time),
             },
@@ -258,6 +329,41 @@ async fn session(
                 }
             }
         }
+    }
+}
+
+/// Where the phone is.
+enum Place<'a> {
+    /// On this network, at this address.
+    Here(Option<IpAddr>),
+    Away(&'a (String, lumen_link::door::Door)),
+}
+
+/// Asks for a whole picture until one comes. Nothing can be shown without one, and the first one, a request or its
+/// answer may get lost.
+#[derive(Default)]
+struct Whole {
+    /// When to ask again, and how long the wait before it is.
+    ask: Option<(Instant, Duration)>,
+}
+
+impl Whole {
+    fn wanted(&mut self, now: Instant) {
+        let wait = Duration::from_secs(1);
+        self.ask.get_or_insert((now + wait, wait));
+    }
+
+    fn came(&mut self) {
+        self.ask = None;
+    }
+
+    /// Whether to ask now. The waits grow: on a slow network a whole picture takes a while, and more of them would only
+    /// hold it up.
+    fn due(&mut self, now: Instant) -> bool {
+        let Some((at, wait)) = self.ask.as_mut().filter(|(at, _)| now >= *at) else { return false };
+        *wait = (*wait * 2).min(Duration::from_secs(8));
+        *at = now + *wait;
+        true
     }
 }
 
@@ -275,10 +381,17 @@ struct Peer {
     candidates_sent: bool,
     ended: Option<End>,
     disconnected_since: Option<Instant>,
+    connected: bool,
+    whole: Whole,
+    /// The way through the server, for a phone on another network.
+    way: Option<Way>,
+    /// Ways to reach this PC that the phone hasn't been told yet, as ICE candidates.
+    news: Vec<Candidate>,
+    path: Path,
 }
 
 impl Peer {
-    async fn new(phone_ip: Option<IpAddr>) -> Result<Peer, String> {
+    async fn new(place: Place<'_>) -> Result<Peer, String> {
         let mut rtc = Rtc::builder()
             .clear_codecs()
             .enable_h264(true)
@@ -288,8 +401,20 @@ impl Peer {
 
         let (sender, packets) = mpsc::channel(4096);
         let mut sockets = Vec::new();
-        for ip in local_addresses(phone_ip) {
-            let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, 0)).await else { continue };
+        let (mut way, mut open) = (None, Vec::new());
+        match place {
+            Place::Here(phone) => {
+                for ip in local_addresses(phone) {
+                    open.extend(lumen_link::udp::bind(SocketAddr::new(ip, 0)).await);
+                }
+            }
+            Place::Away((server, door)) => {
+                let (found, socket) = Way::open(server, door).await.map_err(|error| format!("no way to the server: {error}"))?;
+                way = Some(found);
+                open.push(socket);
+            }
+        }
+        for socket in open {
             let Ok(local) = socket.local_addr() else { continue };
             let Ok(candidate) = Candidate::host(local, "udp") else { continue };
             if rtc.add_local_candidate(candidate).is_none() {
@@ -301,15 +426,20 @@ impl Peer {
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 2048];
                 loop {
-                    match socket.recv_from(&mut buffer).await {
+                    let received = tokio::select! {
+                        received = socket.recv_from(&mut buffer) => received,
+                        // The session is over: the socket goes too.
+                        _ = sender.closed() => return,
+                    };
+                    match received {
                         Ok((size, source)) => {
-                            if sender.send((buffer[..size].to_vec(), source, local)).await.is_err() {
-                                return;
-                            }
+                            let _ = sender.send((buffer[..size].to_vec(), source, local)).await;
                         }
-                        // Windows reports ICMP "port unreachable" from earlier sends as a receive error.
-                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
-                        Err(_) => return,
+                        // Windows reports packets that didn't arrive this way. The next ones may.
+                        Err(error) => {
+                            log::debug!("Receiving: {error}");
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
                     }
                 }
             });
@@ -330,26 +460,58 @@ impl Peer {
             candidates_sent: false,
             ended: None,
             disconnected_since: None,
+            connected: false,
+            whole: Whole::default(),
+            path: if way.is_some() { Path::Direct } else { Path::Local },
+            way,
+            news: Vec::new(),
         })
     }
 
-    async fn accept_offer(&mut self, ws: &mut Socket, message: &Value) -> Result<(), String> {
+    fn receive(&mut self, (data, source, destination): (Vec<u8>, SocketAddr, SocketAddr)) {
+        if let Some(way) = self.way.as_mut().filter(|way| way.relay == source) {
+            match way.take(&data, Instant::now()) {
+                Heard::Media => {}
+                Heard::Open { address: Some(address) } if address != destination => {
+                    if let Ok(candidate) = Candidate::server_reflexive(address, destination, "udp") {
+                        self.news.extend(self.rtc.add_local_candidate(candidate).cloned());
+                    }
+                    return;
+                }
+                Heard::Open { .. } | Heard::Nothing => return,
+            }
+        }
+        // Connectivity checks go both ways; only pictures and sound say which one is used.
+        if let (Some(way), Some(128..=191)) = (&self.way, data.first()) {
+            self.path = if source == way.relay { Path::Relayed } else { Path::Direct };
+        }
+        let Ok(contents) = data.as_slice().try_into() else { return };
+        let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
+        if let Err(error) = self.rtc.handle_input(input) {
+            log::debug!("Packet ignored: {error}");
+        }
+    }
+
+    /// What the phone should know by now: ICE candidates for its signaling.
+    fn news(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.news).iter().map(|candidate| ice(candidate, "0")).collect()
+    }
+
+    async fn accept_offer(&mut self, line: &mut Line, message: &Value) -> Result<(), String> {
         let sdp = message["sdp"].as_str().ok_or("offer without sdp")?;
         self.present_mid = message["presentMid"].as_str().map(str::to_string);
         let offer = SdpOffer::from_sdp_string(sdp).map_err(|error| format!("bad offer: {error}"))?;
         let answer = self.rtc.sdp_api().accept_offer(offer).map_err(|error| format!("offer refused: {error}"))?;
         let sdp = with_stereo_sound(&answer.to_sdp_string());
         log::debug!("Answer:\n{sdp}");
-        send(ws, json!({ "type": "answer", "sdp": sdp })).await?;
+        line.send(json!({ "type": "answer", "sdp": sdp })).await?;
         if !self.candidates_sent {
             self.candidates_sent = true;
             // The answer lists them too; also sent as trickle candidates.
             let mid = first_mid(&sdp).unwrap_or_else(|| "0".into());
             for (local, _) in &self.sockets {
                 if let Ok(candidate) = Candidate::host(*local, "udp") {
-                    let line = candidate.to_sdp_string();
-                    let line = line.trim().strip_prefix("a=").unwrap_or(line.trim()).to_string();
-                    send(ws, json!({ "type": "ice", "candidate": line, "sdpMid": mid, "sdpMLineIndex": 0 })).await?;
+                    line.send(ice(&candidate, &mid)).await?;
                 }
             }
         }
@@ -367,6 +529,7 @@ impl Peer {
     }
 
     fn request_keyframe(&mut self) {
+        self.whole.wanted(Instant::now());
         let Some(mid) = self.video else { return };
         if let Some(mut writer) = self.rtc.writer(mid) {
             if let Err(error) = writer.request_keyframe(None, KeyframeRequestKind::Pli) {
@@ -425,13 +588,26 @@ impl Peer {
 
     /// Runs str0m until it has nothing more to do and returns when it next wants the time.
     fn drive(&mut self, events: &(impl Fn(Event) + Send), media: &Arc<dyn Media>) -> Result<Instant, String> {
+        if let (Some(way), Some((local, socket))) = (&mut self.way, self.sockets.first()) {
+            let now = Instant::now();
+            if let Some(knock) = way.due(now) {
+                let _ = socket.try_send_to(&knock, way.relay);
+            }
+            if way.falls_back(self.connected, now) {
+                self.news.extend(Candidate::relayed(way.relay, *local, "udp"));
+            }
+        }
+        if self.whole.due(Instant::now()) {
+            self.request_keyframe();
+        }
         loop {
             match self.rtc.poll_output().map_err(|error| format!("WebRTC failed: {error}"))? {
                 Output::Timeout(at) => {
                     if self.disconnected_since.is_some_and(|since| since.elapsed() > DISCONNECT_GRACE) {
                         self.ended = Some(End::Lost { welcomed: true });
                     }
-                    return Ok(at);
+                    let at = self.whole.ask.map_or(at, |(ask, _)| at.min(ask));
+                    return Ok(self.way.as_ref().map_or(at, |way| at.min(way.wake())));
                 }
                 Output::Transmit(transmit) => {
                     if let Some((_, socket)) = self.sockets.iter().find(|(local, _)| *local == transmit.source) {
@@ -445,7 +621,11 @@ impl Peer {
 
     fn on_event(&mut self, event: RtcEvent, events: &(impl Fn(Event) + Send), media: &Arc<dyn Media>) {
         match event {
-            RtcEvent::Connected => events(Event::Connected),
+            RtcEvent::Connected => {
+                self.connected = true;
+                self.whole.wanted(Instant::now());
+                events(Event::Connected);
+            }
             RtcEvent::IceConnectionStateChange(state) => match state {
                 IceConnectionState::Disconnected => {
                     self.disconnected_since.get_or_insert_with(Instant::now);
@@ -470,7 +650,10 @@ impl Peer {
                     let wanted = self.present_mid.as_deref().is_none_or(|mid| mid == added.mid.to_string());
                     if wanted {
                         self.present = Some(added.mid);
-                        events(Event::PresentReady);
+                        // This PC's screen costs far more than the phone's: only on the local network.
+                        if self.way.is_none() {
+                            events(Event::PresentReady);
+                        }
                     }
                 }
                 _ => {}
@@ -480,6 +663,9 @@ impl Peer {
                 let time_100ns = (data.time.as_seconds() * 10_000_000.0) as i64;
                 if Some(data.mid) == self.video {
                     let keyframe = data.is_keyframe();
+                    if keyframe {
+                        self.whole.came();
+                    }
                     media.video(VideoFrame {
                         data: data.data,
                         time_100ns,
@@ -525,6 +711,7 @@ impl Peer {
                     rtt: stats.rtt,
                     nacks: stats.nacks,
                     plis: stats.plis,
+                    path: self.path,
                 }));
             }
             _ => {}
@@ -533,19 +720,21 @@ impl Peer {
 }
 
 fn bye_end(message: &Value) -> End {
-    if message["reason"].as_str() == Some("stopped") {
-        End::Stopped
-    } else {
-        End::Lost { welcomed: true }
+    match message["reason"].as_str() {
+        Some("stopped") => End::Stopped,
+        Some("in_use") => End::InUse,
+        _ => End::Lost { welcomed: true },
     }
+}
+
+fn ice(candidate: &Candidate, mid: &str) -> Value {
+    let line = candidate.to_sdp_string();
+    let line = line.trim().strip_prefix("a=").unwrap_or(line.trim());
+    json!({ "type": "ice", "candidate": line, "sdpMid": mid, "sdpMLineIndex": 0 })
 }
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
-}
-
-async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
-    ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string())
 }
 
 /// A text frame as JSON. `Ok(None)` for frames to skip; an error when the socket closed.
@@ -646,5 +835,22 @@ mod tests {
         assert!(out.contains(
             "a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1;maxaveragebitrate=128000\r\n"
         ));
+    }
+
+    #[test]
+    fn asks_for_a_whole_picture_until_one_comes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut whole = Whole::default();
+        assert!(!whole.due(at(9000)), "not before there is a connection");
+        whole.wanted(start);
+        let asked: Vec<u64> = (0..300).map(|step| step * 100).filter(|ms| whole.due(at(*ms))).collect();
+        assert_eq!(asked, [1000, 3000, 7000, 15000, 23000]);
+        whole.wanted(at(24_000));
+        assert!(!whole.due(at(25_000)), "asking more often doesn't make it faster");
+        whole.came();
+        assert!(!whole.due(at(60_000)));
+        whole.wanted(at(60_000));
+        assert!(whole.due(at(61_000)));
     }
 }

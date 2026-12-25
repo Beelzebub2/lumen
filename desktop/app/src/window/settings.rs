@@ -476,7 +476,7 @@ impl Pages {
         let folder = store::data_dir().unwrap_or_else(|| "Lumen's folder".into());
         let shown = |name: &str| folder.join(name).display().to_string();
         let mut card = Card::begin(ui, page);
-        card.icon(&icons::SHIELD, false).text(ui, "No account, no cloud", "Your phone and this PC talk directly, on your own network. Nothing goes through Lumen's servers; there are none.");
+        card.icon(&icons::SHIELD, false).text(ui, "No cloud at home", "On your own network your phone and this PC talk directly. Only Remote Link, which you turn on for each phone, uses a server away from home, and it can't read what passes.");
         card.icon(&icons::LINK, false).text(
             ui,
             "Encrypted between your devices",

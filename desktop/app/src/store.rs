@@ -1,6 +1,7 @@
 //! What Lumen keeps between runs: this PC's id, the phones that saved it, typed addresses and a few choices.
-//! One JSON file under %LOCALAPPDATA%\dev.lumen.desktop, or ~/.local/share/dev.lumen.desktop on Linux, written whole
-//! to a temporary file and moved into place, so a crash never leaves half a file.
+//! One file under %LOCALAPPDATA%\dev.lumen.desktop, protected with DPAPI, or ~/.local/share/dev.lumen.desktop on Linux,
+//! where only this person can read it. It is written whole to a temporary file and moved into place, so a crash never
+//! leaves half a file.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -18,6 +19,7 @@ const MAX_PHONE_ADDRESSES: usize = 4;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SavedPhone {
+    pub relay: Option<lumen_link::remote::Device>,
     /// The key the phone gave this PC (64 hex digits); it connects without a PIN.
     pub key: String,
     /// The phone's name when last seen.
@@ -35,7 +37,7 @@ pub struct SavedPhone {
 
 impl Default for SavedPhone {
     fn default() -> Self {
-        SavedPhone { key: String::new(), name: String::new(), link: true, model: String::new(), look: None, addresses: Vec::new() }
+        SavedPhone { relay: None, key: String::new(), name: String::new(), link: true, model: String::new(), look: None, addresses: Vec::new() }
     }
 }
 
@@ -228,13 +230,25 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> Store {
-        let path = data_dir().map(|dir| dir.join("settings.json"));
-        let mut settings: Settings = path
-            .as_ref()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let mut changed = false;
+        Self::open_at(data_dir().map(|dir| dir.join("settings.json")))
+    }
+
+    fn open_at(path: Option<PathBuf>) -> Store {
+        let (mut settings, mut changed) = match path.as_ref().map(std::fs::read) {
+            Some(Ok(bytes)) => match decode(&bytes) {
+                Ok(settings) => (settings, cfg!(windows) && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok()),
+                Err(Unread::Lost) => {
+                    log::error!("The settings can't be read any more. Setting them aside and starting anew.");
+                    if let Some(path) = &path {
+                        let _ = std::fs::rename(path, path.with_extension("damaged"));
+                    }
+                    (Settings { imported: true, ..Default::default() }, true)
+                }
+                Err(Unread::NotNow) => return Self::locked(),
+            },
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Self::locked(),
+            _ => (Settings::default(), false),
+        };
         if !is_pc_id(&settings.pc_id) {
             settings.pc_id = random_hex(16);
             changed = true;
@@ -247,6 +261,11 @@ impl Store {
             store.save();
         }
         store
+    }
+
+    fn locked() -> Self {
+        log::error!("Settings unavailable. Leaving the original file intact.");
+        Self { path: None, settings: Mutex::new(Settings { pc_id: random_hex(16), imported: true, ..Default::default() }) }
     }
 
     pub fn get(&self) -> Settings {
@@ -266,6 +285,7 @@ impl Store {
         self.update(|settings| match (settings.phones.get_mut(phone), key) {
             (Some(saved), key) => {
                 if let Some(key) = key.filter(|key| is_hex(key, 64)) {
+                    if key != saved.key { saved.relay = None; }
                     saved.key = key.to_string();
                 }
                 saved.name = clip(name, 60);
@@ -366,9 +386,14 @@ impl Store {
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        let json = match serde_json::to_vec_pretty(&*self.settings.lock().unwrap()) {
+        let settings = self.settings.lock().unwrap();
+        let json = match serde_json::to_vec(&*settings) {
             Ok(json) => json,
             Err(_) => return,
+        };
+        let Some(json) = encode(json) else {
+            log::error!("Could not protect settings");
+            return;
         };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -378,6 +403,82 @@ impl Store {
             let _ = std::fs::remove_file(&temporary);
         }
     }
+}
+
+#[cfg(windows)]
+const MAGIC: &[u8] = b"LUMEN-DPAPI-1\0";
+
+#[cfg(windows)]
+fn encode(json: Vec<u8>) -> Option<Vec<u8>> {
+    Some([MAGIC, &protect(&json, true).ok()?].concat())
+}
+
+/// Linux has nothing like DPAPI that is there on every desktop: `write_private` keeps the file to this person.
+#[cfg(not(windows))]
+fn encode(json: Vec<u8>) -> Option<Vec<u8>> {
+    Some(json)
+}
+
+/// Why the settings that are there can't be read.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// The file is damaged, or the key it was sealed with is gone. No later try can read it.
+    Lost,
+    /// Windows doesn't give them out right now.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    NotNow,
+}
+
+fn decode(bytes: &[u8]) -> Result<Settings, Unread> {
+    let parse = |json: &[u8]| serde_json::from_slice(json).map_err(|_| Unread::Lost);
+    #[cfg(windows)]
+    if let Some(ciphertext) = bytes.strip_prefix(MAGIC) {
+        return parse(&protect(ciphertext, false).map_err(|error| if is_final(&error) { Unread::Lost } else { Unread::NotNow })?);
+    }
+    parse(bytes)
+}
+
+/// Whether DPAPI says that it can never open the data: it is damaged, or the key for it is gone, as after someone else
+/// reset this person's Windows password.
+#[cfg(windows)]
+fn is_final(error: &windows::core::Error) -> bool {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, NTE_BAD_KEY_STATE};
+    let codes = [ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER, ERROR_FILE_NOT_FOUND].map(|code| code.to_hresult());
+    codes.contains(&error.code()) || error.code() == NTE_BAD_KEY_STATE
+}
+
+#[cfg(windows)]
+fn protect(bytes: &[u8], encrypt: bool) -> windows::core::Result<Vec<u8>> {
+    use windows::Win32::Foundation::{LocalFree, E_INVALIDARG, HLOCAL};
+    use windows::Win32::Security::Cryptography::*;
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into().map_err(|_| E_INVALIDARG)?, pbData: bytes.as_ptr().cast_mut() };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: DPAPI borrows the input only during the call. Copy its output before LocalFree.
+    unsafe {
+        if encrypt {
+            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+        }
+        let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(data)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn dpapi_migrates_plaintext_and_rejects_corruption() {
+    let old = br#"{"pcId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+    let settings = decode(old).unwrap();
+    let mut sealed = [MAGIC, &protect(old, true).unwrap()].concat();
+    assert!(!sealed.windows(32).any(|w| w == settings.pc_id.as_bytes()));
+    assert_eq!(decode(&sealed).unwrap().pc_id, settings.pc_id);
+    *sealed.last_mut().unwrap() ^= 1;
+    // Not `NotNow`, or Lumen would wait forever for a file that never gets better.
+    assert_eq!(decode(&sealed).err(), Some(Unread::Lost));
+    assert_eq!(decode(&sealed[..MAGIC.len() + 9]).err(), Some(Unread::Lost));
+    assert_eq!(decode(MAGIC).err(), Some(Unread::Lost));
 }
 
 /// Writes a file that only this person can read, as the keys of their phones are in it. On Windows its folder is
@@ -480,6 +581,22 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_file_is_set_aside_and_not_in_the_way() {
+        let dir = std::env::temp_dir().join(format!("lumen-store-{}", random_hex(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "half a").unwrap();
+        let store = Store::open_at(Some(path.clone()));
+        store.save_phone("phone", Some(&"ab".repeat(32)), "Ana's phone");
+        let again = Store::open_at(Some(path));
+        let kept = std::fs::read(dir.join("settings.damaged"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(again.get().phones["phone"].name, "Ana's phone", "what is saved from now on is kept");
+        assert_eq!(again.get().pc_id, store.get().pc_id);
+        assert_eq!(kept.unwrap(), b"half a");
+    }
+
+    #[test]
     fn settings_are_saved_for_this_person_alone() {
         let dir = std::env::temp_dir().join(format!("lumen-store-{}", random_hex(8)));
         let path = dir.join("settings.json");
@@ -489,7 +606,7 @@ mod tests {
         std::fs::write(path.with_extension("json.tmp"), "half a").unwrap();
         store.save_phone("phone", Some(&"ab".repeat(32)), "Ana's phone");
         store.save_phone("phone", None, "Ana's new phone");
-        let saved: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let saved = decode(&std::fs::read(&path).unwrap()).unwrap();
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();

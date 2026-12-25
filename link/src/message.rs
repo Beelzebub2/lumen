@@ -1,8 +1,13 @@
-//! What the phone and the PC say once the link is up. Every message is a JSON object tagged by `type`; a side
+//! What the phone and the PC say once the link is up. Except for binary audio, each message is a JSON object tagged by `type`; a side
 //! that meets a type it does not know reads it as `Unknown` and carries on, so either app can add a feature
 //! before the other knows of it.
 
 use serde::{Deserialize, Serialize};
+
+pub const JSON: u8 = 1;
+pub const OPUS: u8 = 2;
+pub const SIGNAL: u8 = 3;
+pub const FILE_CHUNK: u8 = 4;
 
 /// What a side can do, listed in its `hello`.
 pub mod features {
@@ -20,6 +25,10 @@ pub mod features {
     pub const SPEAKER: &str = "speaker";
     /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
     pub const SURROUND: &str = "surround";
+    /// This side can follow the other to a server, for Remote Link: it takes an `away` message.
+    pub const AWAY: &str = "away";
+    /// This phone shows its screen away from home too.
+    pub const SCREEN: &str = "screen";
     /// This side takes files from the other: the phone over its data connection, the PC by fetching what is offered.
     pub const FILES: &str = "files";
     /// This side opens a link the other sends.
@@ -38,6 +47,12 @@ pub mod features {
     pub const DIAL: &str = "dial";
     /// The PC lets the phone be its mouse and keyboard.
     pub const REMOTE: &str = "remote";
+
+    /// Whether `feature` also goes through a server, when the two are on different networks. What uses the data
+    /// connection does not, and a PC takes a mouse and keyboard only from its own network.
+    pub fn goes_far(feature: &str) -> bool {
+        ![FILES, PHOTOS, STORAGE, TEXTS, REMOTE].contains(&feature)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +94,15 @@ pub enum Message {
         #[serde(default = "stereo", skip_serializing_if = "is_stereo")]
         channels: u8,
     },
+    /// One packet with its channel count. Link v2 encrypts both fields as binary.
+    #[serde(skip)]
+    Opus { data: Vec<u8>, channels: u8 },
+    /// Either way, only on the local network: the sender turned on Remote Link. `code` enrolls the other side on the
+    /// same server, once, so that the person signs in on one device only.
+    Away { server: String, code: String },
+    /// Either way, away from home: what the viewer and the phone say to each other on the local network over the
+    /// screen's own connection (hello, offer, answer, ice, bye).
+    Screen { data: serde_json::Value },
     /// Open this page, either way. Only http and https; the other side checks that too.
     OpenLink { url: String },
     /// From the phone: files the person sent to this PC, which fetches them over the data connection.

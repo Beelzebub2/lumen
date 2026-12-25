@@ -147,7 +147,7 @@ fn headline(view: &View) -> Headline {
     let saved = &view.settings.pcs;
     if view.sharing {
         let detail = match view.viewers.as_slice() {
-            _ if view.url.is_none() => "Connect to Wi-Fi so your PC can reach this phone.".to_string(),
+            _ if view.url.is_none() && !view.linked.iter().any(|pc| pc.away) => "Connect to Wi-Fi so your PC can reach this phone.".to_string(),
             [] if saved.is_empty() => "Now open Lumen on your PC.".to_string(),
             [] => "Waiting for a PC to watch.".to_string(),
             [name] => format!("{name} is watching."),
@@ -159,9 +159,17 @@ fn headline(view: &View) -> Headline {
         return say("No Wi-Fi", "Join the network your PC is on.".to_string());
     }
     match view.linked.as_slice() {
+        [pc] if pc.away => say(&pc.name, "Linked over the internet.".to_string()),
         [pc] => say(&pc.name, "Linked with this phone.".to_string()),
         [first, second] => say("2 PCs linked", format!("{} and {}.", first.name, second.name)),
-        [_, _, ..] => say(&format!("{} PCs linked", view.linked.len()), "All of them are on this Wi-Fi.".to_string()),
+        linked @ [_, _, ..] => {
+            let place = match linked.iter().filter(|pc| pc.away).count() {
+                0 => "All of them are on this Wi-Fi.".to_string(),
+                1 => "One of them over the internet.".to_string(),
+                away => format!("{away} of them over the internet."),
+            };
+            say(&format!("{} PCs linked", linked.len()), place)
+        }
         [] if saved.is_empty() => say("Connect your PC", "Open Lumen on your PC, click Add phone and enter this PIN.".to_string()),
         [] if !view.settings.link => say("Link is off", "Your PCs get nothing from this phone until you turn it on.".to_string()),
         [] => {
@@ -556,7 +564,7 @@ mod tests {
         let mut view = View { url: Some("http://192.168.1.2:8080".into()), now_ms: 1, ..View::default() };
         let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
         view.settings.pcs = saved.iter().map(pc).collect();
-        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, remote: false, player: None }).collect();
+        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, away: false, remote: false, player: None }).collect();
         view
     }
 
@@ -578,6 +586,13 @@ mod tests {
         view.url = None;
         assert!(said(&view).1.contains("Wi-Fi"));
         view.sharing = false;
+        // Linked through a server, it can be shared all the same.
+        view.linked[0].away = true;
+        view.sharing = true;
+        view.viewers.clear();
+        assert_eq!(said(&view).1, "Waiting for a PC to watch.");
+        view.sharing = false;
+        assert_eq!(said(&view), ("Desk".into(), "Linked over the internet.".into()));
         view.linked.clear();
         assert_eq!(said(&view).0, "No Wi-Fi");
         view.url = Some("http://192.168.1.2:8080".into());
@@ -589,7 +604,7 @@ mod tests {
     fn the_sound_tile_offers_what_can_play() {
         let mut view = view(&["Desk", "Sofa"], &["Desk"]);
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
-        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, remote: false, player: None });
+        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, away: false, remote: false, player: None });
         assert_eq!(Sound::of(&view), Sound::Choose);
         view.linked[1].plays = false;
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });

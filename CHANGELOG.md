@@ -13,6 +13,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 - The menu at Lumen's icon is new: each phone with its battery and buttons for its screen, the PC's sound and ringing it, what goes on on it, and its notifications, to answer, close or clear. Its bell keeps notifications from popping up until you press it again or Lumen quits. On Linux, the desktop's own menu has the same things in it; under X11 the middle button opens Lumen's.
 - **Calls, alarms and downloads** under **Settings > Notifications** on the phone, to keep all of those on the phone. The desktop app has switches for pictures, for calls, and for the rest.
 - The desktop app can draw your phone with its own wallpaper instead of only its colours. Turn on **Wallpaper** under **Files and photos** on the phone. A live wallpaper still shows as its colours. Android 13 and later let an app read the wallpaper only with access to all files, so the phone asks for that; your PCs still see no files unless **All files** is on. Both the phone and the PC need this version.
+- **Remote Link**: a phone and a saved PC stay linked away from home, with notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, folders, text messages and the phone as a remote work at home only. Turn it on for each pair, in either app. It goes through Lumen's own server and needs a GitHub account; you can use your own server instead. The server is small, so it takes few devices at once, and away from home the phone's picture is at most 720p at 30 frames a second. At home nothing changes, and a link or an open screen moves to the local network by itself once both devices are on it.
 
 ### Changed
 
@@ -23,6 +24,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Fixed
 
 - Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
+- The desktop app could wait for a phone's picture forever when the phone had an address that this PC could not reach.
+- A PC or browser that connected while nothing moved on the phone's screen could wait for its first picture until something did.
 - On Android 13 and later, copies made with a button Lumen does not know reach the PC right away too. Lumen now notices the panel Android shows after a copy. Before, it waited for the message that comes with it, which Android 14 can send too early to hear and later updates of Android 16 send in another way, so such copies waited until you opened Lumen. Samsung's phones have no such panel.
 - A copy is no longer lost when the phone is busy for more than a second just after it.
 - Copies reach the PC right away on phones set to any language Android speaks. In 39 of Android's 86 translations, among them Latin American Spanish, Croatian, Persian, Bengali, Urdu, Tamil and Filipino, Lumen did not understand the message that something was copied, so copies made with an app's own button often waited until you opened Lumen.

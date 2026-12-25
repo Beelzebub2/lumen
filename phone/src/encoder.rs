@@ -2,9 +2,9 @@
 //! a thread of its own into a broadcast every viewer listens to.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ndk::media::media_codec::{DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection};
 use ndk::media::media_format::MediaFormat;
@@ -33,6 +33,8 @@ pub struct Encoder {
     codec: Arc<Codec>,
     surface: NativeWindow,
     stop: Arc<AtomicBool>,
+    /// When the last picture came out.
+    last: Arc<Mutex<Instant>>,
     drain: Option<JoinHandle<()>>,
     pub width: u32,
     pub height: u32,
@@ -55,14 +57,15 @@ impl Encoder {
                     log::info!("Encoding {width}x{height} at {fps} fps, {} kbps with {name} (cbr {cbr}, high {high})", bitrate / 1000);
                     let codec = Arc::new(Codec(codec));
                     let stop = Arc::new(AtomicBool::new(false));
+                    let last = Arc::new(Mutex::new(Instant::now()));
                     let drain = {
-                        let (codec, stop) = (Arc::clone(&codec), Arc::clone(&stop));
+                        let (codec, stop, last) = (Arc::clone(&codec), Arc::clone(&stop), Arc::clone(&last));
                         std::thread::Builder::new()
                             .name("lumen-encoder".into())
-                            .spawn(move || drain(&codec.0, &stop, &frames))
+                            .spawn(move || drain(&codec.0, &stop, &last, &frames))
                             .map_err(|error| error.to_string())?
                     };
-                    return Ok(Encoder { codec, surface, stop, drain: Some(drain), width, height });
+                    return Ok(Encoder { codec, surface, stop, last, drain: Some(drain), width, height });
                 }
                 Err(error) => last = error.to_string(),
             }
@@ -73,6 +76,11 @@ impl Encoder {
     /// The surface the screen is mirrored into.
     pub fn surface(&self) -> &NativeWindow {
         &self.surface
+    }
+
+    /// How long no picture has come out: the screen stands still.
+    pub fn idle(&self) -> Duration {
+        self.last.lock().unwrap().elapsed()
     }
 
     /// Makes the next picture a key frame, which a viewer can start from.
@@ -113,7 +121,7 @@ fn format(width: u32, height: u32, fps: u32, bitrate: u32, cbr: bool, high: bool
     format.set_i32("frame-rate", fps as i32);
     // Viewers ask for key frames when they need one; a periodic one also mends what loss broke unnoticed.
     format.set_i32("i-frame-interval", 30);
-    // A still screen produces no frames: repeat the last one so viewers keep getting pictures.
+    // A still screen produces no frames: repeat the last one, which also sharpens it. Android stops after a second or so.
     format.set_i64("repeat-previous-frame-after", 100_000);
     format.set_i32("max-bframes", 0);
     // Real time, and as little delay as the encoder can manage. Not prepend-sps-pps-to-idr-frames: Android's own
@@ -130,10 +138,10 @@ fn format(width: u32, height: u32, fps: u32, bitrate: u32, cbr: bool, high: bool
     format
 }
 
-fn drain(codec: &MediaCodec, stop: &AtomicBool, frames: &broadcast::Sender<Frame>) {
+fn drain(codec: &MediaCodec, stop: &AtomicBool, last: &Mutex<Instant>, frames: &broadcast::Sender<Frame>) {
     // Sequence and picture parameter sets, put in front of key frames that lack them.
     let mut config: Vec<u8> = Vec::new();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut first = true;
     while !stop.load(Ordering::Relaxed) {
         let buffer = match codec.dequeue_output_buffer(Duration::from_millis(100)) {
@@ -162,6 +170,7 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, frames: &broadcast::Sender<Frame
             config = data;
             continue;
         }
+        *last.lock().unwrap() = Instant::now();
         let keyframe = flags & FLAG_KEY_FRAME != 0;
         if first {
             first = false;

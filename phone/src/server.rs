@@ -12,7 +12,7 @@ use tokio_tungstenite::WebSocketStream;
 
 use crate::core::Core;
 
-pub type Socket = WebSocketStream<TcpStream>;
+pub type Socket = lumen_link::remote::Socket;
 
 const PORTS: std::ops::RangeInclusive<u16> = 8080..=8090;
 const MAX_HEAD: usize = 8 * 1024;
@@ -141,7 +141,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
         );
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
         let config = WebSocketConfig::default().max_message_size(Some(limit)).max_frame_size(Some(limit));
-        let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
+        let socket = WebSocketStream::from_raw_socket(tokio_tungstenite::MaybeTlsStream::Plain(stream), Role::Server, Some(config)).await;
         match route {
             Route::Signal => crate::signal::viewer(socket, remote, core).await,
             Route::Link => crate::link::serve(socket, remote, core).await,

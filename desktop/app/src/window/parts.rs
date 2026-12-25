@@ -103,6 +103,15 @@ pub fn notice(ui: &mut Ui, page: &Page, icon: &Icon, title: &str, text: &str, bu
     pressed
 }
 
+/// Says so when the phone is on another network, where it can't show what this page is about.
+pub fn far(ui: &mut Ui, page: &Page, icon: &'static Icon, phone: &Who) -> bool {
+    if phone.link.remote {
+        let text = format!("{} is linked over the internet. This works once it is on the same network as this PC.", phone.name);
+        notice(ui, page, icon, "Only on the same network", &text, None);
+    }
+    phone.link.remote
+}
+
 /// A field to type a line in, as the other fields look.
 pub fn field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str) -> Response {
     let edit = egui::TextEdit::singleline(text)
@@ -182,19 +191,19 @@ impl Textures {
     }
 
     /// The wallpaper of a phone that shows it, at most `side` pixels tall. A phone that is away has the one that came
-    /// while it was `linked`. One that the phone no longer shows is dropped, and one that did not come is asked for again
-    /// when the phone links next.
-    pub fn wallpaper(&mut self, ui: &Ui, phone: &str, saved: &SavedPhone, linked: bool, side: u32) -> Option<device::Picture> {
+    /// while it was `here`, linked on this network. One that the phone no longer shows is dropped, and one that did not
+    /// come is asked for again when the phone is back here.
+    pub fn wallpaper(&mut self, ui: &Ui, phone: &str, saved: &SavedPhone, here: bool, side: u32) -> Option<device::Picture> {
         let shown = saved.look.as_ref().and_then(|look| look.wallpaper);
         self.held.retain(|(of, what), (texture, _)| match what {
-            What::Wallpaper { id, .. } if of == phone => Some(*id) == shown && (linked || texture.is_some()),
+            What::Wallpaper { id, .. } if of == phone => Some(*id) == shown && (here || texture.is_some()),
             _ => true,
         });
         let id = shown?;
         let what = What::Wallpaper { id, side };
-        let texture = if linked { self.get(ui, phone, what).flatten() } else { self.held(phone, what) };
-        let here = Id::unique(("wallpaper", phone, id, side));
-        let there = theme::ease(ui.ctx().animate_bool_with_time(here, texture.is_some(), theme::motion(0.5)));
+        let texture = if here { self.get(ui, phone, what).flatten() } else { self.held(phone, what) };
+        let shows = Id::unique(("wallpaper", phone, id, side));
+        let there = theme::ease(ui.ctx().animate_bool_with_time(shows, texture.is_some(), theme::motion(0.5)));
         texture.map(|texture| device::Picture { texture: texture.id(), size: texture.resolution_vec2(), there })
     }
 

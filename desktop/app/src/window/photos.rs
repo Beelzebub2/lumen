@@ -60,6 +60,9 @@ impl Photos {
             self.leave();
             self.shared.shelf.renew_photos(&self.phone);
         }
+        if parts::far(ui, page, &icons::PICTURE, &phone) {
+            return;
+        }
         if !phone.can(features::PHOTOS) {
             let text = format!("On {}, open Lumen's settings, then Files and photos, and turn on Photos and videos.", phone.name);
             parts::notice(ui, page, &icons::PICTURE, "The phone does not show its photos", &text, None);

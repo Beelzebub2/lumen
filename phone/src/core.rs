@@ -16,7 +16,7 @@ use crate::peer::Frame;
 use crate::gate::PinGuard;
 use crate::meter::Meter;
 use crate::store::Store;
-use crate::ui::{Check, Control, Speaking, Update};
+use crate::ui::{Check, Control, Remote, Speaking, Update};
 
 /// At most this many viewers watch at once.
 pub const MAX_VIEWERS: usize = 4;
@@ -46,7 +46,11 @@ pub struct Core {
     link_state: Mutex<LinkState>,
     /// Counts changes the person made to the settings, so running links and viewers can react.
     settings_changed: watch::Sender<u64>,
-    /// Counts network changes reported by Android, so active links probe immediately.
+    /// Counts changes of the network the phone reaches the internet over: links through a server start again.
+    pub network: watch::Sender<u64>,
+    /// Counts links on the local network that came or went.
+    pub lan_changed: watch::Sender<u64>,
+    /// Counts changes of the local network reported by Android, so active links probe immediately.
     network_epoch: watch::Sender<u64>,
     /// Counts when this phone may look different: another wallpaper, or one that PCs may now see.
     look_epoch: watch::Sender<u64>,
@@ -72,6 +76,8 @@ pub struct State {
     pub update: Option<Update>,
     pub check: Check,
     pub meter: Meter,
+    /// Where Remote Link stands, by the saved PC's ID; nothing for a PC where there is nothing to say.
+    pub remote: std::collections::HashMap<String, Remote>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +86,8 @@ pub enum ToViewer {
     Signal(serde_json::Value),
     /// On its control channel.
     Control(serde_json::Value),
+    /// It has to go: its PC came back from another network.
+    Leave,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +111,10 @@ pub struct LinkedPc {
     pub wants: lumen_link::message::Wants,
     /// It takes copied pictures, not only text.
     pub pictures: bool,
+    /// It can follow this phone to a server.
+    pub joins: bool,
+    /// Its link goes through a server: the two are on different networks.
+    pub away: bool,
     /// It takes files sent from this phone.
     pub files: bool,
     /// It opens web pages sent from this phone.
@@ -161,6 +173,12 @@ pub struct Viewer {
     pub address: IpAddr,
     /// The saved PC's name, for a PC that used its key.
     pub pc: Option<String>,
+    /// The saved PC's own ID.
+    pub pc_id: Option<String>,
+    /// Watches from another network.
+    pub remote: bool,
+    /// Gets the picture.
+    pub live: bool,
 }
 
 /// Starts the core, once; later calls change nothing.
@@ -192,6 +210,8 @@ pub fn start(files: PathBuf, name: String) {
         link_cancels: Mutex::new(HashMap::new()),
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
+        network: watch::channel(0).0,
+        lan_changed: watch::channel(0).0,
         network_epoch: watch::channel(0).0,
         look_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
@@ -203,6 +223,8 @@ pub fn start(files: PathBuf, name: String) {
     let core = get().unwrap();
     core.runtime.spawn(crate::server::run(core));
     crate::shelf::watch(&core.store.get());
+    core.runtime.spawn(crate::remote::supervise(core));
+    core.runtime.spawn(crate::remote::revocations(core));
     crate::link::sync_service(core);
     core.on_change(move || crate::widgets::refresh(core));
     crate::widgets::refresh(core);
@@ -246,6 +268,7 @@ impl Core {
             room
         };
         self.notify();
+        crate::share::viewers_changed(self);
         crate::share::describe(self);
         added
     }
@@ -255,6 +278,7 @@ impl Core {
             state.viewers.retain(|viewer| viewer.id != id);
             state.meter.forget(id);
         });
+        crate::share::viewers_changed(self);
         crate::share::describe(self);
     }
 
@@ -269,6 +293,11 @@ impl Core {
     /// Changes the settings for the person, then tells whoever watches them.
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
         self.store.update(change);
+        self.settings_updated();
+    }
+
+    /// The settings changed: running links, the notification and the announcement follow.
+    pub fn settings_updated(&self) {
         let settings = self.store.get();
         self.link_state_mut(|state| {
             if state.pending_clip.as_ref().is_some_and(|(_, clip, _)| !settings.sends_copy(clip.sensitive) || settings.pcs.is_empty()) {

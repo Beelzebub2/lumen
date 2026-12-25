@@ -7,7 +7,7 @@ use lumen_kit::ui::theme;
 use lumen_kit::ui::widgets::{self, IconLook, Kind};
 use lumen_link::message::{MediaAction, Player};
 
-use super::{ago, change, entry_when, spaced_pin, Action, Nav, Speaker, Speaking, View, GAP};
+use super::{ago, change, entry_when, spaced_pin, Action, Nav, Remote, Speaker, Speaking, View, GAP};
 use crate::store;
 
 /// Between groups that have little to do with each other.
@@ -54,6 +54,7 @@ fn listed(view: &View) -> Vec<Pc<'_>> {
             (_, Some(speaking), ..) => speaker_status(speaking, &saved.name),
             (_, _, true, true) => "Linked, and watching this phone".to_string(),
             (_, _, true, false) => "Watching this phone".to_string(),
+            (_, _, _, true) if linked.is_some_and(|linked| linked.away) => "Linked remotely".to_string(),
             (_, _, _, true) => "Linked".to_string(),
             _ => format!("Seen {}", ago(view.now_ms, saved.last_seen_at.max(saved.added_at))),
         };
@@ -82,6 +83,10 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut O
     let pcs = listed(view);
     for pc in &pcs {
         one(ui, page, nav, view, pc, action);
+        ui.add_space(GAP);
+    }
+    if !view.settings.pending_forget.is_empty() {
+        page.note(ui, "A forgotten PC still has a place on its server. Lumen frees it once the server can be reached.", theme::MUTED);
         ui.add_space(GAP);
     }
     if !pcs.is_empty() {
@@ -147,6 +152,11 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
     if let Some(player) = pc.player {
         playing(ui, &mut card, "pcs", pc.id, player, action);
     }
+    let waits = matches!(view.remote.get(pc.id), Some(Remote::Code(_)));
+    if waits {
+        // Never behind the options: it has to be typed somewhere else.
+        far(ui, &mut card, view, pc.id, action);
+    }
     if pc.saved {
         let open = nav.opened_pc.as_deref() == Some(pc.id);
         let more = Rect::from_center_size(pos2(said.max.x - 36.0, said.center().y), vec2(44.0, 44.0));
@@ -155,14 +165,68 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
             nav.opened_pc = (!open).then(|| pc.id.to_string());
         }
         lumen_kit::ui::form::reveal(ui, Id::unique(("pc-options", pc.id)), open, |ui| {
+            if !waits {
+                far(ui, &mut card, view, pc.id, action);
+            }
             let detail = "It has to type the PIN again to watch, and stops linking.";
-            if card.button(ui, &format!("forget-{}", pc.id), "Forget this PC", detail, "Forget", true) {
+            if card.icon(&icons::CLOSE, false).button(ui, &format!("forget-{}", pc.id), "Forget this PC", detail, "Forget", true) {
                 let id = pc.id.to_string();
                 change(action, move |settings| settings.pcs.retain(|saved| saved.id != id));
             }
         });
     }
     card.end(ui);
+}
+
+/// Remote Link's rows for one saved PC.
+fn far(ui: &mut Ui, card: &mut Card, view: &View, pc: &str, action: &mut Option<Action>) {
+    let id = format!("remote-{pc}");
+    let state = view.remote.get(pc);
+    if let Some(Remote::Code(code)) = state {
+        let detail = "Sign in there and type this code. Lumen gets no access to your account.";
+        if card.icon(&icons::GLOBE, true).button(ui, &id, &format!("GitHub code: {code}"), detail, "Copy and open", true) {
+            *action = Some(Action::RemoteCode(code.clone()));
+        }
+        if card.icon(&icons::INFO, false).button(ui, &format!("{id}-cancel"), "Waiting for GitHub", "This goes on by itself once you are done there.", "Cancel", true) {
+            *action = Some(Action::RemoteCancel(pc.into()));
+        }
+        return;
+    }
+    let link = view.settings.link;
+    if let Some(device) = view.settings.relays.get(pc) {
+        let detail = match state {
+            Some(Remote::Trouble(why)) if device.enabled => why.to_string(),
+            _ => format!("Away from home, this PC links through {}.", device.place()),
+        };
+        if let Some(enabled) = card.icon(&icons::GLOBE, false).switch(ui, &id, "Remote Link", &detail, device.enabled, link) {
+            let pc = pc.to_string();
+            change(action, move |settings| {
+                if let Some(device) = settings.relays.get_mut(&pc) {
+                    device.enabled = enabled;
+                }
+            });
+        }
+        if card.icon(&icons::SHIELD, false).button(ui, &format!("{id}-change"), "Server", "Sign in again, or pick another server.", "Change", link) {
+            let pc = pc.to_string();
+            change(action, move |settings| {
+                let old = settings.relays.remove(&pc);
+                settings.pending_forget.extend(old);
+            });
+        }
+        return;
+    }
+    let starting = state == Some(&Remote::Starting);
+    let detail = match state {
+        Some(Remote::Starting) => "One moment…",
+        Some(Remote::Failed(why)) => why,
+        _ => "Reach this PC away from home. Needs a GitHub account.",
+    };
+    if card.icon(&icons::GLOBE, false).button(ui, &id, "Remote Link", detail, "Turn on", link && !starting) {
+        *action = Some(Action::RemoteOn(pc.into()));
+    }
+    if card.icon(&icons::SHIELD, false).button(ui, &format!("{id}-own"), "Another server", "Your own, or one a friend runs.", "Choose", link && !starting) {
+        *action = Some(Action::RemoteElsewhere(pc.into()));
+    }
 }
 
 /// What plays on a PC, with buttons to pause and skip it. `place` tells apart the pages that show it.
@@ -285,12 +349,15 @@ mod tests {
         let mut view = View { now_ms: 1, ..View::default() };
         let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
         view.settings.pcs = ["A", "B", "C", "D", "E"].map(pc).into();
-        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, remote: true, player: None }];
+        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, away: false, remote: true, player: None }];
         view.presenting = Some("Guest".into());
         view.speaker = Some(Speaker { id: "e".into(), name: "E".into(), speaking: Speaking::Waiting });
         let pcs = listed(&view);
         let names: Vec<&str> = pcs.iter().map(|pc| pc.name).collect();
         assert_eq!(names, ["Guest", "E", "D", "A", "B", "C"]);
         assert!(!pcs[0].saved && !pcs[1].remote && pcs[2].remote && pcs[2].plays && pcs[2].active && !pcs[3].active);
+        assert_eq!(pcs[2].status, "Linked");
+        view.linked[0].away = true;
+        assert_eq!(listed(&view)[2].status, "Linked remotely");
     }
 }

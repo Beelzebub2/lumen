@@ -41,6 +41,8 @@ mod jvm;
 #[cfg(target_os = "android")]
 mod link;
 #[cfg(target_os = "android")]
+mod remote;
+#[cfg(target_os = "android")]
 mod present;
 #[cfg(target_os = "android")]
 mod share;

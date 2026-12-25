@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use egui::epaint::{ImageData, Primitive};
-use egui::{pos2, vec2, Color32, ColorImage, Pos2, Rect, TextureId};
+use egui::{pos2, vec2, Color32, ColorImage, Id, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
-use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Screen, Speaker, Speaking, Update, View};
+use lumen::ui::{self, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
 use lumen_link::message::{Look, Player};
+use lumen_link::remote::{Device, Trouble, OUR_SERVER};
 
 /// Pixels a point takes, as on a sharp phone.
 const SCALE: f32 = 2.0;
@@ -30,7 +31,7 @@ fn main() {
         for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
             threads.spawn(|| {
                 while let Some((name, path, view)) = screens.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    save(&format!("{folder}/{name}.png"), &draw(vec2(width, height), path, view));
+                    save(&format!("{folder}/{name}.png"), &draw(vec2(width, height), path, view, name.starts_with("pcs-remote")));
                     println!("{name}");
                 }
             });
@@ -51,7 +52,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     home.settings.pcs = vec![pc("a", "Desk PC", 0), pc("b", "Living room", 7_200_000), pc("c", "Work laptop with a rather long name", 260_000_000)];
     home.settings.notification_apps = [("a", "Calendar"), ("b", "Mail"), ("c", "Messages"), ("d", "My Bank")].map(|(app, name)| (app.to_string(), name.to_string())).into();
     home.settings.muted_apps = [("d".to_string(), "My Bank".to_string())].into();
-    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, remote: true, player: None }];
+    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, away: false, remote: true, player: None }];
 
     let mut live = View { sharing: true, viewers: vec!["Desk PC".into()], ..home.clone() };
     for second in 0..60 {
@@ -88,7 +89,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
     let mut both = home.clone();
-    both.linked.push(Linked { id: "b".into(), name: "Living room".into(), plays: true, remote: false, player: None });
+    both.linked.push(Linked { id: "b".into(), name: "Living room".into(), plays: true, away: false, remote: false, player: None });
     let mut few = home.clone();
     few.settings.notifications = false;
     few.settings.clipboard = false;
@@ -104,6 +105,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     picking.settings.picked_apps = [("c".to_string(), "Messages".to_string()), ("k".to_string(), "Tasks".to_string())].into();
     let mut quiet = listing.clone();
     quiet.settings.notifications = false;
+
+    let mut remote = home.clone();
+    let device = serde_json::json!({ "server": OUR_SERVER, "mailbox": "", "seed": vec![0; 32], "enabled": true });
+    remote.settings.relays = [("a".to_string(), serde_json::from_value::<Device>(device).unwrap())].into();
+    (remote.linked[0].away, remote.linked[0].remote) = (true, false);
+    let remotely = |state| View { remote: [("a".to_string(), state)].into(), ..home.clone() };
+    let trouble = View { remote: [("a".to_string(), Remote::Trouble(Trouble::Full.text()))].into(), ..remote.clone() };
 
     let away_files = away.clone();
     use Screen::{About, Apps, Clipboard, Files, Link, Notifications, Pcs, Settings, Sharing, Shortcuts, Texts};
@@ -129,6 +137,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("pcs", vec![Pcs], home.clone()),
         ("pcs-busy", vec![Pcs], busy),
         ("pcs-none", vec![Pcs], fresh),
+        ("home-remote", vec![], remote.clone()),
+        ("pcs-remote", vec![Pcs], remote),
+        ("pcs-remote-off", vec![Pcs], home.clone()),
+        ("pcs-remote-starting", vec![Pcs], remotely(Remote::Starting)),
+        ("pcs-remote-code", vec![Pcs], remotely(Remote::Code("WDJB-MJHT".into()))),
+        ("pcs-remote-failed", vec![Pcs], remotely(Remote::Failed(lumen_link::relay::SignInFailure::NewAccount.text()))),
+        ("pcs-remote-trouble", vec![Pcs], trouble),
         ("link", vec![Settings, Link], home.clone()),
         ("link-off", vec![Settings, Link], unlinked),
         ("notifications", vec![Settings, Notifications], home.clone()),
@@ -193,8 +208,8 @@ fn apps() -> Vec<App> {
     named.iter().enumerate().map(app).collect()
 }
 
-/// Runs the screen until its animations are over, and draws the last picture.
-fn draw(size: egui::Vec2, path: &[Screen], view: &View) -> ColorImage {
+/// Runs the screen until its animations are over, and draws the last picture. With `options`, those of the first PC are opened on the way.
+fn draw(size: egui::Vec2, path: &[Screen], view: &View, options: bool) -> ColorImage {
     let ctx = egui::Context::default();
     lumen_kit::ui::theme::install(&ctx);
     lumen_kit::ui::brand::install(&ctx);
@@ -206,6 +221,12 @@ fn draw(size: egui::Vec2, path: &[Screen], view: &View) -> ColorImage {
             nav.open(*screen, frame as f64 * 0.1);
         }
         let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(frame as f64 * 0.1), ..Default::default() };
+        if let (true, 6 | 7) = (options, frame) {
+            let more = Id::unique(("pc-more", view.settings.pcs[0].id.as_str()));
+            let pos = ctx.read_response(more).expect("the button for a PC's options").rect.center();
+            let touch = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: frame == 6, modifiers: Default::default() };
+            input.events = vec![egui::Event::PointerMoved(pos), touch];
+        }
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
         let insets = Insets { top: 32.0, bottom: 24.0, left: 0.0, right: 0.0 };
         let mut output = ctx.run_ui(input, |ui| {

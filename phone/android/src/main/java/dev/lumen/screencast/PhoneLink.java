@@ -112,6 +112,18 @@ public final class PhoneLink {
     private static void watchNetworks() {
         ConnectivityManager connectivity = context.getSystemService(ConnectivityManager.class);
         if (connectivity == null) return;
+        try {
+            connectivity.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    Bridge.defaultNetworkChanged();
+                }
+                @Override public void onLost(Network network) {
+                    Bridge.defaultNetworkChanged();
+                }
+            });
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not watch the way to the internet", e);
+        }
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network network) {
                 onNetworkChanged();

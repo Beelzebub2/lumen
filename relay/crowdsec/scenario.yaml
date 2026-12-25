@@ -1,0 +1,15 @@
+type: leaky
+name: local/lumen-relay-auth
+description: Repeated rejected relay authentication
+filter: "evt.Meta.log_type == 'lumen_auth_failure'"
+groupby: evt.Meta.source_ip
+capacity: 8
+leakspeed: 15s
+blackhole: 2m
+labels:
+  service: lumen-relay
+  confidence: 3
+  spoofable: 0
+  behavior: "http:bruteforce"
+  label: "Lumen relay authentication failures"
+  remediation: true

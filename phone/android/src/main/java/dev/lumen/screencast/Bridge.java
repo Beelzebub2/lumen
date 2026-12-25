@@ -73,6 +73,30 @@ public final class Bridge {
 
     private static native void start(Context context);
 
+    /** The network the phone reaches the internet over changed; `networkChanged` tells about the local network. */
+    static native void defaultNetworkChanged();
+
+    static native void enroll(String pc, String url, String token);
+
+    static void remoteDialog(String pc) {
+        main.post(() -> LumenActivity.remoteDialog(pc));
+    }
+
+    /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
+    static void openSignIn(String code, String page) {
+        PhoneLink.setClip(code, false, null);
+        Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(open);
+        } catch (android.content.ActivityNotFoundException none) {
+            main.post(() -> Toast.makeText(context, page, Toast.LENGTH_LONG).show());
+        }
+    }
+
+    static byte[] protect(byte[] input, boolean encrypt) throws java.security.GeneralSecurityException, java.io.IOException {
+        return SecretStore.transform(input, encrypt);
+    }
+
     static String filesDir() {
         return context.getFilesDir().getAbsolutePath();
     }
@@ -170,6 +194,16 @@ public final class Bridge {
 
     static boolean showCapture(android.view.Surface surface, int width, int height, int dpi) {
         return ShareService.show(surface, width, height, dpi);
+    }
+
+    /** Draws the screen again although nothing on it moved. */
+    static void redrawCapture() {
+        ShareService.redraw();
+    }
+
+    /** Who watches changed: Rust checks whether the encoder still fits. */
+    static void refreshCapture() {
+        main.post(Bridge::captureResized);
     }
 
     static void describeCapture(String title, String text) {

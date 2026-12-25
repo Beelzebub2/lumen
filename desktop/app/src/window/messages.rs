@@ -81,7 +81,7 @@ impl Messages {
                         self.shared.store.update(|settings| settings.texts = true);
                         requests.push(Request::Changed);
                     }
-                } else if !ready(&phone) {
+                } else if !ready(&phone) && !parts::far(ui, &whole, &icons::CHAT, &phone) {
                     let text = format!("On {}, open Lumen's settings, then Texts and calls, and turn on Text messages.", phone.name);
                     parts::notice(ui, &whole, &icons::CHAT, "The phone does not show its text messages", &text, None);
                 }
