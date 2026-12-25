@@ -9,11 +9,13 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -29,8 +31,15 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
+import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** What linking needs from Android besides notifications: battery and Do Not Disturb, the clipboard, ringing, and being found on the network. */
@@ -69,7 +78,7 @@ public final class PhoneLink {
     private static volatile String sentScreenshot;
     private static final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> {
         if (SystemClock.uptimeMillis() - clipSetAt >= OWN_CLIP_LISTENER_GUARD_MS) {
-            clips.post(PhoneLink::readClip);
+            clips.post(() -> readClip(0));
         }
     };
     private static Ringtone ringtone;
@@ -87,9 +96,19 @@ public final class PhoneLink {
 
     static void init(Context appContext) {
         context = appContext;
+        lastCopy = clipMemory().getLong("last", 0);
         BroadcastReceiver receiver = new BroadcastReceiver() {
+            private int battery;
+
             @Override
             public void onReceive(Context ignored, Intent intent) {
+                if (Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) {
+                    // Android sends this for every change of the battery's temperature and voltage too.
+                    int now = Objects.hash(intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1), intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1),
+                        intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1));
+                    if (now == battery) return;
+                    battery = now;
+                }
                 reportStatus();
             }
         };
@@ -125,13 +144,16 @@ public final class PhoneLink {
             Log.w(TAG, "Could not watch the way to the internet", e);
         }
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) {
-                onNetworkChanged();
-            }
+            private final Map<Network, Set<InetAddress>> addresses = new HashMap<>();
+
+            // Android calls this for a new network as well, and also when only a route or a name server changed.
             @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
-                onNetworkChanged();
+                Set<InetAddress> now = new HashSet<>();
+                for (LinkAddress address : properties.getLinkAddresses()) now.add(address.getAddress());
+                if (!now.equals(addresses.put(network, now))) onNetworkChanged();
             }
             @Override public void onLost(Network network) {
+                addresses.remove(network);
                 onNetworkChanged();
             }
         };
@@ -203,7 +225,7 @@ public final class PhoneLink {
         try {
             clipboard.setPrimaryClip(clip);
             ClipDescription written = clipboard.getPrimaryClipDescription();
-            if (written != null) lastCopy = written.getTimestamp();
+            if (written != null) keepLastCopy(written.getTimestamp());
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not update clipboard", e);
             return;
@@ -222,17 +244,26 @@ public final class PhoneLink {
         return clipSetAt;
     }
 
+    /** When what was sent last was copied, on the clock of System.currentTimeMillis(). */
+    public static long lastCopy() {
+        return lastCopy;
+    }
+
+    /** The PCs have what was copied at `copy`. Android can end Lumen at any time, and it must not send this again then. */
+    private static void keepLastCopy(long copy) {
+        lastCopy = copy;
+        clipMemory().edit().putLong("last", copy).apply();
+    }
+
+    private static SharedPreferences clipMemory() {
+        return context.getSharedPreferences("clipboard", Context.MODE_PRIVATE);
+    }
+
     /** Whether Android shows a preview of every copy by itself. Samsung's phones leave it out. */
     private static boolean showsCopies() {
         return Build.VERSION.SDK_INT >= 33 && !"samsung".equalsIgnoreCase(Build.MANUFACTURER);
     }
 
-    /**
-     * Sends what was copied last to linked PCs, unless they have it. Android lets an app read the clipboard only
-     * while one of its windows has the focus: Lumen's own, or the one CopyWatch opens for a moment. Android 12 and
-     * later then says "Lumen pasted from your clipboard"; before that, Lumen says where the copy went. Call it on the
-     * main thread.
-     */
     private static boolean isImageUri(ClipDescription about, Uri address) {
         if (about.hasMimeType("image/*")) return true;
         try {
@@ -243,7 +274,13 @@ public final class PhoneLink {
         }
     }
 
-    public static int readClip() {
+    /**
+     * Sends what was copied last to linked PCs, unless they have it or it was copied before `since`, on the clock of
+     * System.currentTimeMillis(). Android lets an app read the clipboard only while one of its windows has the focus:
+     * Lumen's own, or the one CopyWatch opens for a moment. Android 12 and later then says "Lumen pasted from your
+     * clipboard"; before that, Lumen says where the copy went. Call it on the main thread.
+     */
+    public static int readClip(long since) {
         int wanted = Bridge.clipWanted();
         if (wanted == 0) return CLIP_UNCHANGED;
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
@@ -255,7 +292,7 @@ public final class PhoneLink {
             Log.w(TAG, "Could not inspect clipboard description", e);
             return CLIP_RETRY;
         }
-        if (about == null || about.getTimestamp() == lastCopy) return CLIP_UNCHANGED;
+        if (about == null || about.getTimestamp() == lastCopy || about.getTimestamp() < since) return CLIP_UNCHANGED;
         long copy = about.getTimestamp();
         boolean sensitive = isSensitive(about);
         // Passwords that stay here are not even read.
@@ -286,7 +323,9 @@ public final class PhoneLink {
                 byte[] picture = ClipPictures.read(context, address);
                 if (picture != null && clipGeneration.get() == gen) {
                     lastCopy = copy;
-                    sentTo(Bridge.clipCopied(null, picture, sensitive));
+                    String pcs = Bridge.clipCopied(null, picture, sensitive);
+                    if (pcs != null) keepLastCopy(copy);
+                    sentTo(pcs);
                 }
             });
             return CLIP_SENT;
@@ -295,7 +334,9 @@ public final class PhoneLink {
         if (text != null && text.length() > 0) {
             clipGeneration.incrementAndGet();
             lastCopy = copy;
-            sentTo(Bridge.clipCopied(text.toString(), null, sensitive));
+            String pcs = Bridge.clipCopied(text.toString(), null, sensitive);
+            if (pcs != null) keepLastCopy(copy);
+            sentTo(pcs);
             return CLIP_SENT;
         }
         return CLIP_RETRY;
@@ -474,6 +515,8 @@ public final class PhoneLink {
         info.setPort(port);
         info.setAttribute("v", "1");
         info.setAttribute("id", id);
+        // Another one each time: a PC whose link this phone lost without a word knows by it that the phone is back.
+        info.setAttribute("n", Integer.toHexString(ThreadLocalRandom.current().nextInt()));
         NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
             @Override public void onServiceRegistered(NsdServiceInfo registered) {
                 main.post(() -> main.removeCallbacks(reannounceTask));

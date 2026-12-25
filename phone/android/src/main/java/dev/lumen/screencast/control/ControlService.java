@@ -3,6 +3,7 @@ package dev.lumen.screencast.control;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Path;
 import android.graphics.Point;
 import android.hardware.display.DisplayManager;
@@ -29,8 +30,9 @@ import java.util.ArrayDeque;
 
 /**
  * Lumen's accessibility service: carries out what a PC watching the phone asks for. libLumen.so reads the PC's
- * messages and passes them on only while the person allows control (see control.rs). While clipboard sync is on it also
- * looks out for copies (see CopyWatch); otherwise it listens to no accessibility events. It keeps nothing.
+ * messages and passes them on only while the person allows control (see control.rs). While clipboard sync is on and a PC
+ * could get what is copied, it also looks out for copies (see CopyWatch); otherwise it listens to no accessibility
+ * events. It keeps nothing.
  *
  * Commands run on one background thread, in the order they arrive. Its name, package included, is what
  * Android remembers the person's permission by: keep it.
@@ -54,6 +56,7 @@ public class ControlService extends AccessibilityService {
     private static final long PENDING_SCROLL_MS = 1_500;
     private static final long HOLD_LIMIT_MS = 10_000;
     private static final long TRUST_OWN_EDIT_MS = 1_500;
+    private static final long FORGET_NODES_MS = 3_000;
     /** How many buttons and the like Tab passes at most on its way to the next text box. */
     private static final int MOST_TAB_STEPS = 30;
 
@@ -71,6 +74,7 @@ public class ControlService extends AccessibilityService {
     private final TouchStream touch = new TouchStream();
     private final Typing typing = new Typing();
     private final CopyWatch copies = new CopyWatch(this);
+    private final Runnable forgetNodes = this::forgetNodes;
 
     // Called by libLumen.so, from any thread.
 
@@ -79,11 +83,18 @@ public class ControlService extends AccessibilityService {
         return running != null;
     }
 
-    public static void watchCopies(boolean on) {
+    /** `whom` is what Rust knows of the PCs, as CopyWatch numbers it. */
+    public static void watchCopies(int whom) {
         main.post(() -> {
             ControlService service = running;
-            if (service != null) service.copies.watch(on);
+            if (service != null) service.copies.watch(whom);
         });
+    }
+
+    /** Lumen came to the front and only then found what was copied at `copiedAt`. Call it on the main thread. */
+    public static void overlookedCopy(long copiedAt) {
+        ControlService service = running;
+        if (service != null) service.copies.overlooked(copiedAt);
     }
 
     public static void touch(long viewer, int action, double x, double y) {
@@ -95,12 +106,17 @@ public class ControlService extends AccessibilityService {
     }
 
     public static void key(long viewer, String key, boolean shift, boolean ctrl) {
-        run(service -> service.onKey(viewer, key, shift, ctrl));
+        run(service -> {
+            service.forgetNodesSoon();
+            service.onKey(viewer, key, shift, ctrl);
+        });
     }
 
     public static void type(long viewer, String text) {
         run(service -> {
-            if (service.reaches(viewer)) service.typing.type(viewer, text);
+            if (!service.reaches(viewer)) return;
+            service.forgetNodesSoon();
+            service.typing.type(viewer, text);
         });
     }
 
@@ -146,6 +162,29 @@ public class ControlService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        copies.forgetWords();
+    }
+
+    /**
+     * Once a service has looked into a window, Android keeps a copy of all windows for it, and to keep that current makes
+     * every app tell of each change on the screen, whatever the service listens to. Without this it goes on for as long as
+     * the service runs.
+     */
+    void forgetNodes() {
+        if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(false);
+    }
+
+    /** Forgets them once the person has stopped typing. */
+    private void forgetNodesSoon() {
+        Handler worker = handler;
+        if (worker == null) return;
+        worker.removeCallbacks(forgetNodes);
+        worker.postDelayed(forgetNodes, FORGET_NODES_MS);
     }
 
     @Override

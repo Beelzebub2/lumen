@@ -15,6 +15,7 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::door::Door;
 use lumen_link::message::{base64, features, page, CallAction, Clip, Kind, Look, MediaAction, Progress, Role, Wants};
+use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::secure::v2::Transport;
 use lumen_link::{Action, Hand, Hello, LinkError, Message, Notification, PhoneHandshake, Status};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -34,6 +35,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Through a server a large message takes longer, and a phone asleep may answer late.
 const REMOTE_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const REMOTE_IDLE_PING: Duration = Duration::from_secs(50);
 const REMOTE_SILENT_FOR: Duration = Duration::from_secs(115);
 /// How long text shared while no PC is linked waits for one.
@@ -53,6 +55,46 @@ fn should_skip_incoming_echo(state: &mut core::LinkState, h: u64) -> bool {
     }
     state.last_clip_hash = Some(h);
     false
+}
+
+/// Something sent to a PC that ended its link before it said that this arrived. It gets it when it links again.
+#[derive(Clone, Debug)]
+pub struct Unproven {
+    pc: String,
+    at: Instant,
+    message: Message,
+    /// The person sent it on purpose.
+    shared: bool,
+    /// What the link's pulse gave for it.
+    receipt: u64,
+}
+
+impl Unproven {
+    /// Whether the settings still let it go to that PC.
+    pub fn may_wait(&self, settings: &Settings) -> bool {
+        let sends = match &self.message {
+            Message::Clip(clip) if !self.shared => settings.sends_copy(clip.sensitive),
+            _ => settings.link,
+        };
+        sends && settings.pcs.iter().any(|saved| saved.id == self.pc)
+    }
+}
+
+/// What to give `pc` now that it is back: nothing too old, and of the copies none but the last one here or from a PC.
+fn take_unproven(state: &mut core::LinkState, pc: &str, now: Instant) -> Vec<Unproven> {
+    let (back, others): (Vec<_>, Vec<_>) = state.unproven.drain(..).partition(|one| one.pc == pc);
+    state.unproven = others;
+    let last = state.last_clip_hash;
+    back.into_iter()
+        .filter(|one| {
+            let age = now.saturating_duration_since(one.at);
+            match &one.message {
+                _ if one.shared => age < SHARED_WAITS,
+                Message::Clip(clip) => age < PENDING_CLIP_TTL && last == Some(clip_hash(clip)),
+                _ => false,
+            }
+        })
+        .collect()
 }
 
 fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: bool, settings: &Settings) -> Option<Clip> {
@@ -157,7 +199,8 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
         look: None,
         icons_sent: BTreeSet::new(),
         going: BTreeMap::new(),
-        last_sent: tokio::time::Instant::now(),
+        pulse: Pulse::new(Instant::now()),
+        unproven: Vec::new(),
         door,
         screen: None,
     };
@@ -167,8 +210,13 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
         _ = network.changed(), if remote => Ok(()),
         _ = tokio::time::sleep(lumen_link::secure::v2::LIFETIME), if remote => Ok(()),
     };
+    let unproven = std::mem::take(&mut link.unproven);
     if let Err(error) = result {
         log::info!("Link to {name} ended: {error}");
+    }
+    if !unproven.is_empty() {
+        log::info!("{name} left before {} of what was sent arrived", unproven.len());
+        core.link_state_mut(|state| state.unproven.extend(unproven));
     }
     {
         let mut cancels = core.link_cancels.lock().unwrap();
@@ -234,7 +282,9 @@ struct Link<'a> {
     icons_sent: BTreeSet<String>,
     /// What goes on on this phone that the PC shows, such as a call or a download, by its key.
     going: BTreeMap<String, Going>,
-    last_sent: tokio::time::Instant,
+    pulse: Pulse,
+    /// What was sent and may not have arrived.
+    unproven: Vec<Unproven>,
     /// The relay's way for video, on a remote link.
     door: Option<(String, Door)>,
     /// This PC watches the screen over this link: what it says goes here.
@@ -309,17 +359,21 @@ impl Link<'_> {
         let mut let_live = lets_live(&core.store.get());
         let mut network = core.watch_network();
         let mut looks = core.watch_look();
-        let mut last_heard = tokio::time::Instant::now();
-        let mut awaiting_pong: Option<tokio::time::Instant> = None;
+        let mut looked_at = core.watch_looked_at();
+        let mut sharing = core.watch_sharing();
         loop {
-            let idle = remote && !core.link_state_mut(|s| s.status.is_some_and(|s| s.charging)) && core.state().speaker.is_none();
-            let ping_at = self.last_sent + if idle { REMOTE_IDLE_PING } else { lumen_link::PING_AFTER };
-            let silent_at = last_heard + if remote { REMOTE_SILENT_FOR } else { lumen_link::SILENT_FOR };
+            if remote {
+                let idle = !core.link_state_mut(|s| s.status.is_some_and(|s| s.charging)) && core.state().speaker.is_none();
+                self.pulse.by_clock(if idle { REMOTE_IDLE_PING } else { lumen_link::PING_AFTER }, REMOTE_SILENT_FOR);
+            } else if self.pulse.is_calm() {
+                // Playing the PC's sound keeps the phone awake: it stops soon after the PC is gone.
+                let plays = speaker::plays_for(self.id);
+                self.pulse.calm(if plays { lumen_link::PING_AFTER } else { lumen_link::PHONE_CALM_FOR });
+            }
             tokio::select! {
                 _ = &mut cancel => return Ok(()),
                 frame = self.ws.next() => {
-                    last_heard = tokio::time::Instant::now();
-                    awaiting_pong = None;
+                    self.pulse.heard(Instant::now());
                     let bytes = match frame {
                         Some(Ok(Frame::Binary(bytes))) => bytes,
                         Some(Ok(Frame::Close(_))) | None => return Ok(()),
@@ -359,24 +413,24 @@ impl Link<'_> {
                     self.hello_anew(core, &settings).await?;
                 }
                 Ok(()) = looks.changed() => self.hello_anew(core, &core.store.get()).await?,
-                Ok(()) = network.changed(), if !remote => {
-                    self.send(&Message::Ping).await?;
-                    let deadline = self.last_sent + NETWORK_PROBE_TIMEOUT;
-                    awaiting_pong = Some(awaiting_pong.map_or(deadline, |current| current.min(deadline)));
-                }
-                _ = tokio::time::sleep_until(ping_at) => {
-                    if !core.store.get().link {
-                        return Ok(());
-                    }
-                    self.send(&Message::Ping).await?;
-                    if awaiting_pong.is_none() && !remote {
-                        awaiting_pong = Some(self.last_sent + lumen_link::PONG_TIMEOUT);
+                Ok(()) = network.changed(), if !remote => self.ask(NETWORK_PROBE_TIMEOUT).await?,
+                Ok(()) = looked_at.changed() => {
+                    if !self.pulse.is_fresh(Instant::now()) {
+                        self.ask(if remote { REMOTE_PROBE_TIMEOUT } else { ANSWER_WITHIN }).await?;
                     }
                 }
-                _ = tokio::time::sleep_until(awaiting_pong.unwrap_or(silent_at)), if awaiting_pong.is_some() => {
-                    return Err("the PC stopped answering".into());
+                Ok(()) = sharing.changed(), if self.pulse.is_calm() => {
+                    let on = *sharing.borrow_and_update();
+                    self.send(&Message::Live { on }).await?;
                 }
-                _ = tokio::time::sleep_until(silent_at) => return Err("the PC went quiet".into()),
+                _ = tokio::time::sleep_until(self.pulse.next().into()) => match self.pulse.beat(Instant::now()) {
+                    Some(Beat::Ask) if !core.store.get().link => return Ok(()),
+                    // Through a server a late answer is fine, and the silence tells in the end.
+                    Some(Beat::Ask) => self.ask(if remote { REMOTE_SILENT_FOR } else { self.pulse.answer_within() }).await?,
+                    Some(Beat::Unanswered) => return Err("the PC stopped answering".into()),
+                    Some(Beat::Silent) => return Err("the PC went quiet".into()),
+                    None => {}
+                },
             }
         }
     }
@@ -390,6 +444,13 @@ impl Link<'_> {
             can.extend(self.door.as_ref().map(|_| features::SCREEN));
         }
         can
+    }
+
+    /// Asks the PC whether it is still there.
+    async fn ask(&mut self, within: Duration) -> Result<(), String> {
+        self.send(&Message::Ping).await?;
+        self.pulse.asked(Instant::now(), within);
+        Ok(())
     }
 
     /// Tells the PC about this phone, first and when what it may do changes.
@@ -440,7 +501,7 @@ impl Link<'_> {
         if new(features::FILES) && self.can.contains(features::FILES) {
             let waiting = core.link_state_mut(|state| state.shared_files.take());
             if let Some((_, files)) = waiting.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
-                self.send(&Message::Offer { files }).await?;
+                self.send_kept(Message::Offer { files }, true).await?;
             }
         }
         Ok(())
@@ -466,14 +527,26 @@ impl Link<'_> {
                     let shared = core.link_state_mut(|state| state.shared.take());
                     if let Some((when, clip)) = shared.filter(|(when, _)| when.elapsed() < SHARED_WAITS) {
                         log::info!("Sending text shared {} s ago", when.elapsed().as_secs());
-                        self.send(&Message::Clip(clip)).await?;
+                        self.send_kept(Message::Clip(clip), true).await?;
                     } else {
                         let takes_pictures = self.takes_pictures(core);
                         let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), takes_pictures, &settings));
                         if let Some(clip) = pending {
                             log::info!("Sending pending clipboard copy after reconnect");
-                            self.send(&Message::Clip(clip)).await?;
+                            self.send_kept(Message::Clip(clip), false).await?;
                         }
+                    }
+                }
+                if first {
+                    for one in core.link_state_mut(|state| take_unproven(state, &self.pc, Instant::now())) {
+                        log::info!("Sending again what did not arrive {} s ago", one.at.elapsed().as_secs());
+                        let before = self.unproven.len();
+                        let passed = self.pass(Out { message: one.message, shared: one.shared, to: None }, core).await;
+                        // Its time runs from the first try, or what never gets through would end one link after another.
+                        for again in &mut self.unproven[before..] {
+                            again.at = one.at;
+                        }
+                        passed?;
                     }
                 }
             }
@@ -509,12 +582,18 @@ impl Link<'_> {
                 });
                 crate::remote::hand_over(core, &self.pc);
                 let before = std::mem::replace(&mut self.can, hello.features.into_iter().collect());
+                if !self.both(features::CALM) {
+                    self.pulse.steady();
+                } else if !self.pulse.is_calm() {
+                    self.pulse.calm(lumen_link::PHONE_CALM_FOR);
+                    self.send(&Message::Live { on: core.sharing() }).await?;
+                }
                 self.catch_up(core, |feature| !before.contains(feature)).await?;
                 if self.wants.clipboard && pictures {
                     let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
                     if let Some(clip) = pending {
                         log::info!("Sending pending image clipboard copy after hello");
-                        self.send(&Message::Clip(clip)).await?;
+                        self.send_kept(Message::Clip(clip), false).await?;
                     }
                 }
             }
@@ -579,6 +658,10 @@ impl Link<'_> {
                 }
             }
             Message::Ping => self.send(&Message::Pong).await?,
+            Message::Pong => {
+                self.pulse.answered();
+                self.unproven.retain(|one| !self.pulse.arrived(one.receipt));
+            }
             _ => {}
         }
         Ok(())
@@ -638,16 +721,24 @@ impl Link<'_> {
             }
             Message::Status(_) if self.wants.status && settings.status => self.send(&message).await,
             Message::Clip(ref clip) if clip.picture.is_some() && !self.takes_pictures(core) => Ok(()),
-            Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send(&message).await,
+            Message::Clip(ref clip) if self.wants.clipboard && (shared || settings.sends_copy(clip.sensitive)) => self.send_kept(message, shared).await,
             Message::Media(_) if self.both(features::MEDIA) => self.send(&message).await,
             Message::Call(_) if self.both(features::CALLS) => self.send(&message).await,
             Message::TextsChanged if self.both(features::TEXTS) => self.send(&message).await,
-            Message::Offer { .. } if self.can.contains(features::FILES) => self.send(&message).await,
-            Message::OpenLink { .. } if self.can.contains(features::LINKS) => self.send(&message).await,
+            Message::Offer { .. } if self.can.contains(features::FILES) => self.send_kept(message, true).await,
+            Message::OpenLink { .. } if self.can.contains(features::LINKS) => self.send_kept(message, true).await,
             Message::MediaDo { .. } if self.can.contains(features::MEDIA) => self.send(&message).await,
             Message::Remote(_) | Message::Run { .. } if self.can.contains(features::REMOTE) => self.send(&message).await,
             _ => Ok(()),
         }
+    }
+
+    /// Sends something the PC gets later if it turns out not to be there.
+    async fn send_kept(&mut self, message: Message, shared: bool) -> Result<(), String> {
+        if let Some(receipt) = self.pulse.receipt() {
+            self.unproven.push(Unproven { pc: self.pc.clone(), at: Instant::now(), message: message.clone(), shared, receipt });
+        }
+        self.send(&message).await
     }
 
     async fn send(&mut self, message: &Message) -> Result<(), String> {
@@ -655,10 +746,10 @@ impl Link<'_> {
             log::info!("Left out a message that is too large to send");
             return Ok(());
         };
-        let patience = if self.session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT };
+        let patience = if self.session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT + time_for(frame.len()) };
         match tokio::time::timeout(patience, self.ws.send(Frame::binary(frame))).await {
             Ok(Ok(())) => {
-                self.last_sent = tokio::time::Instant::now();
+                self.pulse.sent(Instant::now(), !matches!(message, Message::Ping | Message::Pong));
                 Ok(())
             }
             Ok(Err(error)) => Err(error.to_string()),
@@ -1146,5 +1237,54 @@ mod tests {
         settings.clipboard = false;
         assert_eq!(take_pending_clip(&mut state, now, true, &settings), None);
         assert!(state.pending_clip.is_none());
+    }
+
+    #[test]
+    fn what_did_not_arrive_waits_for_the_same_pc() {
+        let now = Instant::now();
+        let (text, newer) = (Clip::text("older", false), Clip::text("newer", false));
+        let unproven = |pc: &str, message: Message, shared: bool| Unproven { pc: pc.into(), at: now, message, shared, receipt: 1 };
+        let offer = Message::Offer { files: Vec::new() };
+        let mut state = core::LinkState {
+            last_clip_hash: Some(clip_hash(&newer)),
+            unproven: vec![
+                unproven("desk", Message::Clip(text.clone()), false),
+                unproven("desk", Message::Clip(newer.clone()), false),
+                unproven("desk", Message::Clip(text), true),
+                unproven("desk", offer.clone(), true),
+                unproven("laptop", offer.clone(), true),
+            ],
+            ..Default::default()
+        };
+        let messages = |waiting: Vec<Unproven>| waiting.into_iter().map(|one| (one.message, one.shared)).collect::<Vec<_>>();
+        let mut late = state.clone();
+        // A copy only if nothing was copied since, and all of what was sent on purpose.
+        let older = Message::Clip(Clip::text("older", false));
+        let back = messages(take_unproven(&mut state, "desk", now + Duration::from_secs(20)));
+        assert_eq!(back, [(Message::Clip(newer.clone()), false), (older, true), (offer.clone(), true)]);
+        assert!(take_unproven(&mut state, "desk", now).is_empty());
+        assert_eq!(messages(take_unproven(&mut state, "laptop", now)), [(offer, true)]);
+        // What was sent on purpose is not expected to arrive any more after a while, and a copy a bit longer.
+        assert_eq!(messages(take_unproven(&mut late, "desk", now + SHARED_WAITS)), [(Message::Clip(newer), false)]);
+        assert!(take_unproven(&mut late, "laptop", now + PENDING_CLIP_TTL).is_empty());
+    }
+
+    #[test]
+    fn what_did_not_arrive_goes_by_the_settings() {
+        let mut settings = Settings { link: true, clipboard: true, ..Settings::default() };
+        let desk = crate::gate::add(&mut settings.pcs, "Desk", None, 0).0.id;
+        let copy = |sensitive, shared| Unproven {
+            pc: desk.clone(),
+            at: Instant::now(),
+            message: Message::Clip(Clip::text("a", sensitive)),
+            shared,
+            receipt: 1,
+        };
+        settings.clipboard_skip_sensitive = true;
+        assert!(copy(false, false).may_wait(&settings) && !copy(true, false).may_wait(&settings));
+        settings.clipboard = false;
+        assert!(copy(true, true).may_wait(&settings) && !copy(false, false).may_wait(&settings));
+        settings.pcs.clear();
+        assert!(!copy(false, true).may_wait(&settings));
     }
 }

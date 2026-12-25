@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.widget.Toast;
 import dev.lumen.screencast.control.ControlAccess;
+import dev.lumen.screencast.control.ControlService;
 import dev.lumen.screencast.remote.RemoteActivity;
 import android.view.View;
 import android.view.Window;
@@ -187,7 +188,7 @@ public class LumenActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         // Android lets Lumen read what was copied only while it is on screen.
-        if (hasFocus) PhoneLink.readClip();
+        if (hasFocus && PhoneLink.readClip(0) == PhoneLink.CLIP_SENT) ControlService.overlookedCopy(PhoneLink.lastCopy());
     }
 
     @Override

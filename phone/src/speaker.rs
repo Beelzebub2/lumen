@@ -158,6 +158,11 @@ pub fn push(link: u64, channels: u8, packet: &[u8]) {
     }
 }
 
+/// Whether this phone is the speaker of the PC on `link` now.
+pub fn plays_for(link: u64) -> bool {
+    PLAYING.lock().unwrap().as_ref().is_some_and(|playing| playing.link == link)
+}
+
 /// The PC stopped sending its sound on `link`.
 pub fn stopped(core: &'static Core, link: u64) {
     if PLAYING.lock().unwrap().as_ref().is_some_and(|playing| playing.link == link) {

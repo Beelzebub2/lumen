@@ -8,6 +8,18 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 - Share one app instead of the whole screen. On Android 14 and later, Android asks which when you go live. The picture takes the app's shape, and goes black while another app is in front; the PC can control the app while it fills the phone's screen. The phone's sound still comes from every app. On Android 14 to 16 the question starts with one app, so sharing the whole screen takes a tap more than before.
 
+### Changed
+
+- Staying linked costs the phone far less battery. With nothing to send, the PC now wakes a sleeping phone about 6 times an hour. Before, it was about 400 times, or 875 while Lumen's window was open on the PC. With Remote Link on, or where the network keeps the phone's announcements from the PC, it is about 60 times. Both sides ask at once instead when something is sent, when you open Lumen, or when the phone comes back to the network. Both the phone and the PC need this version. Through Remote Link's server nothing changes.
+- Watching for copies wakes the phone's Lumen far less. On Android 13 and later, once Android's clipboard panel has come with three copies in a row, Lumen listens only for that panel, so using other apps no longer wakes it. On all phones it stops listening 5 minutes after the last PC left. What you copied in the 5 minutes before a PC comes back still goes to it.
+
+### Fixed
+
+- A copy, or something shared with **Send to PC**, is no longer lost when the other side left without a word a moment before. It goes out again when the link is back.
+- Copies reach the PC again after you turn Lumen off and on in Android's Accessibility settings. Before, none did until Lumen itself started anew.
+- What a PC already has is not sent to it again after Android ended Lumen in the background.
+- A copy made while the phone is very busy, such as while it installs apps, is no longer lost that easily. Lumen now waits up to 15 seconds for its turn at the clipboard instead of 3.
+
 ## [1.11.0] - 2026-12-25
 
 ### Added

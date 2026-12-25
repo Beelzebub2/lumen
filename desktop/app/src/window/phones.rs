@@ -580,7 +580,7 @@ mod tests {
     use lumen_link::{Hello, Status};
 
     fn phone(id: &str, name: &str, address: &str, via: Via, live: bool, link: bool, pair: bool) -> Phone {
-        Phone { id: id.into(), name: name.into(), address: address.into(), via, live, link, pair }
+        Phone { id: id.into(), name: name.into(), address: address.into(), via, live, link, pair, announced: None }
     }
 
     fn row(live: bool) -> Row {

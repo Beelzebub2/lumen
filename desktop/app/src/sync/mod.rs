@@ -8,6 +8,8 @@ pub mod data;
 pub mod files;
 #[cfg_attr(target_os = "linux", path = "../linux/hands.rs")]
 mod hands;
+#[cfg(test)]
+mod idle;
 pub mod link;
 #[cfg_attr(target_os = "linux", path = "../linux/picture.rs")]
 mod picture;
@@ -457,6 +459,10 @@ impl Hub {
                 return true;
             }
             LinkEvent::Message { phone, message } => (phone, message),
+            LinkEvent::Undelivered { phone } => {
+                self.clip_state.lock().unwrap().sent_to.remove(&phone);
+                return false;
+            }
         };
         let settings = self.shared.store.get();
         match message {

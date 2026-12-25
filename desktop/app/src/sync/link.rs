@@ -1,5 +1,6 @@
 //! Keeps this PC linked to saved phones: one connection per phone while it is reachable, opened again after a
-//! drop, with longer waits after each failure. What a phone sends goes to the window thread as `LinkEvent`s.
+//! drop, with longer waits after each failure. What a phone sends goes to the window thread as `LinkEvent`s. A link with
+//! nothing to say stays silent, so that the phone can sleep (see `lumen_link::pulse`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::Door;
 use lumen_link::message::{features, Command};
+use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::relay::Role;
 use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
@@ -29,7 +31,7 @@ use crate::sync::data;
 const LOCAL_PROBE: Duration = Duration::from_millis(800);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
-/// A phone that takes no data for this long is gone, however the connection looks.
+/// A phone that takes no data for this long is gone, however the connection looks. A large message gets more time.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for an active ping triggered after a wake, unlock, or network change.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -120,6 +122,8 @@ pub enum LinkEvent {
     Message { phone: String, message: Message },
     /// A phone sent a notification. Its pictures are read already, which takes too long for the window thread.
     Notification { phone: String, notification: Box<Notification>, arts: Arts },
+    /// The link to a phone ended before it said that the last copy sent to it arrived.
+    Undelivered { phone: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,6 +189,8 @@ struct Slot {
     key: String,
     relay: Option<Device>,
     address: Option<String>,
+    /// The phone's last mDNS announcement, as discovery tells them apart.
+    announced: Option<String>,
     was_seen: bool,
     outbox: Option<UnboundedSender<Message>>,
     probe: Option<Arc<Notify>>,
@@ -209,6 +215,7 @@ impl Slot {
 
 pub struct Links {
     store: Arc<Store>,
+    discovery: Option<Arc<Discovery>>,
     slots: Mutex<HashMap<String, Slot>>,
     wants: Mutex<Wants>,
     partners: Mutex<HashMap<String, Partner>>,
@@ -245,8 +252,16 @@ impl Offers {
 }
 
 /// What every PC with this Lumen can do, whatever the settings.
-const ALWAYS: [&str; 7] =
-    [features::NOTIFICATIONS, features::CLIPBOARD, features::PICTURES, features::STATUS, features::RING, features::SPEAKER, features::AWAY];
+const ALWAYS: [&str; 8] = [
+    features::NOTIFICATIONS,
+    features::CLIPBOARD,
+    features::PICTURES,
+    features::STATUS,
+    features::RING,
+    features::SPEAKER,
+    features::AWAY,
+    features::CALM,
+];
 
 impl Links {
     pub fn start(
@@ -274,6 +289,7 @@ impl Links {
             events,
             pc_id: store.get().pc_id,
             store,
+            discovery: Some(Arc::clone(&discovery)),
             offers: Mutex::new(Offers { hello, commands: Vec::new() }),
             sound: PcSound::new(),
         });
@@ -316,6 +332,23 @@ impl Links {
         self.wake.notify_one();
     }
 
+    /// Someone looks at the phones now: makes sure that those shown as linked are. One heard a moment ago isn't asked.
+    pub fn look(&self) {
+        for slot in self.slots.lock().unwrap().values().filter(|slot| slot.link.state == State::Linked) {
+            if let Some(outbox) = &slot.outbox {
+                let _ = outbox.send(Message::Ping);
+            }
+        }
+    }
+
+    /// How long the link to `phone` may be silent before this PC asks. A phone that left without a word and came back
+    /// announces itself; where this PC doesn't hear that, only asking shows that the old connection is dead. One with
+    /// Remote Link may have left for good and waits at the server until this PC notices.
+    fn calm_for(&self, phone: &str) -> Duration {
+        let returns = self.slots.lock().unwrap().get(phone).is_some_and(|slot| slot.announced.is_some() && slot.relay.is_none());
+        if returns { lumen_link::CALM_FOR } else { lumen_link::CALM_UNHEARD_FOR }
+    }
+
     /// Starts links that should be up and stops those that should not. Returns the earliest retry time, if any.
     fn tick(self: &Arc<Self>, discovery: &Arc<Discovery>) -> Option<Instant> {
         let settings = self.store.get();
@@ -340,6 +373,7 @@ impl Links {
                     key: key.clone(),
                     relay: None,
                     address: None,
+                    announced: None,
                     was_seen: false,
                     outbox: None,
                     probe: None,
@@ -376,6 +410,13 @@ impl Links {
                     if slot.link.state != State::Refused {
                         slot.failures = 0;
                         slot.retry_at = now;
+                    }
+                }
+                // It came back to the network: the connection from before is likely dead, though nothing said so.
+                if slot.announced != phone.announced {
+                    slot.announced = phone.announced.clone();
+                    if slot.link.state == State::Linked && !slot.link.remote {
+                        slot.check();
                     }
                 }
                 if slot.address.as_deref() != Some(phone.address.as_str()) {
@@ -625,7 +666,6 @@ impl Links {
         probe: &Notify,
     ) -> Result<(), String> {
         let remote = session.remote();
-        let started = tokio::time::Instant::now();
         if let Some(slot) = self.slots.lock().unwrap().get_mut(phone) {
             // Ends the viewer of an earlier remote link; it goes on over the new one.
             slot.screen = None;
@@ -637,37 +677,78 @@ impl Links {
             link.remote = remote;
             link.limited &= remote;
         });
-        let limited = self.get(phone).is_some_and(|link| link.limited);
         let mut first = self.offers.lock().unwrap().messages(remote);
         first.push(Message::Wants(*self.wants.lock().unwrap()));
         for message in first {
             send(&mut ws, &mut session, &message).await?;
         }
+        let mut pulse = Pulse::new(Instant::now());
+        // What tells whether the last copy arrived.
+        let mut copy: Option<u64> = None;
+        let result = self.keep(phone, &mut ws, &mut session, outbox, probe, &mut pulse, &mut copy).await;
+        // Here and not in `finished`, which leaves out a phone that was removed or has Phone Link off now.
+        if let Some(discovery) = self.discovery.as_ref().filter(|_| !remote) {
+            discovery.not_told(phone);
+        }
+        let unsent = std::iter::from_fn(|| outbox.try_recv().ok()).any(|message| matches!(message, Message::Clip(_)));
+        if unsent || copy.is_some_and(|receipt| !pulse.arrived(receipt)) {
+            (self.events)(LinkEvent::Undelivered { phone: phone.to_string() });
+        }
+        result
+    }
+
+    /// Passes messages both ways until the link ends.
+    #[allow(clippy::too_many_arguments)]
+    async fn keep(
+        &self,
+        phone: &str,
+        ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+        session: &mut Transport,
+        outbox: &mut UnboundedReceiver<Message>,
+        probe: &Notify,
+        pulse: &mut Pulse,
+        copy: &mut Option<u64>,
+    ) -> Result<(), String> {
+        let remote = session.remote();
+        let limited = self.get(phone).is_some_and(|link| link.limited);
         // This PC's sound, while the phone is its speaker.
         let mut listening: Option<broadcast::Receiver<Heard>> = None;
         let mut audio = AudioWindow::default();
-
-        let mut last_sent = tokio::time::Instant::now();
-        let mut last_heard = tokio::time::Instant::now();
-        let mut awaiting_pong: Option<tokio::time::Instant> = None;
+        let started = Instant::now();
         loop {
-            let idle = remote && listening.is_none() && !self.get(phone).is_some_and(|p| p.status.is_some_and(|s| s.charging));
-            let ping_at = last_sent + if idle { REMOTE_IDLE_PING } else { lumen_link::PING_AFTER };
-            let silent_at = last_heard + if remote { REMOTE_SILENT_FOR } else { lumen_link::SILENT_FOR };
+            if remote {
+                let idle = listening.is_none() && !self.get(phone).is_some_and(|p| p.status.is_some_and(|s| s.charging));
+                pulse.by_clock(if idle { REMOTE_IDLE_PING } else { lumen_link::PING_AFTER }, REMOTE_SILENT_FOR);
+            } else if pulse.is_calm() {
+                // Sound keeps the phone awake as it is, and must not play to a phone that left.
+                pulse.calm(if listening.is_some() { lumen_link::PING_AFTER } else { self.calm_for(phone) });
+            }
             tokio::select! {
                 _ = tokio::time::sleep_until((started + lumen_link::secure::v2::LIFETIME).into()), if remote => return Ok(()),
                 frame = ws.next() => {
-                    last_heard = tokio::time::Instant::now();
-                    awaiting_pong = None;
+                    pulse.heard(Instant::now());
                     match frame {
                         Some(Ok(Frame::Binary(bytes))) => match session.open(&bytes) {
                             Ok(Message::Ping) => {
-                                send(&mut ws, &mut session, &Message::Pong).await?;
-                                last_sent = tokio::time::Instant::now();
+                                send(ws, session, &Message::Pong).await?;
+                                pulse.sent(Instant::now(), false);
                             }
-                            Ok(Message::Pong) => audio.acknowledge(),
+                            Ok(Message::Pong) => {
+                                pulse.answered();
+                                audio.acknowledge();
+                            }
                             Ok(Message::Unknown) => {}
+                            Ok(Message::Live { on }) if !remote => {
+                                if let Some(discovery) = &self.discovery {
+                                    discovery.told(phone, on);
+                                }
+                            }
                             Ok(Message::Hello(hello)) => {
+                                if hello.can(features::CALM) && !remote {
+                                    pulse.calm(self.calm_for(phone));
+                                } else {
+                                    pulse.steady();
+                                }
                                 // The phone was this PC's speaker before the link dropped: it is again.
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
                                 self.store.phone_looks(phone, &hello.model, hello.look.as_ref());
@@ -726,50 +807,44 @@ impl Links {
                         let surround = self.get(phone).and_then(|link| link.hello).is_some_and(|hello| hello.can(features::SURROUND));
                         listening = on.then(|| self.sound.listen(surround));
                     }
-                    send(&mut ws, &mut session, &message).await?;
-                    last_sent = tokio::time::Instant::now();
+                    if message == Message::Ping {
+                        if !pulse.is_fresh(Instant::now()) {
+                            ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { ANSWER_WITHIN }).await?;
+                        }
+                        continue;
+                    }
+                    if matches!(message, Message::Clip(_)) {
+                        *copy = pulse.receipt();
+                    }
+                    send(ws, session, &message).await?;
+                    pulse.sent(Instant::now(), true);
                 }
                 heard = async { listening.as_mut().expect("guarded").recv().await }, if listening.is_some() => match heard {
                     Ok(Heard::Sound { data, channels }) => {
                         if remote && !audio.admit() { continue; }
-                        send(&mut ws, &mut session, &Message::Opus { data: data.to_vec(), channels }).await?;
+                        send(ws, session, &Message::Opus { data: data.to_vec(), channels }).await?;
                         if remote && audio.probe(false) {
-                            send(&mut ws, &mut session, &Message::Ping).await?;
+                            send(ws, session, &Message::Ping).await?;
                         }
-                        last_sent = tokio::time::Instant::now();
+                        pulse.sent(Instant::now(), false);
                     }
                     Ok(Heard::Failed) | Err(broadcast::error::RecvError::Closed) => {
                         listening = None;
-                        send(&mut ws, &mut session, &Message::Speaker { on: false }).await?;
+                        send(ws, session, &Message::Speaker { on: false }).await?;
+                        pulse.sent(Instant::now(), true);
                         self.update(phone, |link| link.speaker = false);
                     }
                     // The network held this link up: the sound it missed is too old to play.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                 },
-                _ = probe.notified() => {
-                    // With sound on its way through a server, a ping is too: its answer counts.
-                    if !remote || audio.probe(true) {
-                        send(&mut ws, &mut session, &Message::Ping).await?;
-                    }
-                    let now = tokio::time::Instant::now();
-                    last_sent = now;
-                    let deadline = now + if remote { REMOTE_PROBE_TIMEOUT } else { WAKE_PROBE_TIMEOUT };
-                    awaiting_pong = Some(awaiting_pong.map_or(deadline, |current| current.min(deadline)));
-                }
-                _ = tokio::time::sleep_until(ping_at) => {
-                    if !remote || audio.probe(true) {
-                        send(&mut ws, &mut session, &Message::Ping).await?;
-                    }
-                    let now = tokio::time::Instant::now();
-                    last_sent = now;
-                    if awaiting_pong.is_none() && !remote {
-                        awaiting_pong = Some(now + lumen_link::PONG_TIMEOUT);
-                    }
-                }
-                _ = tokio::time::sleep_until(awaiting_pong.unwrap_or(silent_at)), if awaiting_pong.is_some() => {
-                    return Err("the phone stopped answering".into());
-                }
-                _ = tokio::time::sleep_until(silent_at) => return Err("the phone went quiet".into()),
+                _ = probe.notified() => ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { WAKE_PROBE_TIMEOUT }).await?,
+                _ = tokio::time::sleep_until(pulse.next().into()) => match pulse.beat(Instant::now()) {
+                    // Through a server a late answer is fine, and the silence tells in the end.
+                    Some(Beat::Ask) => ask(ws, session, pulse, &mut audio, if remote { REMOTE_SILENT_FOR } else { pulse.answer_within() }).await?,
+                    Some(Beat::Unanswered) => return Err("the phone stopped answering".into()),
+                    Some(Beat::Silent) => return Err("the phone went quiet".into()),
+                    None => {}
+                },
             }
         }
     }
@@ -921,11 +996,27 @@ async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut
         }
         Err(error) => return Err(error.to_string()),
     };
-    let patience = if session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT };
+    let patience = if session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT + time_for(frame.len()) };
     match tokio::time::timeout(patience, ws.send(Frame::binary(frame))).await {
         Ok(result) => result.map_err(|error| error.to_string()),
         Err(_) => Err("the phone takes no more data".into()),
     }
+}
+
+/// Asks the phone whether it is still there.
+async fn ask(
+    ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    session: &mut Transport,
+    pulse: &mut Pulse,
+    audio: &mut AudioWindow,
+    within: Duration,
+) -> Result<(), String> {
+    // With sound on its way through a server, a ping is too: its answer counts.
+    if !session.remote() || audio.probe(true) {
+        send(ws, session, &Message::Ping).await?;
+    }
+    pulse.asked(Instant::now(), within);
+    Ok(())
 }
 
 pub(super) fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
@@ -1017,46 +1108,155 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn wake_probe_drops_silent_connection_promptly() {
-        let raw_key = "cd".repeat(32);
-        let key = lumen_link::link_key(&raw_key).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let (hs, challenge) = PhoneHandshake::start("phone-1");
-            ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
-            let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("no hello") };
-            let hello: Hand = serde_json::from_str(text.as_str()).unwrap();
-            let (_, ok, _session) = hs.finish(&hello, |_| Some(key)).unwrap();
-            ws.send(Frame::text(serde_json::to_string(&ok).unwrap())).await.unwrap();
-            // Hold the socket open silently without replying to pings.
-            tokio::time::sleep(Duration::from_secs(6)).await;
-        });
+    const RAW_KEY: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
-        let store = Arc::new(Store::open_memory_for_test());
-        let links = Arc::new(Links {
-            store: Arc::clone(&store),
+    /// Takes a PC's link, as the phone.
+    async fn accept(listener: TcpListener, key: [u8; 32]) -> (WebSocketStream<TcpStream>, lumen_link::Session) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let (hs, challenge) = PhoneHandshake::start("phone-1");
+        ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
+        let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("no hello") };
+        let hello: Hand = serde_json::from_str(text.as_str()).unwrap();
+        let (_, ok, session) = hs.finish(&hello, |_| Some(key)).unwrap();
+        ws.send(Frame::text(serde_json::to_string(&ok).unwrap())).await.unwrap();
+        (ws, session)
+    }
+
+    fn links(events: Arc<dyn Fn(LinkEvent) + Send + Sync>) -> Arc<Links> {
+        Arc::new(Links {
+            store: Arc::new(Store::open_memory_for_test()),
+            discovery: None,
             slots: Mutex::new(HashMap::new()),
             wants: Mutex::new(Wants::default()),
             partners: Mutex::default(),
             wake: Arc::new(Notify::new()),
             sighted: Notify::new(),
             stirred: Notify::new(),
-            events: Arc::new(|_| {}),
+            events,
             pc_id: "pc-1234567890123456".into(),
             offers: Mutex::new(Offers { hello: Hello::default(), commands: Vec::new() }),
             sound: PcSound::new(),
+        })
+    }
+
+    /// Links to a phone that says it can do `features`, sends it a copy, and tells what came before `quiet` went by with
+    /// nothing more. The phone answers no ping. Returns how the link ended, if it did, and the phones that were reported
+    /// not to have got their copy.
+    async fn copy_to_phone(features: &[&str], quiet: Duration) -> (Vec<Message>, Option<Result<(), String>>, Vec<String>) {
+        let key = lumen_link::link_key(RAW_KEY).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (greeted, undelivered) = (Arc::new(Notify::new()), Arc::new(Mutex::new(Vec::new())));
+        let (greet, report) = (Arc::clone(&greeted), Arc::clone(&undelivered));
+        let links = links(Arc::new(move |event| match event {
+            LinkEvent::Message { .. } => greet.notify_one(),
+            LinkEvent::Undelivered { phone } => report.lock().unwrap().push(phone),
+            LinkEvent::Changed | LinkEvent::Notification { .. } => {}
+        }));
+        let (tx, mut rx) = unbounded_channel();
+        let mut task = tokio::spawn(async move {
+            let connected = links.lan("phone-1", &addr, key).await?;
+            links.exchange("phone-1", connected, &mut rx, &Notify::new()).await
         });
+        let (mut ws, mut session) = accept(listener, key).await;
+        let hello = Message::Hello(Hello { features: features.iter().map(|feature| feature.to_string()).collect(), ..Hello::default() });
+        for message in [hello, Message::TextsChanged] {
+            ws.send(Frame::binary(session.seal(&message))).await.unwrap();
+        }
+        // Once the PC passes on the second, it has read the first.
+        greeted.notified().await;
+        tx.send(Message::Clip(lumen_link::message::Clip::text("copied", false))).unwrap();
+        let mut came = Vec::new();
+        while let Ok(Some(Ok(Frame::Binary(bytes)))) = tokio::time::timeout(quiet, ws.next()).await {
+            came.push(session.open(&bytes).unwrap());
+        }
+        let copy = came.iter().position(|message| matches!(message, Message::Clip(_))).expect("the copy");
+        let ended = tokio::time::timeout(Duration::from_millis(200), &mut task).await.ok().map(|joined| joined.unwrap());
+        task.abort();
+        let undelivered = undelivered.lock().unwrap().clone();
+        (came.split_off(copy + 1), ended, undelivered)
+    }
+
+    #[tokio::test]
+    async fn a_calm_link_asks_whether_a_copy_arrived() {
+        // Longer than the PC waits for the answer.
+        let quiet = Duration::from_secs(16);
+        let (after, ended, undelivered) = copy_to_phone(&[features::CALM], quiet).await;
+        assert_eq!(after, [Message::Ping]);
+        assert_eq!(ended, Some(Err("the phone stopped answering".into())));
+        assert_eq!(undelivered, ["phone-1"]);
+    }
+
+    #[tokio::test]
+    async fn an_older_phone_is_asked_by_the_clock_only() {
+        let quiet = ANSWER_WITHIN + Duration::from_secs(1);
+        assert_eq!(copy_to_phone(&[features::CLIPBOARD], quiet).await, (vec![], None, vec![]));
+    }
+
+    /// Both ends of a link through a server, without the server.
+    fn far() -> (Transport, Transport) {
+        use lumen_link::secure::v2;
+        let secret = [7; 32];
+        let ((phone, phone_hello), (pc, pc_hello)) = (v2::Hello::start(Role::Phone), v2::Hello::start(Role::Pc));
+        let ((phone, phone_proof), (pc, pc_proof)) = (phone.exchange(&secret, &pc_hello).unwrap(), pc.exchange(&secret, &phone_hello).unwrap());
+        (Transport::Remote(phone.finish(&pc_proof).unwrap()), Transport::Remote(pc.finish(&phone_proof).unwrap()))
+    }
+
+    #[tokio::test]
+    async fn a_link_through_a_server_is_asked_by_the_clock_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (mut phone, pc) = far();
         let (tx, mut rx) = unbounded_channel();
         let probe = Arc::new(Notify::new());
         let trigger = Arc::clone(&probe);
-        let run_links = Arc::clone(&links);
+        let links = links(Arc::new(|_| {}));
         let task = tokio::spawn(async move {
-            let connected = run_links.lan("phone-1", &addr, key).await?;
-            run_links.exchange("phone-1", connected, &mut rx, &probe).await
+            let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            links.exchange("phone-1", (ws, pc), &mut rx, &probe).await
+        });
+        let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        // The server would drop a calm link, whatever this phone says.
+        let hello = Message::Hello(Hello { features: vec![features::CALM.into()], ..Hello::default() });
+        ws.send(Frame::binary(phone.seal(&hello).unwrap())).await.unwrap();
+        let mut come = async |quiet: u64| {
+            let mut came = Vec::new();
+            while let Ok(Some(Ok(Frame::Binary(bytes)))) = tokio::time::timeout(Duration::from_millis(quiet), ws.next()).await {
+                came.push(phone.open(&bytes).unwrap());
+            }
+            came
+        };
+        let first = come(500).await;
+        assert!(first.iter().all(|message| !matches!(message, Message::Hello(hello) if hello.can(features::CALM))), "{first:?}");
+        let copy = Message::Clip(lumen_link::message::Clip::text("copied", false));
+        tx.send(copy.clone()).unwrap();
+        assert_eq!(come(500).await, [copy]);
+        // A phone asleep may answer this late.
+        trigger.notify_one();
+        assert_eq!(come(6_000).await, [Message::Ping]);
+        assert!(!task.is_finished());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn wake_probe_drops_silent_connection_promptly() {
+        let key = lumen_link::link_key(RAW_KEY).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let _open = accept(listener, key).await;
+            // Hold the socket open silently without replying to pings.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        });
+
+        let links = links(Arc::new(|_| {}));
+        let (tx, mut rx) = unbounded_channel();
+        let probe = Arc::new(Notify::new());
+        let trigger = Arc::clone(&probe);
+        let task = tokio::spawn(async move {
+            let connected = links.lan("phone-1", &addr, key).await?;
+            links.exchange("phone-1", connected, &mut rx, &probe).await
         });
         tokio::time::sleep(Duration::from_millis(150)).await;
         let started = Instant::now();
@@ -1065,7 +1265,40 @@ mod tests {
         assert_eq!(result, Err("the phone stopped answering".into()));
         assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
         drop(tx);
-        drop(store);
         server.abort();
+    }
+
+    /// Without a slot, as when the phone was removed or Phone Link switched off while it was linked.
+    #[tokio::test]
+    async fn a_phone_is_asked_again_once_its_link_ended() {
+        let key = lumen_link::link_key(RAW_KEY).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let nothing: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let store = Arc::new(Store::open_memory_for_test());
+        let discovery = Arc::new(Discovery::resting(store, tokio::runtime::Handle::current(), Arc::clone(&nothing), nothing));
+        let greeted = Arc::new(Notify::new());
+        let greet = Arc::clone(&greeted);
+        let mut links = Arc::into_inner(links(Arc::new(move |event| {
+            if matches!(event, LinkEvent::Message { .. }) {
+                greet.notify_one();
+            }
+        })))
+        .unwrap();
+        links.discovery = Some(Arc::clone(&discovery));
+        let (tx, mut rx) = unbounded_channel();
+        let task = tokio::spawn(async move {
+            let connected = links.lan("phone-1", &addr, key).await?;
+            links.exchange("phone-1", connected, &mut rx, &Notify::new()).await
+        });
+        let (mut ws, mut session) = accept(listener, key).await;
+        for message in [Message::Live { on: true }, Message::TextsChanged] {
+            ws.send(Frame::binary(session.seal(&message))).await.unwrap();
+        }
+        greeted.notified().await;
+        assert!(discovery.is_told("phone-1"));
+        drop(tx);
+        assert_eq!(task.await.unwrap(), Ok(()));
+        assert!(!discovery.is_told("phone-1"));
     }
 }

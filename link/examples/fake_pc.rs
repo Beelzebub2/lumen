@@ -4,14 +4,16 @@
 //! phone are saved in the folder FAKE_PC_PICTURES names. With FAKE_PC_DISMISS set to a title, it dismisses each
 //! notification with that title. With FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its
 //! length as a little-endian u16), it makes the phone its speaker and plays the file over and over; FAKE_PC_CHANNELS
-//! says how many channels it has.
+//! says how many channels it has. With FAKE_PC_OLD set, it asks after the phone by the clock, as PCs did before
+//! `features::CALM`.
 //!
 //! cargo run -p lumen-link --example fake_pc -- <host:port> <phone id> <PC id> <saved key: 64 hex> [seconds] [clip text]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::{base64, features, Clip, Hello, Wants};
+use lumen_link::pulse::{Beat, Pulse};
 use lumen_link::{link_key, Hand, Message, PcHandshake};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -49,7 +51,9 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     };
     let mut session = handshake.finish(&reply).map_err(|error| format!("{error:?}"))?;
     println!("linked to {phone}");
-    let hello = Message::Hello(Hello { name: "Fake PC".into(), features: vec![features::SPEAKER.into(), features::PICTURES.into()], ..Default::default() });
+    let calm = std::env::var_os("FAKE_PC_OLD").is_none();
+    let can = [features::SPEAKER, features::PICTURES].into_iter().chain(calm.then_some(features::CALM));
+    let hello = Message::Hello(Hello { name: "Fake PC".into(), features: can.map(String::from).collect(), ..Default::default() });
     ws.send(Frame::binary(session.seal(&hello))).await.map_err(|error| error.to_string())?;
     let wants = Message::Wants(Wants { notifications: true, clipboard: true, status: true, pictures: true, calls: true, live: true });
     ws.send(Frame::binary(session.seal(&wants))).await.map_err(|error| error.to_string())?;
@@ -75,6 +79,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
     let mut next_packet = sound.iter().cycle();
     let mut clock = tokio::time::interval(Duration::from_millis(20));
     let dismiss = std::env::var("FAKE_PC_DISMISS").ok();
+    let mut pulse = Pulse::new(Instant::now());
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
         let frame = tokio::select! {
@@ -85,7 +90,19 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
                 }
                 continue;
             }
+            _ = tokio::time::sleep_until(pulse.next().into()) => {
+                match pulse.beat(Instant::now()) {
+                    Some(Beat::Ask) => {
+                        ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
+                        pulse.asked(Instant::now(), pulse.answer_within());
+                    }
+                    Some(gone) => return Err(format!("the phone is gone: {gone:?}")),
+                    None => {}
+                }
+                continue;
+            }
         };
+        pulse.heard(Instant::now());
         let frame = match frame {
             Err(_) => break,
             Ok(Some(Ok(Frame::Binary(bytes)))) => bytes,
@@ -116,6 +133,12 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
             }
             Message::Ping => {
                 ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
+                pulse.sent(Instant::now(), false);
+            }
+            Message::Pong => pulse.answered(),
+            Message::Hello(hello) if calm && hello.can(features::CALM) => {
+                println!("got {hello:?}");
+                pulse.calm(lumen_link::CALM_FOR);
             }
             Message::Speaker { on } => {
                 println!("the phone {} the sound", if *on { "asks for" } else { "stops" });

@@ -610,9 +610,9 @@ public final class Bridge {
         PhoneLink.setPicture(file, sensitive, pc);
     }
 
-    /** Whether the accessibility service looks out for copies, for clipboard sync. */
-    static void watchCopies(boolean on) {
-        ControlService.watchCopies(on);
+    /** For whom the accessibility service looks out for copies: see CopyWatch. */
+    static void watchCopies(int whom) {
+        ControlService.watchCopies(whom);
     }
 
     static void ring(boolean on) {
