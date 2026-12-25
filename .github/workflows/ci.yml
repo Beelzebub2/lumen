@@ -4,7 +4,7 @@ name: CI
 # what it built of other people's code (`save-if`), for everyone after it: a pull request then builds little but Lumen.
 on:
   push:
-    branches: [main, perf/ci-time]
+    branches: [main]
     paths: ['**', '!**.md', '!LICENSE', '!website/**', website/assets/icon.svg]
   pull_request:
     paths: ['**', '!**.md', '!LICENSE', '!website/**', website/assets/icon.svg]
@@ -62,7 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: android-${{ matrix.build }}
-          save-if: ${{ github.ref != 'refs/tags/x' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Set up cargo-ndk and the NDK
         run: |
@@ -109,7 +109,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: setup-${{ matrix.build }}
-          save-if: ${{ github.ref != 'refs/tags/x' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Builds the app and Lumen Setup, then tests the setup, which carries the app.
       - name: Build Lumen Setup
@@ -152,7 +152,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: packages-${{ matrix.build }}
-          save-if: ${{ github.ref != 'refs/tags/x' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the packages
         run: |
