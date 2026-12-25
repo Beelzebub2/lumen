@@ -180,14 +180,21 @@ impl Graph {
     }
 }
 
-/// Whether a program's channel belongs in this one of the listener's. One channel alone is heard on both sides.
+/// Whether a program's channel belongs in this one of the listener's. One channel alone is heard on both sides. What
+/// 7.1 has no loudspeaker for, such as those above the listener in 7.1.4, goes to the one nearest to it.
 fn goes_to(channel: &str, input: &str) -> bool {
     match channel {
         "MONO" | "" | "UNK" => matches!(input, "FL" | "FR"),
-        "AUX0" => input == "FL",
-        "AUX1" => input == "FR",
+        "AUX0" | "FLC" | "FLW" | "FLH" | "TFL" | "TFLC" | "BLC" => input == "FL",
+        "AUX1" | "FRC" | "FRW" | "FRH" | "TFR" | "TFRC" | "BRC" => input == "FR",
+        "FCH" | "TFC" | "TC" | "BC" => input == "FC",
+        "LFE2" | "LLFE" | "RLFE" => input == "LFE",
+        "RLC" | "TRL" => input == "RL",
+        "RRC" | "TRR" => input == "RR",
+        "TSL" => input == "SL",
+        "TSR" => input == "SR",
         // One loudspeaker behind the listener.
-        "RC" => matches!(input, "RL" | "RR"),
+        "RC" | "TRC" => matches!(input, "RL" | "RR"),
         channel => channel == input,
     }
 }
@@ -372,6 +379,20 @@ mod tests {
         assert_eq!(graph.missing().len(), 2);
         graph.remove(1);
         assert!(graph.missing().is_empty());
+    }
+
+    #[test]
+    fn channels_beyond_seven_one_are_heard_next_to_where_they_belong() {
+        let heard = |channel| CHANNELS.iter().map(|(input, _)| *input).filter(|input| goes_to(channel, input)).collect::<Vec<_>>();
+        for (channel, _) in CHANNELS {
+            assert_eq!(heard(channel), [channel]);
+        }
+        // 7.1.4, 6.1 and two subwoofers.
+        for (channel, wanted) in [("TFL", "FL"), ("TFR", "FR"), ("TRL", "RL"), ("TRR", "RR"), ("TSL", "SL"), ("LFE2", "LFE")] {
+            assert_eq!(heard(channel), [wanted]);
+        }
+        assert_eq!(heard("RC"), ["RL", "RR"]);
+        assert_eq!(heard("AUX5"), [""; 0], "a studio output's channels have no known place");
     }
 
     #[test]
