@@ -72,7 +72,6 @@ final class CopyWatch {
     private static final long COPY_WAITS_MS = 300_000;
     private static final String PREFERENCES = "copies";
     private static final String TRUST = "panel";
-    private static final LayoutParams OVERLAY_PARAMS = createOverlayParams();
 
     private final ControlService service;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -106,6 +105,7 @@ final class CopyWatch {
     private String copy;
     private String cut;
 
+    /** New ones for each window: Android writes into them which service it is from, and a restarted one is another. */
     private static LayoutParams createOverlayParams() {
         // Without FLAG_ALT_FOCUSABLE_IM the keyboard would go away. A window with no alpha never gets the focus, so
         // this one is empty instead.
@@ -391,7 +391,7 @@ final class CopyWatch {
             }
         };
         try {
-            service.getSystemService(WindowManager.class).addView(view, OVERLAY_PARAMS);
+            service.getSystemService(WindowManager.class).addView(view, createOverlayParams());
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not read the clipboard", e);
             return;
