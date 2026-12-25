@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::Door;
 use lumen_link::message::{features, Command};
-use lumen_link::pulse::{Beat, Pulse, ANSWER_WITHIN};
+use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::relay::Role;
 use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
@@ -31,7 +31,7 @@ use crate::sync::data;
 const LOCAL_PROBE: Duration = Duration::from_millis(800);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
-/// A phone that takes no data for this long is gone, however the connection looks.
+/// A phone that takes no data for this long is gone, however the connection looks. A large message gets more time.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for an active ping triggered after a wake, unlock, or network change.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -711,8 +711,6 @@ impl Links {
     ) -> Result<(), String> {
         let remote = session.remote();
         let limited = self.get(phone).is_some_and(|link| link.limited);
-        // Through a server a late answer is fine, and the silence tells in the end.
-        let answer_within = if remote { REMOTE_SILENT_FOR } else { ANSWER_WITHIN };
         // This PC's sound, while the phone is its speaker.
         let mut listening: Option<broadcast::Receiver<Heard>> = None;
         let mut audio = AudioWindow::default();
@@ -841,7 +839,8 @@ impl Links {
                 },
                 _ = probe.notified() => ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { WAKE_PROBE_TIMEOUT }).await?,
                 _ = tokio::time::sleep_until(pulse.next().into()) => match pulse.beat(Instant::now()) {
-                    Some(Beat::Ask) => ask(ws, session, pulse, &mut audio, answer_within).await?,
+                    // Through a server a late answer is fine, and the silence tells in the end.
+                    Some(Beat::Ask) => ask(ws, session, pulse, &mut audio, if remote { REMOTE_SILENT_FOR } else { pulse.answer_within() }).await?,
                     Some(Beat::Unanswered) => return Err("the phone stopped answering".into()),
                     Some(Beat::Silent) => return Err("the phone went quiet".into()),
                     None => {}
@@ -997,7 +996,7 @@ async fn send(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>, session: &mut
         }
         Err(error) => return Err(error.to_string()),
     };
-    let patience = if session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT };
+    let patience = if session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT + time_for(frame.len()) };
     match tokio::time::timeout(patience, ws.send(Frame::binary(frame))).await {
         Ok(result) => result.map_err(|error| error.to_string()),
         Err(_) => Err("the phone takes no more data".into()),
@@ -1181,7 +1180,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_calm_link_asks_whether_a_copy_arrived() {
-        let quiet = ANSWER_WITHIN + Duration::from_secs(1);
+        // Longer than the PC waits for the answer.
+        let quiet = Duration::from_secs(16);
         let (after, ended, undelivered) = copy_to_phone(&[features::CALM], quiet).await;
         assert_eq!(after, [Message::Ping]);
         assert_eq!(ended, Some(Err("the phone stopped answering".into())));

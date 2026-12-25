@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::message::{base64, features, Clip, Hello, Wants};
-use lumen_link::pulse::{Beat, Pulse, ANSWER_WITHIN};
+use lumen_link::pulse::{Beat, Pulse};
 use lumen_link::{link_key, Hand, Message, PcHandshake};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -94,7 +94,7 @@ async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, 
                 match pulse.beat(Instant::now()) {
                     Some(Beat::Ask) => {
                         ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
-                        pulse.asked(Instant::now(), ANSWER_WITHIN);
+                        pulse.asked(Instant::now(), pulse.answer_within());
                     }
                     Some(gone) => return Err(format!("the phone is gone: {gone:?}")),
                     None => {}

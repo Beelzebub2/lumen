@@ -126,9 +126,10 @@ memory for up to 5 minutes so copies made during a brief disconnect are flushed 
 Every packet from the PC wakes a phone that sleeps. So a link with nothing to say stays silent. When both sides list `calm`
 in `hello`, neither asks by the clock (`link/src/pulse.rs`):
 
-- Whoever sends something sends a `ping` with it, at most one every 2 seconds, and expects `pong` within 5 seconds. So a
-  dead link shows as soon as it matters. What was sent but not answered is kept and sent again when the link is back: a
-  copy if nothing was copied since, and what was shared on purpose for 30 seconds.
+- Whoever sends something sends a `ping` with it, at most one every 2 seconds, and expects `pong` within 15 seconds: on
+  weak Wi-Fi it can wait that long behind a copied picture. So a dead link shows soon after it matters. What was sent but
+  not answered is kept and sent again when the link is back: a copy for 5 minutes if nothing was copied since, and what was
+  shared on purpose for 30 seconds.
 - Both ask when someone looks: when Lumen opens on the phone or its window comes to the front on the PC.
 - The announcement over mDNS has a random `n`, another one each time the phone makes it. A new one tells the PC that the
   phone came back to the network, perhaps without the old connection, so it asks at once.

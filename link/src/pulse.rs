@@ -71,6 +71,11 @@ impl Pulse {
         self.silent = silent;
     }
 
+    /// How long a ping may go unanswered, unless there is a reason to hurry.
+    pub fn answer_within(&self) -> Duration {
+        if self.is_calm() { PROOF_WITHIN } else { ANSWER_WITHIN }
+    }
+
     pub fn is_calm(&self) -> bool {
         self.calm.is_some()
     }
@@ -140,8 +145,16 @@ impl Pulse {
     }
 }
 
-/// How long a ping may go unanswered, unless there is a reason to hurry.
+/// How long a ping by the clock may go unanswered, or one because someone looks.
 pub const ANSWER_WITHIN: Duration = PONG_TIMEOUT;
+/// How long one on a calm link may. It goes along with other messages, and it or its answer can wait behind the largest
+/// one, a copied picture, for this long on weak Wi-Fi. What did not arrive is sent again, so there is no hurry.
+const PROOF_WITHIN: Duration = Duration::from_secs(15);
+
+/// How long a network with half a megabit a second takes for this many bytes.
+pub fn time_for(bytes: usize) -> Duration {
+    Duration::from_millis(bytes as u64 / 64)
+}
 
 #[cfg(test)]
 mod tests {
@@ -158,7 +171,7 @@ mod tests {
                 return asked;
             }
             assert_eq!(pulse.beat(now), Some(Beat::Ask), "{pulse:?}");
-            pulse.asked(now, ANSWER_WITHIN);
+            pulse.asked(now, pulse.answer_within());
             pulse.heard(now);
             pulse.answered();
             asked += 1;
@@ -240,12 +253,21 @@ mod tests {
         let mut pulse = Pulse::new(start);
         pulse.calm(600 * S);
         pulse.sent(start + 300 * S, true);
-        pulse.asked(start + 300 * S, ANSWER_WITHIN);
+        pulse.asked(start + 300 * S, pulse.answer_within());
         // Sending more, or asking again, doesn't give it more time.
         pulse.sent(start + 303 * S, true);
-        pulse.asked(start + 304 * S, ANSWER_WITHIN);
-        assert_eq!(pulse.next(), start + 305 * S);
-        assert_eq!(pulse.beat(start + 305 * S), Some(Beat::Unanswered));
+        pulse.asked(start + 304 * S, pulse.answer_within());
+        assert_eq!(pulse.next(), start + 315 * S);
+        // Someone looks: now it has to hurry.
+        pulse.asked(start + 306 * S, ANSWER_WITHIN);
+        assert_eq!(pulse.beat(start + 310 * S), None);
+        assert_eq!(pulse.beat(start + 311 * S), Some(Beat::Unanswered));
+    }
+
+    #[test]
+    fn the_largest_message_gets_through_weak_wifi() {
+        assert!(time_for(crate::MAX_PICTURE * 4 / 3) <= Pulse { calm: Some(S), ..Pulse::new(Instant::now()) }.answer_within());
+        assert_eq!(Pulse::new(Instant::now()).answer_within(), ANSWER_WITHIN);
     }
 
     #[test]

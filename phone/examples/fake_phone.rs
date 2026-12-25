@@ -34,7 +34,7 @@ use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
 use lumen_kit::sound::{Encoder, Layout};
 use lumen_link::message::{base64, features, Action, Call, CallAction, CallState, Clip, Hello, Kind, Media, MediaAction, Notification, Player, Progress, Role, Status};
-use lumen_link::pulse::{Beat, Pulse, ANSWER_WITHIN};
+use lumen_link::pulse::{Beat, Pulse};
 use lumen_link::{link_key, Hand, Message, PhoneHandshake};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -402,7 +402,7 @@ async fn serve(
             _ = tokio::time::sleep_until(pulse.next().into()) => match pulse.beat(Instant::now()) {
                 Some(Beat::Ask) => {
                     ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
-                    pulse.asked(Instant::now(), ANSWER_WITHIN);
+                    pulse.asked(Instant::now(), pulse.answer_within());
                 }
                 Some(gone) => return Err(format!("the PC is gone: {gone:?}")),
                 None => {}

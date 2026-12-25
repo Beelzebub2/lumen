@@ -15,7 +15,7 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::door::Door;
 use lumen_link::message::{base64, features, page, CallAction, Clip, Kind, Look, MediaAction, Progress, Role, Wants};
-use lumen_link::pulse::{Beat, Pulse, ANSWER_WITHIN};
+use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::secure::v2::Transport;
 use lumen_link::{Action, Hand, Hello, LinkError, Message, Notification, PhoneHandshake, Status};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -426,7 +426,7 @@ impl Link<'_> {
                 _ = tokio::time::sleep_until(self.pulse.next().into()) => match self.pulse.beat(Instant::now()) {
                     Some(Beat::Ask) if !core.store.get().link => return Ok(()),
                     // Through a server a late answer is fine, and the silence tells in the end.
-                    Some(Beat::Ask) => self.ask(if remote { REMOTE_SILENT_FOR } else { ANSWER_WITHIN }).await?,
+                    Some(Beat::Ask) => self.ask(if remote { REMOTE_SILENT_FOR } else { self.pulse.answer_within() }).await?,
                     Some(Beat::Unanswered) => return Err("the PC stopped answering".into()),
                     Some(Beat::Silent) => return Err("the PC went quiet".into()),
                     None => {}
@@ -540,7 +540,13 @@ impl Link<'_> {
                 if first {
                     for one in core.link_state_mut(|state| take_unproven(state, &self.pc, Instant::now())) {
                         log::info!("Sending again what did not arrive {} s ago", one.at.elapsed().as_secs());
-                        self.pass(Out { message: one.message, shared: one.shared, to: None }, core).await?;
+                        let before = self.unproven.len();
+                        let passed = self.pass(Out { message: one.message, shared: one.shared, to: None }, core).await;
+                        // Its time runs from the first try, or what never gets through would end one link after another.
+                        for again in &mut self.unproven[before..] {
+                            again.at = one.at;
+                        }
+                        passed?;
                     }
                 }
             }
@@ -740,7 +746,7 @@ impl Link<'_> {
             log::info!("Left out a message that is too large to send");
             return Ok(());
         };
-        let patience = if self.session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT };
+        let patience = if self.session.remote() { REMOTE_SEND_TIMEOUT } else { SEND_TIMEOUT + time_for(frame.len()) };
         match tokio::time::timeout(patience, self.ws.send(Frame::binary(frame))).await {
             Ok(Ok(())) => {
                 self.pulse.sent(Instant::now(), !matches!(message, Message::Ping | Message::Pong));
