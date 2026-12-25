@@ -54,6 +54,8 @@ pub struct Core {
     network_epoch: watch::Sender<u64>,
     /// Counts when this phone may look different: another wallpaper, or one that PCs may now see.
     look_epoch: watch::Sender<u64>,
+    /// Counts when the person opens Lumen, so links whose PC left without a word don't look alive.
+    looked_at_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -165,6 +167,8 @@ pub struct LinkState {
     pub call: Call,
     /// Files sent to "Send to PC" while no PC was linked, and when: the next PC to link gets them, for a while.
     pub shared_files: Option<(Instant, Vec<Offered>)>,
+    /// What was on its way to a PC that turned out to be gone.
+    pub unproven: Vec<crate::link::Unproven>,
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +218,7 @@ pub fn start(files: PathBuf, name: String) {
         lan_changed: watch::channel(0).0,
         network_epoch: watch::channel(0).0,
         look_epoch: watch::channel(0).0,
+        looked_at_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -227,6 +232,7 @@ pub fn start(files: PathBuf, name: String) {
     core.runtime.spawn(crate::remote::revocations(core));
     crate::link::sync_service(core);
     core.on_change(move || crate::widgets::refresh(core));
+    core.on_change(move || crate::control::watch_copies(core));
     crate::widgets::refresh(core);
     log::info!("Core started for {}", core.name);
 }
@@ -304,6 +310,7 @@ impl Core {
                 state.pending_clip = None;
                 state.last_clip_hash = None;
             }
+            state.unproven.retain(|one| one.may_wait(&settings));
         });
         self.settings_changed.send_modify(|count| *count += 1);
         crate::control::refresh(self);
@@ -334,6 +341,15 @@ impl Core {
 
     pub fn look_changed(&self) {
         self.look_epoch.send_modify(|count| *count += 1);
+    }
+
+    pub fn watch_looked_at(&self) -> watch::Receiver<u64> {
+        self.looked_at_epoch.subscribe()
+    }
+
+    /// The person looks at Lumen now.
+    pub fn looked_at(&self) {
+        self.looked_at_epoch.send_modify(|count| *count += 1);
     }
 
     pub fn sharing(&self) -> bool {

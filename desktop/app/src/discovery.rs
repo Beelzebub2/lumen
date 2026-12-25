@@ -3,7 +3,8 @@
 //! Phones announce themselves over mDNS while they share (`_lumen._tcp`). Some networks and firewalls drop
 //! mDNS, so a sweep of this PC's own /24 networks backs it up, and an address can also be typed by hand. Every
 //! phone is confirmed through its `/info` page before it is listed, and checked again every few seconds so
-//! phones that stop sharing drop off the list.
+//! phones that stop sharing drop off the list. A linked phone that says all this on its link is left alone: every
+//! check wakes a phone that sleeps.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -55,12 +56,16 @@ pub struct Phone {
     pub link: bool,
     /// The phone supports pairing over `/link` without screen sharing.
     pub pair: bool,
+    /// Tells one mDNS announcement of this phone from the next: another one means that it came back to the network.
+    /// `None` while mDNS doesn't reach this PC, or for a phone that doesn't say.
+    #[serde(skip)]
+    pub announced: Option<String>,
 }
 
 impl Phone {
     /// One on another network, whose screen comes through a server.
     pub fn away(id: &str, name: &str) -> Phone {
-        Phone { id: id.into(), name: name.into(), address: String::new(), via: Via::Added, live: false, link: true, pair: false }
+        Phone { id: id.into(), name: name.into(), address: String::new(), via: Via::Added, live: false, link: true, pair: false, announced: None }
     }
 }
 
@@ -100,6 +105,7 @@ struct Entry {
     misses: u8,
     /// The mDNS instance this phone was announced as, to match its withdrawal.
     mdns_name: Option<String>,
+    announced: Option<String>,
     /// For a phone added by address: where mDNS or the search last saw it, used if that address stops answering.
     fallback: Option<(SocketAddr, Via)>,
     live: bool,
@@ -119,7 +125,7 @@ enum Miss {
 
 impl Entry {
     fn new(name: String, address: SocketAddr, via: Via, mdns_name: Option<String>) -> Self {
-        Self { name, address, via, misses: 0, mdns_name, fallback: None, live: true, link: false, pair: false }
+        Self { name, address, via, misses: 0, mdns_name, announced: None, fallback: None, live: true, link: false, pair: false }
     }
 
     /// Takes in a new sighting of this phone. Returns true when what the list shows changed.
@@ -184,6 +190,8 @@ pub struct Discovery {
     on_network_change: Arc<dyn Fn() + Send + Sync>,
     client: reqwest::Client,
     phones: Mutex<HashMap<String, Entry>>,
+    /// Phones whose link says whether they are there and share their screen.
+    told_by_link: Mutex<HashSet<String>>,
     revision: AtomicU64,
     searching: AtomicBool,
     probing: AtomicBool,
@@ -200,29 +208,7 @@ impl Discovery {
         notify: Arc<dyn Fn() + Send + Sync>,
         on_network_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Arc<Self> {
-        let client = reqwest::Client::builder()
-            // Phones are on the local network: never go through a proxy, never keep sockets open.
-            .no_proxy()
-            .pool_max_idle_per_host(0)
-            .connect_timeout(Duration::from_millis(700))
-            .timeout(Duration::from_millis(1800))
-            .build()
-            .expect("HTTP client without TLS always builds");
-        let discovery = Arc::new(Self {
-            store,
-            runtime,
-            notify,
-            on_network_change,
-            client,
-            phones: Mutex::new(HashMap::new()),
-            revision: AtomicU64::new(0),
-            searching: AtomicBool::new(false),
-            probing: AtomicBool::new(false),
-            active: AtomicBool::new(true),
-            mdns_restart: Arc::new(Notify::new()),
-            check_wake: Arc::new(Notify::new()),
-            nudge_failures: Mutex::new(0),
-        });
+        let discovery = Arc::new(Self::resting(store, runtime, notify, on_network_change));
         discovery.runtime.spawn(discovery.clone().browse());
         discovery.runtime.spawn(discovery.clone().keep_checking());
         // Probe remembered addresses and send a single-packet UDP discovery query immediately.
@@ -238,6 +224,39 @@ impl Discovery {
         discovery
     }
 
+    /// One that doesn't look for phones yet.
+    fn resting(
+        store: Arc<Store>,
+        runtime: tokio::runtime::Handle,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        on_network_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            // Phones are on the local network: never go through a proxy, never keep sockets open.
+            .no_proxy()
+            .pool_max_idle_per_host(0)
+            .connect_timeout(Duration::from_millis(700))
+            .timeout(Duration::from_millis(1800))
+            .build()
+            .expect("HTTP client without TLS always builds");
+        Self {
+            store,
+            runtime,
+            notify,
+            on_network_change,
+            client,
+            phones: Mutex::new(HashMap::new()),
+            told_by_link: Mutex::new(HashSet::new()),
+            revision: AtomicU64::new(0),
+            searching: AtomicBool::new(false),
+            probing: AtomicBool::new(false),
+            active: AtomicBool::new(true),
+            mdns_restart: Arc::new(Notify::new()),
+            check_wake: Arc::new(Notify::new()),
+            nudge_failures: Mutex::new(0),
+        }
+    }
+
     pub fn phones(&self) -> Vec<Phone> {
         let phones = self.phones.lock().unwrap();
         let mut list: Vec<Phone> = phones
@@ -250,6 +269,7 @@ impl Discovery {
                 live: entry.live,
                 link: entry.link,
                 pair: entry.pair,
+                announced: entry.announced.clone(),
             })
             .collect();
         list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
@@ -276,6 +296,55 @@ impl Discovery {
         (self.notify)();
     }
 
+    /// The link to this phone says whether it shares its screen (`live`), so there is no need to ask it.
+    pub fn told(&self, id: &str, live: bool) {
+        self.told_by_link.lock().unwrap().insert(id.to_string());
+        let changed = self.phones.lock().unwrap().get_mut(id).is_some_and(|entry| {
+            entry.misses = 0;
+            std::mem::replace(&mut entry.live, live) != live
+        });
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// The link to this phone ended: ask it again, starting now.
+    pub fn not_told(&self, id: &str) {
+        if self.told_by_link.lock().unwrap().remove(id) {
+            self.check_wake.notify_one();
+        }
+    }
+
+    fn is_told(&self, id: &str) -> bool {
+        self.told_by_link.lock().unwrap().contains(id)
+    }
+
+    /// Where the phones are that need no asking, so that looking for another one leaves them alone too.
+    fn told_addresses(&self) -> HashSet<SocketAddr> {
+        let told = self.told_by_link.lock().unwrap().clone();
+        let phones = self.phones.lock().unwrap();
+        phones.iter().filter(|(id, _)| told.contains(*id)).map(|(_, entry)| entry.address).collect()
+    }
+
+    /// Notes a phone's mDNS announcement. True when there is no need to look at the phone for it.
+    fn note_announcement(&self, id: &str, instance: &str, stamp: &str, addresses: &[SocketAddr]) -> bool {
+        let told = self.is_told(id);
+        let back = {
+            let mut phones = self.phones.lock().unwrap();
+            let Some(entry) = phones.get_mut(id) else { return false };
+            entry.mdns_name = Some(instance.to_string());
+            if !told || !addresses.contains(&entry.address) {
+                entry.announced = Some(stamp.to_string());
+                return false;
+            }
+            std::mem::replace(&mut entry.announced, Some(stamp.to_string())).as_deref() != Some(stamp)
+        };
+        if back {
+            (self.notify)();
+        }
+        true
+    }
+
     fn is_empty(&self) -> bool {
         self.phones.lock().unwrap().is_empty()
     }
@@ -298,7 +367,8 @@ impl Discovery {
         settings.addresses.iter().any(|address| !listed.contains(address))
     }
 
-    /// Switches between foreground (5 s, all phones) and tray (15 s, saved phones only) discovery checks.
+    /// Switches between foreground (5 s, all phones) and tray (15 s, saved phones only) discovery checks. Neither asks
+    /// phones whose link tells.
     pub fn set_active(&self, active: bool) {
         let was = self.active.swap(active, Ordering::SeqCst);
         if active && !was {
@@ -337,9 +407,10 @@ impl Discovery {
         if addresses.is_empty() {
             return;
         }
+        let told = self.told_addresses();
         let mut probes = JoinSet::new();
         for text in addresses {
-            let Ok(address) = text.parse::<SocketAddr>() else { continue };
+            let Some(address) = text.parse::<SocketAddr>().ok().filter(|address| !told.contains(address)) else { continue };
             let this = Arc::clone(self);
             probes.spawn(async move {
                 let info = this.probe(address).await?;
@@ -354,8 +425,9 @@ impl Discovery {
         let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else { return };
         let _ = socket.set_broadcast(true);
         let mut targets = broadcast_targets();
+        let told = self.told_addresses();
         for text in self.store.known_addresses() {
-            if let Ok(address) = text.parse::<SocketAddr>() {
+            if let Some(address) = text.parse::<SocketAddr>().ok().filter(|address| !told.contains(address)) {
                 let target = SocketAddr::new(address.ip(), lumen_link::DISCOVERY_PORT);
                 if !targets.contains(&target) {
                     targets.push(target);
@@ -374,7 +446,7 @@ impl Discovery {
             let IpAddr::V4(ip) = remote.ip() else { continue };
             let Some((_, port)) = parse_udp_reply(&buf[..len]) else { continue };
             let address = SocketAddr::new(IpAddr::V4(ip), port);
-            if !seen.insert(address) {
+            if told.contains(&address) || !seen.insert(address) {
                 continue;
             }
             let this = Arc::clone(self);
@@ -458,12 +530,21 @@ impl Discovery {
                             let port = service.port;
                             let addresses: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
                             let instance = service.fullname.clone();
+                            let addresses: Vec<SocketAddr> = addresses.into_iter().map(|ip| SocketAddr::new(IpAddr::V4(ip), port)).collect();
+                            let says = |key: &str| service.get_property_val_str(key).map(str::to_string);
+                            let said = says("id").zip(says("n"));
+                            if said.as_ref().is_some_and(|(id, stamp)| self.note_announcement(id, &instance, stamp, &addresses)) {
+                                continue;
+                            }
                             let this = self.clone();
                             self.runtime.spawn(async move {
-                                for ip in addresses {
-                                    let address = SocketAddr::new(IpAddr::V4(ip), port);
+                                for address in addresses {
                                     if let Some(info) = this.probe(address).await {
+                                        let id = info.id.clone();
                                         this.remember(info, address, Via::Nearby, Some(instance));
+                                        if let (Some((said, stamp)), Some(entry)) = (said, this.phones.lock().unwrap().get_mut(&id)) {
+                                            entry.announced = Some(stamp).filter(|_| said == id);
+                                        }
                                         break;
                                     }
                                 }
@@ -478,7 +559,8 @@ impl Discovery {
                                     .find(|(_, entry)| entry.mdns_name.as_deref() == Some(instance.as_str()))
                                     .map(|(id, entry)| (id.clone(), entry.address))
                             };
-                            if let Some((id, address)) = known {
+                            // One that sleeps answers no mDNS; its link knows whether it is there.
+                            if let Some((id, address)) = known.filter(|(id, _)| !self.is_told(id)) {
                                 if self.probe(address).await.is_none() {
                                     self.forget(&id);
                                 }
@@ -540,10 +622,11 @@ impl Discovery {
             }
             let known: Vec<(String, SocketAddr)> = {
                 let saved = self.store.get().phones;
+                let told = self.told_by_link.lock().unwrap().clone();
                 let phones = self.phones.lock().unwrap();
                 phones
                     .iter()
-                    .filter(|(id, _)| active || saved.contains_key(*id))
+                    .filter(|(id, _)| (active || saved.contains_key(*id)) && !told.contains(*id))
                     .map(|(id, entry)| (id.clone(), entry.address))
                     .collect()
             };
@@ -599,9 +682,13 @@ impl Discovery {
     async fn sweep(self: &Arc<Self>, hosts: &[Ipv4Addr], ports: std::ops::RangeInclusive<u16>) {
         let permits = Arc::new(Semaphore::new(SWEEP_PARALLEL));
         let mut probes = JoinSet::new();
+        let told = self.told_addresses();
         for port in ports {
             for ip in hosts {
                 let address = SocketAddr::new(IpAddr::V4(*ip), port);
+                if told.contains(&address) {
+                    continue;
+                }
                 let this = self.clone();
                 let permits = permits.clone();
                 probes.spawn(async move {
@@ -786,6 +873,41 @@ mod tests {
         let mut entry = Entry::new("A7".into(), at("192.168.1.173:8080"), Via::Nearby, None);
         assert_eq!(entry.miss(at("192.168.1.9:8080")), Miss::Wait);
         assert_eq!(entry.misses, 0);
+    }
+
+    #[tokio::test]
+    async fn a_phone_whose_link_tells_is_not_asked() {
+        let store = Arc::new(Store::open_memory_for_test());
+        let changes = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&changes);
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let discovery = Discovery::resting(store, tokio::runtime::Handle::current(), notify, Arc::new(|| {}));
+        let home = [at("192.168.1.20:8080")];
+        let info = Info { app: "lumen".into(), name: "A7".into(), id: "a7".into(), live: false, link: 1, pair: true, port: None };
+        // Not known yet: look at it.
+        assert!(!discovery.note_announcement("a7", "A7._lumen", "one", &home));
+        discovery.remember(info, home[0], Via::Nearby, Some("A7._lumen".into()));
+        assert!(!discovery.note_announcement("a7", "A7._lumen", "one", &home));
+        assert_eq!(discovery.phones()[0].announced.as_deref(), Some("one"));
+
+        discovery.told("a7", true);
+        assert!(discovery.phones()[0].live);
+        assert_eq!(discovery.told_addresses(), HashSet::from(home));
+        // The same announcement again tells nothing, and a new one that the phone came back: the link asks it then.
+        let before = changes.load(Ordering::SeqCst);
+        assert!(discovery.note_announcement("a7", "A7._lumen", "one", &home));
+        assert_eq!(changes.load(Ordering::SeqCst), before);
+        assert!(discovery.note_announcement("a7", "A7._lumen", "two", &home));
+        assert_eq!(changes.load(Ordering::SeqCst), before + 1);
+        assert_eq!(discovery.phones()[0].announced.as_deref(), Some("two"));
+        // It is somewhere else now: look at it.
+        assert!(!discovery.note_announcement("a7", "A7._lumen", "three", &[at("192.168.1.99:8080")]));
+
+        discovery.not_told("a7");
+        assert!(discovery.told_addresses().is_empty());
+        assert!(!discovery.note_announcement("a7", "A7._lumen", "four", &home));
     }
 
     #[test]

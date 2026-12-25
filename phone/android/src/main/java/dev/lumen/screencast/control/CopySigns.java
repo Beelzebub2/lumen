@@ -65,8 +65,11 @@ final class CopySigns {
     /** Whether a word of `text` starts with `word`, or is all of it when `whole`. */
     private static boolean word(String text, String word, boolean whole) {
         if (word.isEmpty()) return false;
+        int at = text.indexOf(word);
+        // Nearly always so. The rest takes far longer, and this runs for every word on what shows on the screen.
+        if (at < 0) return false;
         boolean spaced = spaced(word.codePointAt(0));
-        for (int at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + 1)) {
+        for (; at >= 0; at = text.indexOf(word, at + 1)) {
             int end = at + word.length();
             boolean starts = at == 0 || !Character.isLetter(text.codePointBefore(at));
             boolean ends = !whole || end == text.length() || !Character.isLetter(text.codePointAt(end));

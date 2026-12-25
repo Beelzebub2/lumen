@@ -54,7 +54,9 @@ Decided by the person, enforced where the data starts, and again where it ends:
   and play no sound if asked. The menu's list keeps to the same rules, but does show over a full-screen program, since
   the person opened it.
 - The phone's clipboard is read only on a copy signal or when Lumen opens, with sync on and either a linked PC that
-  wants copies or a saved PC waiting to reconnect. The accessibility service gets no events while clipboard sync is off.
+  wants copies or a saved PC waiting to reconnect; when a PC links again, also once for what was copied in the last five
+  minutes. The accessibility service gets no events while clipboard sync is off, or once no PC has been linked for five
+  minutes.
 - Copied passwords stay put. On the phone, copies an app marks sensitive stay there unless the
   person turns that off. Text a password manager marks as not for clipboard history
   (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is never sent. Nothing
@@ -115,15 +117,35 @@ phone and that PC know the hash. "key" below means that hash.
    A frame that does not open, or comes out of order, ends the connection.
 
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
-it does not know. Each side sends `ping` after 25 seconds of silence (expecting `pong` within 5 seconds) and drops
-the link after 60 seconds without hearing anything. Network changes, wake, and unlock events trigger an immediate
-`ping` probe with a 2-second deadline, and a fresh link from the same PC supersedes any stale connection.
-Through a server these times are longer, because a phone asleep on its battery may answer late: a `ping` after 50
-seconds, a 10-second deadline for a probe, and 115 seconds of silence. A link through a server ends as soon as there is
-one on the local network, and never takes the place of one there.
-Both sides keep the most recent outgoing clipboard copy in memory for up to 5 minutes so copies made during a brief
-disconnect are flushed on reconnect. On Android, `CopyWatch` listens for system clipboard overlays, snackbars, and
-toasts (never status-bar notifications) so clipboard sync continues while Lumen's activity is closed.
+it does not know. Network changes, wake, and unlock events trigger an immediate `ping` probe with a 2-second deadline, and
+a fresh link from the same PC supersedes any stale connection. Both sides keep the most recent outgoing clipboard copy in
+memory for up to 5 minutes so copies made during a brief disconnect are flushed on reconnect.
+
+### Letting the phone sleep
+
+Every packet from the PC wakes a phone that sleeps. So a link with nothing to say stays silent. When both sides list `calm`
+in `hello`, neither asks by the clock (`link/src/pulse.rs`):
+
+- Whoever sends something sends a `ping` with it, at most one every 2 seconds, and expects `pong` within 5 seconds. So a
+  dead link shows as soon as it matters. What was sent but not answered is kept and sent again when the link is back: a
+  copy if nothing was copied since, and what was shared on purpose for 30 seconds.
+- Both ask when someone looks: when Lumen opens on the phone or its window comes to the front on the PC.
+- The announcement over mDNS has a random `n`, another one each time the phone makes it. A new one tells the PC that the
+  phone came back to the network, perhaps without the old connection, so it asks at once.
+- Apart from that the PC asks after 10 minutes of silence, or after 1 minute where it hears no announcement from the
+  phone or has Remote Link for it: such a phone may have left and wait at the server. The phone asks after 5 minutes on a clock that stands still while it sleeps, so that alone never wakes it. While
+  the phone plays the PC's sound it is awake as it is, and both ask after 25 seconds.
+- The phone says `{"type":"live","on":false}` first and whenever it starts or stops sharing its screen, and the PC then
+  leaves its `/info` alone. The PC looks there every 5 to 15 seconds for phones without such a link, each time over a new
+  connection.
+
+With a side that does not list `calm`, both send `ping` after 25 seconds of silence and drop the link after 60 seconds
+without hearing anything, as Lumen 1.11 and earlier do.
+
+Through a server neither side lists `calm`, because the server drops a silent connection. The times are longer there,
+because a phone asleep on its battery may answer late: a `ping` after 50 seconds, a 10-second deadline for a probe, and 115
+seconds of silence. A link through a server ends as soon as there is one on the local network, and never takes the place of
+one there.
 
 ### The data connection
 
@@ -170,6 +192,19 @@ hear, and later updates of Android 16 no longer announce it that way. `CopySigns
 Android speaks. Samsung's phones have their own clipboard instead of the panel. Lumen then opens
 an empty window for a moment, which gets the focus and may read the clipboard. The keyboard and the
 selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
+
+Each accessibility event is made by the app it is about and wakes Lumen, all day long, so `CopyWatch` listens to as little
+as it can. Once Android's panel told of itself after three copies in a row (`PanelTrust`, kept until the next system update),
+it asks only for windows that the system UI opens, so no other app makes events for Lumen at all. It listens to the other
+signs only while the panel shows, because a second copy then opens no new one, and while a copy made before a PC linked
+waits for the phone to be unlocked. If a copy ever turns up without the panel, it goes back to all signs. It listens to
+nothing once no PC has been linked for 5 minutes, and looks at the clipboard once when one links again.
+
+Looking into a window costs far more than an event: Android then keeps a copy of what windows hold for as long as the
+service runs, by having every app report each change on the screen. So `CopyWatch` looks only until it trusts the panel, and
+after each look tells Android to drop that copy (`setCacheEnabled`, Android 13 and later). From then on the event alone rules
+out most windows of the system UI, such as the parts of the notification shade, and for one that could be the panel the time
+stamp of the clipboard tells: if nothing new was copied, `CopyWatch` remembers that this window is something else.
 
 On Android 12 and later the system then shows "Lumen pasted from your clipboard"; on older phones Lumen shows "Copied to"
 with the PC's name. For a copy from a PC, Android 13 and later show a preview; on older phones, and on Samsung's,

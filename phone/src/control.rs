@@ -3,6 +3,7 @@
 //! and left control allowed in Lumen. The same service looks out for copies while clipboard sync is on.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Mutex;
 
 use jni::objects::{JClass, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
@@ -10,12 +11,15 @@ use jni::JNIEnv;
 use serde_json::{json, Value};
 
 use crate::command::{self, Command};
-use crate::core::{self, Core, ToViewer};
+use crate::core::{self, Core, LinkedPc, ToViewer};
 use crate::jvm;
+use crate::store::Settings;
 use crate::ui::{Access, Control};
 
 /// Whether the accessibility service runs.
 static SERVICE: AtomicBool = AtomicBool::new(false);
+/// What that service was told last.
+static WATCHES_FOR: Mutex<Option<Whom>> = Mutex::new(None);
 /// Whether the one app that is shared left the phone's screen: its picture is black until it is back.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -34,6 +38,41 @@ pub fn access() -> (Access, bool) {
     (access, TRIED.load(Ordering::Relaxed))
 }
 
+/// For whom the service looks out for copies, as CopyWatch.java numbers it. Watching costs battery, so it does it only
+/// when a copy has somewhere to go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whom {
+    /// Clipboard sync is off, or there is no PC.
+    Off = 0,
+    /// No PC would get a copy now.
+    Nobody = 1,
+    Linked = 2,
+}
+
+fn whom(settings: &Settings, linked: &[LinkedPc]) -> Whom {
+    if !(settings.link && settings.clipboard) || settings.pcs.is_empty() {
+        Whom::Off
+    } else if linked.iter().any(|pc| pc.wants.clipboard) {
+        Whom::Linked
+    } else {
+        Whom::Nobody
+    }
+}
+
+/// Tells the service for whom to look out for copies, if that changed.
+pub fn watch_copies(core: &Core) {
+    if !SERVICE.load(Ordering::Relaxed) {
+        return;
+    }
+    // Held while telling it, so the last thing it hears is what holds.
+    let mut told = WATCHES_FOR.lock().unwrap();
+    let now = whom(&core.store.get(), &core.state().linked);
+    if *told != Some(now) {
+        *told = Some(now);
+        jvm::call("watchCopies", "(I)V", &[JValue::Int(now as i32)]);
+    }
+}
+
 /// Works out whether PCs may control the phone and tells the viewers if that changed.
 pub fn refresh(core: &Core) {
     let now = match (SERVICE.load(Ordering::Relaxed), core.store.get().control) {
@@ -50,10 +89,7 @@ pub fn refresh(core: &Core) {
         log::info!("Control from PCs: {now:?}");
         core.notify();
     }
-    if now != Control::Setup {
-        let settings = core.store.get();
-        jvm::call("watchCopies", "(Z)V", &[JValue::Bool((settings.link && settings.clipboard) as u8)]);
-    }
+    watch_copies(core);
 }
 
 /// What a viewer is told about control, when its channel opens and on every change.
@@ -131,6 +167,8 @@ fn call_with_text(method: &str, signature: &str, viewer: JValue, text: &str, res
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_controlReady(_env: JNIEnv, _class: JClass, on: jboolean) {
     SERVICE.store(on != 0, Ordering::Relaxed);
+    // A new service knows nothing yet.
+    *WATCHES_FOR.lock().unwrap() = None;
     if let Some(core) = core::get() {
         if on != 0 && core.store.get().hide_control_tip {
             // The next time it stops is news again.
@@ -166,5 +204,27 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_controlNotice(mut env: JNIEn
 extern "system" fn Java_dev_lumen_screencast_Bridge_captureHidden(_env: JNIEnv, _class: JClass, hidden: jboolean) {
     if let Some(core) = core::get() {
         set_hidden(core, hidden != 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_link::message::Wants;
+
+    #[test]
+    fn copies_are_looked_out_for_only_while_a_pc_wants_them() {
+        let mut settings = Settings { link: true, clipboard: true, ..Settings::default() };
+        let pc = |clipboard| LinkedPc { wants: Wants { clipboard, ..Wants::default() }, ..LinkedPc::default() };
+        assert_eq!(whom(&settings, &[]), Whom::Off);
+        crate::gate::add(&mut settings.pcs, "Desk", None, 0);
+        assert_eq!(whom(&settings, &[]), Whom::Nobody);
+        assert_eq!(whom(&settings, &[pc(false)]), Whom::Nobody);
+        assert_eq!(whom(&settings, &[pc(false), pc(true)]), Whom::Linked);
+        settings.clipboard = false;
+        assert_eq!(whom(&settings, &[pc(true)]), Whom::Off);
+        settings.clipboard = true;
+        settings.link = false;
+        assert_eq!(whom(&settings, &[pc(true)]), Whom::Off);
     }
 }

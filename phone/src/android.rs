@@ -243,6 +243,9 @@ impl Phone {
             MainEvent::Resume { .. } => {
                 self.said = None;
                 self.look = crate::link::look();
+                if let Some(core) = crate::core::get() {
+                    core.looked_at();
+                }
                 // Perhaps with an app more, or one fewer: the next drawing reads them again.
                 self.lists_apps = false;
                 self.draw_soon();

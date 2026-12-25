@@ -127,6 +127,7 @@ impl App {
             main.open_tab(tab);
         }
         self.shared.discovery.set_active(true);
+        self.shared.links.look();
         main.show(event_loop);
         // A hidden window gets no paint messages: drawing it here shows it.
         self.draw_main(event_loop);
@@ -730,6 +731,9 @@ impl ApplicationHandler<UserEvent> for App {
                 WindowEvent::HoveredFileCancelled => main.hold(false),
                 WindowEvent::DroppedFile(path) => self.drop_file(id, path),
                 event => {
+                    if event == WindowEvent::Focused(true) {
+                        self.shared.links.look();
+                    }
                     if main.shell.on_event(&event) {
                         main.shell.window.request_redraw();
                     }

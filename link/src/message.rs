@@ -47,11 +47,15 @@ pub mod features {
     pub const DIAL: &str = "dial";
     /// The PC lets the phone be its mouse and keyboard.
     pub const REMOTE: &str = "remote";
+    /// This side asks seldom whether the other is there, and proves at once what it sends (see `crate::pulse`). Between
+    /// two that can, the phone also says on the link whether it is `live`, so the PC need not look.
+    pub const CALM: &str = "calm";
 
     /// Whether `feature` also goes through a server, when the two are on different networks. What uses the data
-    /// connection does not, and a PC takes a mouse and keyboard only from its own network.
+    /// connection does not, and a PC takes a mouse and keyboard only from its own network. A calm link would be dropped by
+    /// the server.
     pub fn goes_far(feature: &str) -> bool {
-        ![FILES, PHOTOS, STORAGE, TEXTS, REMOTE].contains(&feature)
+        ![FILES, PHOTOS, STORAGE, TEXTS, REMOTE, CALM].contains(&feature)
     }
 }
 
@@ -131,6 +135,8 @@ pub enum Message {
     Commands { commands: Vec<Command> },
     /// From the phone: run one of them.
     Run { id: String },
+    /// From a phone that can be `calm`: whether it shares its screen, first and when that changes.
+    Live { on: bool },
     Ping,
     Pong,
     /// A message this side does not know.
@@ -600,6 +606,7 @@ mod tests {
         there_and_back(Message::Remote(Remote::Move { dx: 1.5, dy: -2.0 }), r#"{"type":"remote","do":"move","dx":1.5,"dy":-2.0}"#);
         there_and_back(Message::Remote(Remote::Key { key: "c".into(), with: vec!["ctrl".into()] }), r#"{"type":"remote","do":"key","key":"c","with":["ctrl"]}"#);
         there_and_back(Message::TextsChanged, r#"{"type":"texts-changed"}"#);
+        there_and_back(Message::Live { on: false }, r#"{"type":"live","on":false}"#);
     }
 
     #[test]

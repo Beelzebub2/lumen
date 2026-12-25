@@ -184,7 +184,7 @@ impl Settings {
             (self.calls, CALLS),
             (self.calls, DIAL),
         ];
-        let always = [NOTIFICATIONS, CLIPBOARD, PICTURES, STATUS, AWAY];
+        let always = [NOTIFICATIONS, CLIPBOARD, PICTURES, STATUS, AWAY, CALM];
         always.into_iter().chain(optional.into_iter().filter(|(on, _)| *on).map(|(_, feature)| feature)).collect()
     }
 

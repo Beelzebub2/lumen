@@ -18,12 +18,15 @@
 //! that folder. With FAKE_PHONE_ART set to a folder, it plays another script, with every kind of notification: a chat with
 //! a photo, a call in an app, a download and more, and then someone calls the phone itself. It takes the pictures from
 //! there: chat.png, files.png and so on for the apps, and avatar.png, photo.jpg, caller.png and cover.png.
+//! FAKE_PHONE_ADDRESS is where it listens, 127.0.0.1 unless set. With FAKE_PHONE_OLD set, it asks after the PC
+//! by the clock, as phones did before `features::CALM`. With FAKE_PHONE_ASLEEP set, it never asks by itself, like a phone in
+//! a pocket.
 //!
 //! cargo run -p lumen-phone --example fake_phone -- <port> <phone id> <the PC's saved key: 64 hex> [name]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen::data;
@@ -31,6 +34,7 @@ use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
 use lumen_kit::sound::{Encoder, Layout};
 use lumen_link::message::{base64, features, Action, Call, CallAction, CallState, Clip, Hello, Kind, Media, MediaAction, Notification, Player, Progress, Role, Status};
+use lumen_link::pulse::{Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::{link_key, Hand, Message, PhoneHandshake};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -64,8 +68,9 @@ async fn main() {
         }
     });
     let song = Arc::new(Mutex::new(Song { track: 0, playing: false }));
-    let listener = TcpListener::bind(("127.0.0.1", port.parse::<u16>().expect("a port"))).await.expect("bind");
-    println!("fake phone {id} ({name}) on 127.0.0.1:{port}");
+    let address = std::env::var("FAKE_PHONE_ADDRESS").unwrap_or_else(|_| "127.0.0.1".into());
+    let listener = TcpListener::bind((address.as_str(), port.parse::<u16>().expect("a port"))).await.expect("bind");
+    println!("fake phone {id} ({name}) on {address}:{port}");
     loop {
         let (stream, _) = listener.accept().await.expect("accept");
         let (id, name, phone, song, typed) = (id.clone(), name.clone(), Arc::clone(&phone), Arc::clone(&song), typed.subscribe());
@@ -185,6 +190,10 @@ async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: 
     Ok(())
 }
 
+fn is_live() -> bool {
+    std::env::var_os("FAKE_PHONE_LIVE").is_some() || std::env::var_os("FAKE_PHONE_SCREEN").is_some()
+}
+
 async fn serve(
     mut stream: TcpStream,
     id: &str,
@@ -200,7 +209,7 @@ async fn serve(
     if line.starts_with("GET /info") {
         let mut buffer = vec![0u8; 4096];
         let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
-        let live = std::env::var_os("FAKE_PHONE_LIVE").is_some() || std::env::var_os("FAKE_PHONE_SCREEN").is_some();
+        let live = is_live();
         let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":{live},"link":1}}"#);
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
@@ -277,6 +286,11 @@ async fn serve(
     if picture.is_some() {
         features.push(features::PICTURES.into());
     }
+    let calm = std::env::var_os("FAKE_PHONE_OLD").is_none();
+    if calm {
+        features.push(features::CALM.into());
+    }
+    let asleep = std::env::var_os("FAKE_PHONE_ASLEEP").is_some();
     let script: Vec<(u64, Message)> = vec![
         (
             0,
@@ -315,14 +329,22 @@ async fn serve(
     let start = tokio::time::Instant::now();
     let mut script = script.into_iter().peekable();
     let (mut packets, mut size) = (0u32, 0usize);
-    let mut ping = tokio::time::interval(Duration::from_secs(20));
+    let mut pulse = Pulse::new(Instant::now());
     loop {
         let next_at = script.peek().map(|(at, _)| start + Duration::from_secs(*at)).unwrap_or(start + Duration::from_secs(86_400));
         tokio::select! {
-            frame = ws.next() => match frame {
+            frame = ws.next() => match frame.inspect(|_| pulse.heard(Instant::now())) {
                 Some(Ok(Frame::Binary(bytes))) => match session.open(&bytes) {
                     Ok(Message::Ping) => {
                         ws.send(Frame::binary(session.seal(&Message::Pong))).await.map_err(|error| error.to_string())?;
+                        pulse.sent(Instant::now(), false);
+                    }
+                    Ok(Message::Pong) => pulse.answered(),
+                    Ok(Message::Hello(hello)) if calm && hello.can(features::CALM) => {
+                        println!("from PC: {hello:?}");
+                        pulse.calm(if asleep { Duration::from_secs(86_400) } else { lumen_link::PHONE_CALM_FOR });
+                        let live = Message::Live { on: is_live() };
+                        ws.send(Frame::binary(session.seal(&live))).await.map_err(|error| error.to_string())?;
                     }
                     Ok(Message::Sound { data, .. }) => {
                         packets += 1;
@@ -370,13 +392,20 @@ async fn serve(
                     message => println!("to PC: {message:?}"),
                 }
                 ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+                pulse.sent(Instant::now(), true);
             }
             Ok(message) = typed.recv() => {
                 println!("to PC: {message:?}");
                 ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+                pulse.sent(Instant::now(), true);
             }
-            _ = ping.tick() => {
-                ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
+            _ = tokio::time::sleep_until(pulse.next().into()) => match pulse.beat(Instant::now()) {
+                Some(Beat::Ask) => {
+                    ws.send(Frame::binary(session.seal(&Message::Ping))).await.map_err(|error| error.to_string())?;
+                    pulse.asked(Instant::now(), ANSWER_WITHIN);
+                }
+                Some(gone) => return Err(format!("the PC is gone: {gone:?}")),
+                None => {}
             }
         }
     }

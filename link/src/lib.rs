@@ -1,11 +1,12 @@
 //! How a Lumen phone and a Lumen PC keep in touch once the phone has saved the PC: what they say to each other
-//! (`message`), what goes over a connection of its own because it is large or asked for (`data`), and how they prove
-//! who they are and keep it private (`secure`). Both apps use this crate, so the two sides cannot drift apart. The
-//! design is in `docs/link.md`.
+//! (`message`), what goes over a connection of its own because it is large or asked for (`data`), how they prove who
+//! they are and keep it private (`secure`), and when they ask whether the other is still there (`pulse`). Both apps use
+//! this crate, so the two sides cannot drift apart. The design is in `docs/link.md`.
 
 pub mod data;
 pub mod door;
 pub mod message;
+pub mod pulse;
 pub mod secure;
 pub mod relay;
 pub mod remote;
@@ -31,6 +32,15 @@ pub const PING_AFTER: std::time::Duration = std::time::Duration::from_secs(25);
 pub const PONG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// …and drops the link after this long without hearing anything.
 pub const SILENT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a link may be silent before the PC asks, when both sides can be calm (see `pulse`) and the PC hears the phone
+/// come back to the network…
+pub const CALM_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+/// …how long when it can't hear that, because the network keeps announcements from it…
+pub const CALM_UNHEARD_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// …and how long before the phone asks. Its clock for this stands still while it sleeps, so this wakes no phone. It is
+/// how a phone in use learns that its PC left without a word.
+pub const PHONE_CALM_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The largest message either side accepts, after decryption.
 pub const MAX_MESSAGE: usize = 1 << 20;

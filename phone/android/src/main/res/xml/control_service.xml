@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Lumen's control service listens to no accessibility events, except while clipboard sync is on: CopyWatch then asks
+<!-- Lumen's control service listens to no accessibility events, except while a PC could get copies: CopyWatch then asks
      for the few that tell of a copy. It performs gestures, global actions (Back, Home, Recents) and reads the text box
      that has focus, so typing from the PC lands in it. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
