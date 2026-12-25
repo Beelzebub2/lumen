@@ -16,11 +16,19 @@
     <string name="control_service_description">Lets the PC that shows this phone in Lumen tap, swipe, type and press the volume and navigation buttons. That works only while you share your screen and allow control in the Lumen app. To type, it reads the text box you type into.\n\nIf you turn on clipboard sync in the Lumen app, it also notices when you copy something, by button names and short messages such as “Copied”, and sends the copy to your linked PCs. It keeps nothing.</string>
 
     <string name="open_accessibility">Open Settings, then Accessibility, and turn on Lumen.</string>
+    <!-- Shown over Android's settings for a few seconds. -->
+    <string name="access_hint">Find Lumen under Downloaded apps, tap it and turn it on.</string>
+    <string name="access_hint_samsung">Tap Lumen and turn it on. It is under Installed apps.</string>
+    <string name="access_hint_again">Tap Lumen, turn it off, then on again.</string>
+    <string name="access_channel_name">Accessibility access</string>
+    <string name="access_channel_description">Shown when an update of Lumen turned off control from your PC</string>
+    <string name="access_title">Turn control from your PC back on</string>
+    <string name="access_text">Android turned it off in the update. Tap to see how.</string>
     <string name="open_app_info">Open Settings, then Apps, then Lumen.</string>
     <string name="pick_screenshots">Choose the Screenshots folder inside DCIM or Pictures on this phone.</string>
     <string name="no_folder_picker">Android could not open the folder picker.</string>
 
-    <string name="link_copied">Link copied</string>
+    <string name="copied">Copied</string>
     <string name="link_send">Send link to your PC</string>
     <string name="link_subject">Watch my phone screen</string>
     <string name="link_text">Open %1$s in your browser and enter PIN %2$s</string>

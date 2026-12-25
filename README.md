@@ -75,7 +75,7 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
 
-To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then turn on Lumen in the Accessibility settings that open. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
+To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps Lumen shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
@@ -152,9 +152,9 @@ This needs a secure page, so a browser can only do it when the viewer is opened 
 
 The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and Recents buttons. This uses an Android accessibility service, so it is off until you turn it on:
 
-1. In Lumen on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. Android's Accessibility settings open.
-2. Choose **Lumen** (on some phones it is under **Installed apps** or **Downloaded apps**) and turn it on.
-3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again.
+1. In Lumen on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. Lumen shows what to tap, with pictures, and a button that opens Android's Accessibility settings.
+2. Choose **Lumen** (under **Installed apps** on a Samsung, **Downloaded apps** on most others), turn it on and tap **Allow**. Lumen then comes back by itself.
+3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again. The menu is there only after Android has refused once.
 
 The **Allow control** switch on the same page turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
 
@@ -168,6 +168,24 @@ In the viewer (the desktop app or a browser), the pointer button in the toolbar 
 - As with the phone's own buttons, the first volume press may only show Android's volume panel.
 
 Lumen's accessibility service reads only the text box you type into, and only while you type from the PC. It keeps nothing.
+
+#### Keep control on after updates
+
+Android keeps the accessibility service on when an app updates, but some phones turn it off, or leave it on without starting it. Lumen notices either, and tells you with a notification and a card on its home screen that lead to the switch.
+
+It can also turn it back on by itself, once you give it a permission that Android only lets a PC give:
+
+1. On the phone, turn on **USB debugging**: in Android's settings, open **About phone** (on a Samsung, then **Software information**), tap **Build number** seven times, and look in **Developer options**.
+2. Connect the phone to the PC with a cable and allow USB debugging on the phone.
+3. On the PC, with `adb` from Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), run:
+
+   ```sh
+   adb shell pm grant dev.lumen.screencast android.permission.WRITE_SECURE_SETTINGS
+   ```
+
+4. Turn USB debugging off again. The permission stays, also after updates, until you remove Lumen.
+
+Lumen shows the same steps under **Settings > Control from your PC > Stay on after updates**. The permission lets an app change Android's protected settings; Lumen uses it only for the switch of its own accessibility service, when you tap **Turn on** or after an update, and never turns it on again by itself after you turned it off. To take it back, run the command with `revoke` in place of `grant`. Some phones refuse the command until another developer option is on, such as **USB debugging (Security settings)** on a Xiaomi.
 
 ### Record the phone's screen
 

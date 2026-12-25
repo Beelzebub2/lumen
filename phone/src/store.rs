@@ -90,6 +90,8 @@ pub struct Settings {
     pub hide_notification_tip: bool,
     pub hide_screenshot_tip: bool,
     pub hide_clipboard_tip: bool,
+    /// Whether the person closed the home screen's word that control stopped. It is back once control has run again.
+    pub hide_control_tip: bool,
     /// Battery and Do Not Disturb.
     pub status: bool,
     /// Whether a PC may make this phone ring to find it.
@@ -143,6 +145,7 @@ impl Default for Settings {
             hide_notification_tip: false,
             hide_screenshot_tip: false,
             hide_clipboard_tip: false,
+            hide_control_tip: false,
             status: true,
             ring: true,
             speaker: true,
@@ -179,6 +182,11 @@ impl Settings {
         ];
         let always = [NOTIFICATIONS, CLIPBOARD, PICTURES, STATUS];
         always.into_iter().chain(optional.into_iter().filter(|(on, _)| *on).map(|(_, feature)| feature)).collect()
+    }
+
+    /// Whether something that is on needs Lumen's accessibility service.
+    pub fn uses_control(&self) -> bool {
+        self.control || (self.link && self.clipboard)
     }
 
     /// Also checked when an automatic copy leaves the reconnect queue.

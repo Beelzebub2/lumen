@@ -9,7 +9,7 @@ use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
 use lumen_kit::ui::{brand, theme};
 
-use super::{change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Need, Screen, Shortcut, Update, View, GAP, ROUND};
+use super::{access, change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Need, Screen, Shortcut, Update, View, GAP, ROUND};
 use crate::store::{Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -39,12 +39,14 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
             match screen {
                 Screen::Settings => root(ui, &page, nav, view, now),
                 Screen::Sharing => sharing(ui, &page, view, &mut action),
-                Screen::Control => control(ui, &page, view, &mut action),
+                Screen::Control => control(ui, &page, nav, view, now, &mut action),
+                Screen::Access => access::page(ui, &page, nav, view, now, &mut action),
+                Screen::KeepAccess => access::keep(ui, &page, view, &mut action),
                 Screen::Pcs => pcs::page(ui, &page, nav, view, &mut action),
                 Screen::Link => link(ui, &page, nav, view, now, &mut action),
                 Screen::Notifications => notifications(ui, &page, nav, view, now, &mut action),
                 Screen::Apps => apps(ui, &page, nav, view, &mut action),
-                Screen::Clipboard => clipboard(ui, &page, view, &mut action),
+                Screen::Clipboard => clipboard(ui, &page, nav, view, now, &mut action),
                 Screen::Files => files(ui, &page, view, &mut action),
                 Screen::Texts => texts(ui, &page, view, &mut action),
                 Screen::Shortcuts => shortcuts(ui, &page, view, &mut action),
@@ -78,6 +80,8 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Home | Screen::Settings | Screen::About => "",
         Screen::Sharing => "How this phone's picture and sound go to your PC.",
         Screen::Control => "Use this phone from the Lumen window on your PC.",
+        Screen::Access => "Android's switch that lets your PC control this phone, and sends copies right away.",
+        Screen::KeepAccess => "One command from a PC lets Lumen turn its access back on by itself.",
         Screen::Pcs => "Saved PCs connect without the PIN.",
         Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
         Screen::Notifications => "Read and answer them on your PC.",
@@ -118,7 +122,7 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     if card.link(ui, "sharing", &icons::PRESENT, "Screen sharing", &sharing_summary(&view.settings)) {
         nav.open(Screen::Sharing, now);
     }
-    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view.control)) {
+    if card.link(ui, "control", &icons::POINTER, "Control from your PC", control_summary(view)) {
         nav.open(Screen::Control, now);
     }
     card.end(ui);
@@ -170,14 +174,14 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     }
 }
 
-fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+fn control(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     if view.control == Control::Setup {
-        let detail = "Click, scroll, type and change the volume from the Lumen window on your PC. Turn on Lumen in Android's Accessibility settings first.";
-        if entry(ui, &mut card, "setup", (&icons::POINTER, true), "Let your PC control this phone", detail, &[(None, "Set up", Kind::Primary)]).1.is_some() {
-            *action = Some(Action::Accessibility);
+        let detail = "Click, scroll, type and change the volume from the Lumen window on your PC. Android has to allow it first.";
+        let (title, detail, label) = access::trouble(view.access).unwrap_or(("Let your PC control this phone", detail, "Set up"));
+        if entry(ui, &mut card, "setup", (&icons::POINTER, true), title, detail, &[(None, label, Kind::Primary)]).1.is_some() {
+            access::turn_on(nav, view, now, action);
         }
-        restricted(ui, &mut card, view, action);
     } else {
         let detail = "PCs that watch this phone can click, scroll, type and change the volume.";
         if let Some(on) = card.icon(&icons::POINTER, view.control == Control::On).switch(ui, "control", "Allow control", detail, view.settings.control, true) {
@@ -186,13 +190,14 @@ fn control(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         if card.icon(&icons::SHIELD, false).button(ui, "accessibility", "Accessibility access", "Lumen is on in Android's Accessibility settings.", "Manage", true) {
             *action = Some(Action::Accessibility);
         }
+        access::keeps(ui, &mut card, nav, view, now);
     }
     card.end(ui);
     page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and no other.", theme::FAINT);
 }
 
-/// What to do when Android keeps the Accessibility setting shut, under the row that opens it.
-pub fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
+/// What to do when Android keeps a permission shut, under the row that asks for it.
+fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
     if !view.restricted_settings {
         return;
     }
@@ -388,7 +393,7 @@ fn picture(ui: &Ui, nav: &mut Nav, app: &str, icon: Option<&Arc<ColorImage>>) ->
     Some(id)
 }
 
-fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
+fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
     let detail = "What you copy here goes to your linked PCs, and what you copy on them comes here: text and pictures.";
@@ -398,11 +403,11 @@ fn clipboard(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     let enabled = settings.link && settings.clipboard;
     let setup = enabled && view.control == Control::Setup;
     if setup {
-        let detail = "Android hides the clipboard from apps in the background. Turn on Lumen in its Accessibility settings to send copies as you make them.";
-        if entry(ui, &mut card, "copies", (&icons::CLIPBOARD, true), "Send copies right away", detail, &[(None, "Set up", Kind::Primary)]).1.is_some() {
-            *action = Some(Action::Accessibility);
+        let detail = "Android hides the clipboard from apps in the background. With accessibility access, Lumen sends copies as you make them.";
+        let label = access::trouble(view.access).map_or("Set up", |(_, _, label)| label);
+        if entry(ui, &mut card, "copies", (&icons::CLIPBOARD, true), "Send copies right away", detail, &[(None, label, Kind::Primary)]).1.is_some() {
+            access::turn_on(nav, view, now, action);
         }
-        restricted(ui, &mut card, view, action);
     }
     let detail = "Passwords and codes that apps mark sensitive stay on this phone.";
     if let Some(on) = card.icon(&icons::SHIELD, false).switch(ui, "sensitive", "Keep sensitive copies here", detail, settings.clipboard_skip_sensitive, enabled) {
@@ -575,8 +580,9 @@ fn sharing_summary(settings: &Settings) -> String {
     format!("{} · {} fps · up to {} Mbps{sound}", settings.resolution.label(), settings.fps, settings.bitrate_mbps)
 }
 
-fn control_summary(control: Control) -> &'static str {
-    match control {
+fn control_summary(view: &View) -> &'static str {
+    match view.control {
+        Control::Setup if view.lost_control() => "Needs your permission",
         Control::Setup => "Not set up",
         Control::Off => "Off",
         Control::On => "On",

@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.widget.Toast;
+import dev.lumen.screencast.control.ControlAccess;
 import dev.lumen.screencast.remote.RemoteActivity;
 import android.view.View;
 import android.view.Window;
@@ -62,6 +63,17 @@ public class LumenActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, LumenActivity::back);
         }
+        if (savedInstanceState == null) follow(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        follow(intent);
+    }
+
+    private static void follow(Intent intent) {
+        if (intent != null && ControlAccess.SHOW.equals(intent.getAction())) showAccess();
     }
 
     @Override
@@ -72,6 +84,7 @@ public class LumenActivity extends NativeActivity {
         PhoneLink.reportStatus();
         // The person may come from Android's settings.
         Bridge.accessChanged();
+        ControlAccess.look();
         confirmUpdate();
     }
 
@@ -198,6 +211,9 @@ public class LumenActivity extends NativeActivity {
 
     /** Back was pressed or swiped. */
     private static native void back();
+
+    /** Opens the page about Lumen's accessibility service. */
+    private static native void showAccess();
 
     /** The space the system bars, the display cutout and the keyboard take at each edge, in pixels. */
     private static native void setInsets(int left, int top, int right, int bottom);
