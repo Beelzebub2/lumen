@@ -8,13 +8,15 @@ use std::time::Duration;
 use lumen_kit::sound::{Player, BLOCK_FRAMES, CHANNELS, RATE};
 use ndk_sys as ffi;
 
+use crate::shape::{to_int16, Samples, Shape};
+
 type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
 type Failed = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What to play, and how much of it Android takes at a time.
 pub struct Wanted {
-    /// 2, 6 (5.1) or 8 (7.1), in the order of `lumen_kit::sound::Frame`.
-    pub channels: usize,
+    /// 2, 6 (5.1) or 8 (7.1) channels, in the order of `lumen_kit::sound::Frame`.
+    pub shape: Shape,
     pub rate: u32,
     /// Frames for each call of `fill`.
     pub block: usize,
@@ -25,7 +27,9 @@ pub struct Wanted {
 }
 
 struct Callbacks {
-    channels: usize,
+    shape: Shape,
+    /// What `fill` provided, for an output that does not take floats.
+    floats: Vec<f32>,
     /// Only called by AAudio's audio thread.
     fill: Fill,
     /// Called by a thread of its own when the stream breaks.
@@ -137,12 +141,17 @@ impl AudioOut {
         unsafe {
             let mut builder = std::ptr::null_mut();
             check(ffi::AAudio_createStreamBuilder(&mut builder))?;
-            let placed = place_channels(builder, wanted.channels);
+            let Shape { channels, samples } = wanted.shape;
+            let placed = place_channels(builder, channels);
             ffi::AAudioStreamBuilder_setDirection(builder, ffi::AAUDIO_DIRECTION_OUTPUT as i32);
-            ffi::AAudioStreamBuilder_setFormat(builder, ffi::AAUDIO_FORMAT_PCM_FLOAT as i32);
+            let format = match samples {
+                Samples::Float => ffi::AAUDIO_FORMAT_PCM_FLOAT,
+                Samples::Int16 => ffi::AAUDIO_FORMAT_PCM_I16,
+            };
+            ffi::AAudioStreamBuilder_setFormat(builder, format as i32);
             ffi::AAudioStreamBuilder_setSampleRate(builder, wanted.rate as i32);
             ffi::AAudioStreamBuilder_setSharingMode(builder, ffi::AAUDIO_SHARING_MODE_SHARED as i32);
-            let stereo = wanted.channels == CHANNELS;
+            let stereo = channels == CHANNELS;
             if stereo && wanted.direct {
                 ffi::AAudioStreamBuilder_setPerformanceMode(builder, ffi::AAUDIO_PERFORMANCE_MODE_LOW_LATENCY as i32);
             }
@@ -159,7 +168,9 @@ impl AudioOut {
             }
             // Left to itself, Android takes up to 80 ms at once.
             ffi::AAudioStreamBuilder_setFramesPerDataCallback(builder, wanted.block as i32);
-            let callbacks = Box::into_raw(Box::new(Callbacks { channels: wanted.channels, fill, failed }));
+            // Room for a whole block, so the audio thread never has to ask for memory.
+            let floats = if samples == Samples::Float { Vec::new() } else { vec![0.0; wanted.block * channels] };
+            let callbacks = Box::into_raw(Box::new(Callbacks { shape: wanted.shape, floats, fill, failed }));
             ffi::AAudioStreamBuilder_setDataCallback(builder, Some(fill_buffer), callbacks.cast());
             ffi::AAudioStreamBuilder_setErrorCallback(builder, Some(stream_failed), callbacks.cast());
             let mut stream = std::ptr::null_mut();
@@ -180,7 +191,7 @@ impl AudioOut {
             ffi::AAudioStream_setBufferSizeInFrames(stream, wanted.buffer as i32);
             out.resume()?;
             let (rate, buffered) = (ffi::AAudioStream_getSampleRate(stream), ffi::AAudioStream_getBufferSizeInFrames(stream));
-            log::info!("Playing {} channels at {rate} Hz, {buffered} frames buffered", wanted.channels);
+            log::info!("Playing {channels} channels ({samples:?}) at {rate} Hz, {buffered} frames buffered");
             Ok(out)
         }
     }
@@ -330,11 +341,20 @@ fn describe(result: ffi::aaudio_result_t) -> String {
 }
 
 unsafe extern "C" fn fill_buffer(_: *mut ffi::AAudioStream, user: *mut c_void, data: *mut c_void, frames: i32) -> i32 {
-    let callbacks = user.cast::<Callbacks>();
-    // SAFETY: AAudio hands over a buffer of `frames` frames in the format asked for.
-    let out = std::slice::from_raw_parts_mut(data.cast::<f32>(), frames.max(0) as usize * (*callbacks).channels);
-    let fill = &mut (*callbacks).fill;
-    fill(out);
+    // SAFETY: AAudio hands over a buffer of `frames` frames in the format asked for. Only this thread uses `floats`
+    // and `fill`.
+    let floats = &mut *(&raw mut (*user.cast::<Callbacks>()).floats);
+    let fill = &mut *(&raw mut (*user.cast::<Callbacks>()).fill);
+    let Shape { channels, samples } = (*user.cast::<Callbacks>()).shape;
+    let count = frames.max(0) as usize * channels;
+    match samples {
+        Samples::Float => fill(std::slice::from_raw_parts_mut(data.cast::<f32>(), count)),
+        Samples::Int16 => {
+            floats.resize(count, 0.0);
+            fill(floats);
+            to_int16(floats, std::slice::from_raw_parts_mut(data.cast::<i16>(), count));
+        }
+    }
     ffi::AAUDIO_CALLBACK_RESULT_CONTINUE as i32
 }
 

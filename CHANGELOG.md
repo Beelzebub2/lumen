@@ -11,6 +11,8 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Fixed
 
 - Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
+- The PC's 5.1 and 7.1 sound keeps all its channels on a phone's HDMI or USB output that takes them with 16 bits only. Lumen mixed it to stereo there. 5.1 also plays on an output that has 7.1 but not 5.1.
+- On Linux, the phone plays the channels of programs that have more than 7.1, such as the ones above you in 7.1.4. They were left out.
 
 ## [1.10.0] - 2026-12-24
 

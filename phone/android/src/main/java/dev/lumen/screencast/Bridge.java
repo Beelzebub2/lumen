@@ -543,23 +543,31 @@ public final class Bridge {
         SpeakerService.awake(on);
     }
 
-    /** Whether Android can place 5.1 (6 channels) or 7.1 (8) around the listener on what the phone plays on now. */
-    static boolean placesSurround(int channels) {
+    /**
+     * How Android takes 5.1 (6 channels) or 7.1 (8) on what the phone plays on now: ENCODING_PCM_FLOAT,
+     * ENCODING_PCM_16BIT, or ENCODING_INVALID when it can't place them around the listener.
+     */
+    static int surroundEncoding(int channels) {
         // Before Android 12L libLumen.so can't tell Android which channel is which.
-        if (Build.VERSION.SDK_INT < 32) return false;
+        if (Build.VERSION.SDK_INT < 32) return AudioFormat.ENCODING_INVALID;
         AudioAttributes attributes = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build();
-        AudioFormat format = new AudioFormat.Builder()
+        AudioFormat.Builder format = new AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
             .setSampleRate(48000)
-            .setChannelMask(channels == 8 ? AudioFormat.CHANNEL_OUT_7POINT1_SURROUND : AudioFormat.CHANNEL_OUT_5POINT1)
-            .build();
+            .setChannelMask(channels == 8 ? AudioFormat.CHANNEL_OUT_7POINT1_SURROUND : AudioFormat.CHANNEL_OUT_5POINT1);
         Spatializer spatializer = context.getSystemService(AudioManager.class).getSpatializer();
-        if (spatializer.isAvailable() && spatializer.isEnabled() && spatializer.canBeSpatialized(attributes, format)) return true;
-        // An HDMI or USB output that takes these channels as they are.
-        return AudioTrack.isDirectPlaybackSupported(format, attributes);
+        if (spatializer.isAvailable() && spatializer.isEnabled() && spatializer.canBeSpatialized(attributes, format.build())) {
+            return AudioFormat.ENCODING_PCM_FLOAT;
+        }
+        // An HDMI or USB output that takes these channels as they are. Android says no to floats where there are only
+        // 16 bits, though it takes the same channels then.
+        for (int encoding : new int[] { AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_16BIT }) {
+            if (AudioTrack.isDirectPlaybackSupported(format.setEncoding(encoding).build(), attributes)) return encoding;
+        }
+        return AudioFormat.ENCODING_INVALID;
     }
 
     /** Asks a linked PC for its sound, for a tap on a widget. Null when it is on its way, else why it can't play. */
