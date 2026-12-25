@@ -6,6 +6,7 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ### Added
 
+- Once a PC is saved, the phone's home screen offers to share the clipboard. **Turn on** starts it and opens Android's Accessibility settings, where Lumen's switch lets copies go out as you make them. It works with the keyboard you already use, such as Gboard or Samsung's. Before, both steps were in **Settings > Clipboard** only.
 - Lumen draws the phone's notifications itself, on cards in its own style in a corner of the screen: with who a message is from, the photo it shows, its buttons and a reply box. They don't take the keyboard from what you are doing. The ones you missed are on the **Notifications** page and in the menu at Lumen's icon, not in Windows' notification center. Under **Notifications > Options** in the desktop app you choose the corner and how long they stay, or go back to Windows' own. While the PC is locked, Do not disturb is on or a screen reader runs, Windows' own are used by themselves. On Linux your desktop's own notifications stay the usual ones; under X11 you can switch to Lumen's.
 - Calls in apps and alarms show on the PC while they ring, to take or stop from there. So do calls to the phone's own number, now without **Texts and calls** too; with it, you can also silence them.
 - What goes on on the phone, such as a download, a timer, directions or a call, shows in the menu at Lumen's icon, with its buttons and how far along it is. What plays on the phone is there too.
@@ -22,6 +23,9 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 ### Fixed
 
 - Fewer dropouts in the phone's sound on the PC, and in the PC's sound on the phone, when the network delivers unevenly.
+- On Android 13 and later, copies made with a button Lumen does not know reach the PC right away too. Lumen now notices the panel Android shows after a copy. Before, it waited for the message that comes with it, which Android 14 can send too early to hear and later updates of Android 16 send in another way, so such copies waited until you opened Lumen. Samsung's phones have no such panel.
+- A copy is no longer lost when the phone is busy for more than a second just after it.
+- Copies reach the PC right away on phones set to any language Android speaks. In 39 of Android's 86 translations, among them Latin American Spanish, Croatian, Persian, Bengali, Urdu, Tamil and Filipino, Lumen did not understand the message that something was copied, so copies made with an app's own button often waited until you opened Lumen.
 - The PC's 5.1 and 7.1 sound keeps all its channels on a phone's HDMI or USB output that takes them with 16 bits only. Lumen mixed it to stereo there. 5.1 also plays on an output that has 7.1 but not 5.1.
 - On Linux, the phone plays the channels of programs that have more than 7.1, such as the ones above you in 7.1.4. They were left out.
 

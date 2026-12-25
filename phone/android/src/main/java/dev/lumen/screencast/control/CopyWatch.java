@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
 import android.graphics.PixelFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -13,6 +14,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.WindowManager.LayoutParams;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import dev.lumen.screencast.Bridge;
 import dev.lumen.screencast.PhoneLink;
 
@@ -27,12 +30,18 @@ final class CopyWatch {
 
     private static final String TAG = "LumenCopies";
     private static final int EVENTS = AccessibilityEvent.TYPE_VIEW_CLICKED | AccessibilityEvent.TYPE_ANNOUNCEMENT
-        | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        | AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        // Android shows a panel after each copy since 13.
+        | (Build.VERSION.SDK_INT >= 33 ? AccessibilityEvent.TYPE_WINDOWS_CHANGED : 0);
+    /** That panel, whatever the phone's language. */
+    private static final String PANEL = "com.android.systemui:id/clipboard_ui";
+    private static final int NO_WINDOW = -1;
     /** One copy gives several signs, and the first can come before the clipboard changed. */
     private static final long SETTLE_MS = 120;
     private static final long RETRY_MS = 280;
     private static final long ECHO_GUARD_MS = 350;
-    private static final long GIVE_UP_MS = 1_000;
+    /** A busy phone takes its time to hand over the focus, and giving up loses the copy. */
+    private static final long GIVE_UP_MS = 3_000;
     private static final LayoutParams OVERLAY_PARAMS = createOverlayParams();
 
     private final AccessibilityService service;
@@ -41,6 +50,8 @@ final class CopyWatch {
     private final Runnable close = this::close;
     private View window;
     private int retriesLeft;
+    /** Android's clipboard panel while it shows. */
+    private int panel = NO_WINDOW;
 
     private static LayoutParams createOverlayParams() {
         // Without FLAG_ALT_FOCUSABLE_IM the keyboard would go away. A window with no alpha never gets the focus, so
@@ -69,6 +80,7 @@ final class CopyWatch {
 
     void stop() {
         retriesLeft = 0;
+        panel = NO_WINDOW;
         main.removeCallbacks(read);
         close();
     }
@@ -83,6 +95,7 @@ final class CopyWatch {
     }
 
     private boolean saysCopied(AccessibilityEvent event) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) return panelChanged(event);
         if (service.getPackageName().contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) return false;
         switch (event.getEventType()) {
             case AccessibilityEvent.TYPE_VIEW_CLICKED:
@@ -106,6 +119,29 @@ final class CopyWatch {
         }
         for (CharSequence text : event.getText()) {
             if (CopySigns.message(text)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether Android's clipboard panel came or went. It says "Text copied" as well, but Android 14 can say it before
+     * anyone can hear, and later updates of 16 in a way that would take listening to every change on the screen.
+     * A copy made while the panel still shows opens no new one, so the clipboard is looked at once more as it goes.
+     */
+    private boolean panelChanged(AccessibilityEvent event) {
+        int changes = event.getWindowChanges(), id = event.getWindowId();
+        if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0 && id == panel) {
+            panel = NO_WINDOW;
+            return true;
+        }
+        // The panel can come up empty. It gets its size with what is in it.
+        if ((changes & (AccessibilityEvent.WINDOWS_CHANGE_ADDED | AccessibilityEvent.WINDOWS_CHANGE_BOUNDS)) == 0 || id == panel) return false;
+        for (AccessibilityWindowInfo shown : service.getWindows()) {
+            if (shown.getId() != id || shown.getType() != AccessibilityWindowInfo.TYPE_SYSTEM) continue;
+            AccessibilityNodeInfo root = shown.getRoot();
+            if (root == null || root.findAccessibilityNodeInfosByViewId(PANEL).isEmpty()) return false;
+            panel = id;
+            return true;
         }
         return false;
     }
