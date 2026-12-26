@@ -4,6 +4,10 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-26
+
+**Coming from 1.11.0 or older?** Update Lumen on the phone and on the PC, and see [what 1.12.0 changed](https://github.com/Beelzebub2/lumen/blob/main/CHANGELOG.md#1120---2026-12-26). Until both are updated, a new PC can't be saved and the phone's screen doesn't open on the PC.
+
 ### Added
 
 - An AMOLED theme with black grounds, for the phone app and the desktop app. Choose it under **Settings > Theme** on the phone, and under **Settings > Look** on the PC. On an OLED screen the black parts are off, which saves power. Each app has a switch of its own.
@@ -247,7 +251,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
