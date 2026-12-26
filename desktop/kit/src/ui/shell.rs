@@ -3,6 +3,7 @@
 //! [`resize_edges`] give them the title bar, buttons and borders the system would.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,14 @@ use crate::ui::widgets::{self, IconLook};
 const STANDS_FOR: Duration = Duration::from_secs(1);
 /// How soon a floating window draws its next frame on a system where nothing else holds it back.
 const PACE: Duration = Duration::from_millis(if cfg!(windows) { 0 } else { 8 });
+
+/// Every window of this program wears the AMOLED theme.
+static AMOLED: AtomicBool = AtomicBool::new(false);
+
+/// Has every window wear the AMOLED theme, or the usual one, from its next frame on. Returns whether that changed.
+pub fn set_amoled(on: bool) -> bool {
+    AMOLED.swap(on, Ordering::Relaxed) != on
+}
 
 pub struct Shell {
     pub window: Arc<Window>,
@@ -307,6 +316,7 @@ impl Shell {
         let output = self.ctx.run_ui(input, |ui| {
             // egui may run the interface twice for one frame; only the last run counts.
             let _ = pulse::take(ui.ctx());
+            theme::wear(ui, AMOLED.load(Ordering::Relaxed));
             run(ui)
         });
         self.state.handle_platform_output(&self.window, output.platform_output);

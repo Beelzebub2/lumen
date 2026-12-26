@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::text::{LayoutJob, TextFormat};
 use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
 
 use super::{feed, parts, Request, View, APART, GAP};
@@ -15,8 +16,8 @@ use crate::system;
 use crate::ui::ago;
 use crate::ui::form::{Card, Page};
 use crate::ui::icons::{self, Icon};
-use crate::ui::shell;
 use crate::ui::theme::{self, *};
+use crate::ui::update::{percentage, Flow};
 use crate::ui::widgets::{self, Kind, Look};
 use crate::update::{self, UpdateState};
 
@@ -425,7 +426,7 @@ impl Pages {
 
     /// Lumen itself: how it starts, its version, what it keeps, and starting over.
     /// Returns true when the saved phones that share now are to open.
-    pub fn general(&mut self, ui: &mut Ui, page: &Page, view: &View, requests: &mut Vec<Request>) -> bool {
+    pub fn general(&mut self, ui: &mut Ui, page: &Page, view: &View, update: (&Flow<UpdateState>, bool), requests: &mut Vec<Request>) -> bool {
         let settings = self.shared.store.get();
         let mut opens = false;
         page.heading(ui, "Settings", "Your phones, how Lumen starts, and what it keeps.");
@@ -481,14 +482,21 @@ impl Pages {
         }
 
         page.space(ui, APART);
+        page.subheading(ui, "Look");
+        let mut card = Card::begin(ui, page);
+        let detail = "AMOLED turns the grounds black, which looks best and saves power on an OLED screen.";
+        if let Some(index) = card.icon(&icons::THEME, settings.amoled).choice(ui, "theme", "Theme", detail, &["Dark", "AMOLED"], settings.amoled as usize, true) {
+            self.change(requests, |settings| settings.amoled = index == 1);
+        }
+        card.end(ui);
+
+        page.space(ui, APART);
         self.remote(ui, page, &settings, requests);
 
         page.space(ui, APART);
         page.subheading(ui, "Version");
         let mut card = Card::begin(ui, page);
-        if version(ui, page, &mut card, &view.update) {
-            requests.push(Request::CheckForUpdates);
-        }
+        requests.extend(version(ui, page, &mut card, update));
         card.icon(&icons::INFO, false).text(ui, "Licence", "GPL-3.0. The Geist font is licensed under the SIL Open Font License 1.1.");
         card.end(ui);
 
@@ -552,46 +560,69 @@ fn start_note(status: &Status) -> Option<(String, Color32)> {
     }
 }
 
-/// Lumen's icon and version, how looking for updates goes, and a button to look now; the one that installs an update
-/// is in the side bar. Returns true when that button was pressed.
-fn version(ui: &mut Ui, page: &Page, card: &mut Card, update: &UpdateState) -> bool {
-    const LABEL: &str = "Check for updates";
-    const MARK: f32 = 44.0;
-    let (state, color) = match update {
+/// What there is to say about updates, and in which colour. A download's percent comes after that.
+fn news(state: &UpdateState) -> (String, Color32) {
+    match state {
         UpdateState::NotYet => ("New versions are found by themselves.".to_string(), FAINT),
         UpdateState::Never => (update::WORDS.never.to_string(), FAINT),
         UpdateState::Checking => ("Checking for updates…".to_string(), MUTED),
-        UpdateState::Downloading { version } => (format!("Downloading Lumen {version}…"), MUTED),
-        UpdateState::Current { checked } => {
-            // Keeps "a minute ago" true while the page stays open.
-            ui.ctx().request_repaint_after(Duration::from_secs(30));
-            (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), FAINT)
-        }
+        UpdateState::Downloading { version, .. } => (format!("Downloading Lumen {version}"), MUTED),
+        UpdateState::Current { checked } => (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), MUTED),
         UpdateState::Failed(message) => (message.clone(), DANGER),
         UpdateState::Ready { version } => (format!("Lumen {version} {}", update::WORDS.ready.1), AMBER),
+    }
+}
+
+/// Lumen's version, with how looking for a newer one goes: around Lumen's icon, in words, and with a button for what
+/// can be done about it. `getting` says that the update was asked for already.
+fn version(ui: &mut Ui, page: &Page, card: &mut Card, (update, getting): (&Flow<UpdateState>, bool)) -> Option<Request> {
+    const MARK: f32 = 44.0;
+    if matches!(update.shown(), UpdateState::Current { .. }) {
+        // Keeps "a minute ago" true while the page stays open.
+        ui.ctx().request_repaint_after(Duration::from_secs(30));
+    }
+    let (label, kind) = match update.rested() {
+        UpdateState::Never => ("", Kind::Ghost),
+        UpdateState::Current { .. } => ("Check again", Kind::Ghost),
+        UpdateState::Failed(_) => ("Try again", Kind::Ghost),
+        UpdateState::Ready { .. } if getting => (update::WORDS.get.1, Kind::Primary),
+        UpdateState::Ready { .. } => (update::WORDS.get.0, Kind::Primary),
+        _ => ("Check for updates", Kind::Ghost),
     };
-    let look = Look::small(Kind::Ghost);
-    let offered = !matches!(update, UpdateState::Never | UpdateState::Ready { .. });
-    let button = if offered { vec2(widgets::button_width(ui, LABEL, &look), look.height) } else { vec2(0.0, 0.0) };
+    let look = Look::small(kind);
+    let offered = !label.is_empty();
+    let button = if offered { vec2(widgets::button_width(ui, label, &look), look.height) } else { vec2(0.0, 0.0) };
     // In a narrow window the button goes below the text.
     let below = offered && page.width < 440.0;
     let beside = if offered && !below { button.x + 16.0 } else { 0.0 };
-    let left = 16.0 + MARK + 14.0;
+    let left = 16.0 + MARK + 16.0;
     let width = page.width - left - 16.0 - beside;
     let title = ui.painter().layout(format!("Lumen {}", env!("CARGO_PKG_VERSION")), theme::semibold(15.0), TEXT, width);
-    let state = ui.painter().layout(state, theme::regular(12.5), color, width);
-    let texts = title.size().y + 3.0 + state.size().y;
+    let painter = ui.painter().clone();
+    let lay = |state: &UpdateState| {
+        let (words, color) = news(state);
+        let format = TextFormat::simple(theme::regular(12.5), color);
+        let mut job = LayoutJob::single_section(words, format.clone());
+        job.wrap.max_width = width;
+        if matches!(state, UpdateState::Downloading { .. }) {
+            job.append(" · ", 0.0, format.clone());
+            percentage(&painter, &mut job, update.percent(), &format);
+        }
+        painter.layout_job(job)
+    };
+    let texts = title.size().y + 3.0 + update.blend(|state| lay(state).size().y);
     let rect = card.row(ui, (texts + 36.0).max(76.0) + if below { button.y + 4.0 } else { 0.0 });
     let middle = if below { rect.center().y - (button.y + 4.0) / 2.0 } else { rect.center().y };
-    shell::brand_mark(ui, Rect::from_min_size(pos2(rect.min.x + 16.0, middle - MARK / 2.0), vec2(MARK, MARK)));
+    update.mark(ui, Rect::from_min_size(pos2(rect.min.x + 16.0, middle - MARK / 2.0), vec2(MARK, MARK)), surface());
     let text = pos2(rect.min.x + left, middle - texts / 2.0);
     let under = text + vec2(0.0, title.size().y + 3.0);
     ui.painter().galley(text, title, TEXT);
-    ui.painter().galley(under, state, color);
+    update.words(ui, under, |state| Some(lay(state)));
+    update.tell(ui, Id::unique("update-news"), Rect::from_min_size(under, vec2(width, texts)), &news(update.shown()).0);
     if !offered {
-        return false;
+        return None;
     }
     let at = if below { pos2(text.x, rect.max.y - 16.0 - button.y) } else { pos2(rect.max.x - 14.0 - button.x, middle - button.y / 2.0) };
-    let busy = matches!(update, UpdateState::Checking | UpdateState::Downloading { .. });
-    widgets::button_in(ui, Rect::from_min_size(at, button), LABEL, &look, !busy).clicked()
+    let clicked = update.button(ui, Id::unique("update-button"), Rect::from_min_size(at, button), label, &look, !getting);
+    clicked.then(|| if kind == Kind::Primary { Request::InstallUpdate } else { Request::CheckForUpdates })
 }

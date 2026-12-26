@@ -43,30 +43,34 @@ pub fn installed() -> bool {
 }
 
 /// Runs the downloaded setup on Lumen's folder, and has Lumen close, which the setup waits for.
-pub fn install(setup: &Ready) -> Result<bool, String> {
+pub fn install(setup: &Ready, amoled: bool) -> Result<bool, String> {
     let dir = install_dir().ok_or("This copy of Lumen wasn't installed by Lumen Setup.")?;
     std::process::Command::new(setup)
         .arg("--update")
         .arg("--install-dir")
         .arg(&dir)
+        // The setup's window wears the theme that Lumen does.
+        .args(amoled.then_some("--amoled"))
         .current_dir(std::env::temp_dir())
         .spawn()
         .map_err(|error| format!("Couldn't start the update: {error}"))?;
     Ok(true)
 }
 
-/// Downloads a release's setup to a folder of its own. Returns where it is.
-pub async fn get(client: &reqwest::Client, download: Download) -> Result<PathBuf, String> {
+/// Downloads a release's setup to a folder of its own, and tells `progress` how much of it is here, in percent. Returns
+/// where it is.
+pub async fn get(client: &reqwest::Client, download: Download, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<PathBuf, String> {
+    progress(0);
     let folder = std::env::temp_dir().join("Lumen Update");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let path = folder.join(format!("Lumen-Setup-{}.exe", download.version));
-    fetch(client, &download, &path).await?;
+    fetch(client, &download, &path, progress).await?;
     Ok(path)
 }
 
 /// Downloads the setup to `path` and checks it, deleting it unless it matches.
-async fn fetch(client: &reqwest::Client, download: &Download, path: &Path) -> Result<(), String> {
+async fn fetch(client: &reqwest::Client, download: &Download, path: &Path, progress: &(dyn Fn(u8) + Send + Sync)) -> Result<(), String> {
     let mut response = client
         .get(&download.url)
         .send()
@@ -75,12 +79,18 @@ async fn fetch(client: &reqwest::Client, download: &Download, path: &Path) -> Re
         .map_err(|error| error.to_string())?;
     let mut hasher = Sha256::new();
     let mut bytes = Vec::with_capacity(download.size as usize);
+    let mut told = 0;
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if bytes.len() as u64 + chunk.len() as u64 > download.size.min(MAX_SETUP_BYTES) {
             return Err("The download is bigger than GitHub said.".into());
         }
         hasher.update(&chunk);
         bytes.extend_from_slice(&chunk);
+        let percent = (bytes.len() as u64 * 100 / download.size) as u8;
+        if percent > told {
+            told = percent;
+            progress(percent);
+        }
     }
     if bytes.len() as u64 != download.size {
         return Err("The download stopped early.".into());

@@ -97,6 +97,13 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     few.control = Control::Off;
 
     let checked = |check| View { check, ..home.clone() };
+    let newer = |update| View { update: Some(update), ..home.clone() };
+    let version = || "1.7.0".to_string();
+    let broken = "The download doesn't match the release.".to_string();
+    let amoled = |mut view: View| {
+        view.settings.amoled = true;
+        view
+    };
 
     let mut listing = View { apps: Some(apps().into()), ..home.clone() };
     listing.settings.notification_apps.insert("android".into(), "Android System".into());
@@ -180,8 +187,17 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("about-failed", vec![Settings, About], checked(Check::Failed)),
         ("about-not-yet", vec![Settings, About], checked(Check::NotYet)),
         ("about-never", vec![Settings, About], checked(Check::Never)),
-        ("about-found", vec![Settings, About], View { update: Some(Update::Available { version: "1.7.0".into() }), ..home.clone() }),
-        ("about-updating", vec![Settings, About], updating),
+        ("about-found", vec![Settings, About], newer(Update::Available { version: version() })),
+        ("about-updating", vec![Settings, About], updating.clone()),
+        ("about-installing", vec![Settings, About], newer(Update::Installing { version: version() })),
+        ("about-broken", vec![Settings, About], newer(Update::Failed { version: version(), message: broken.clone() })),
+        ("home-found", vec![], newer(Update::Available { version: version() })),
+        ("home-broken", vec![], newer(Update::Failed { version: version(), message: broken })),
+        ("amoled-home", vec![], amoled(home.clone())),
+        ("amoled-home-updating", vec![], amoled(updating.clone())),
+        ("amoled-pcs", vec![Pcs], amoled(home.clone())),
+        ("amoled-settings", vec![Settings], amoled(home.clone())),
+        ("amoled-about", vec![Settings, About], amoled(updating)),
     ]
 }
 

@@ -96,7 +96,7 @@ impl Messages {
             let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| self.list(ui, list, who, chosen)).inner;
             let Some(phone) = shown else { return };
             if both {
-                ui.painter().vline(list.max.x, area.y_range(), Stroke::new(1.0, HAIRLINE));
+                ui.painter().vline(list.max.x, area.y_range(), Stroke::new(1.0, hairline()));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(thread), |ui| self.thread(ui, thread, &phone, false, requests));
             }
         } else if let Some(phone) = current.cloned() {
@@ -180,7 +180,7 @@ impl Messages {
         let name = names(&conversation.people);
         response.widget_info(|| WidgetInfo::selected(Role::Tab, true, open, if unread { format!("{name}, unread") } else { name.clone() }));
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
-        ui.painter().rect_filled(rect, CornerRadius::same(12), if open { RAISED } else { mix(BG, SURFACE, hover) });
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if open { raised() } else { mix(bg(), surface(), hover) });
         let center = pos2(rect.min.x + 28.0, rect.center().y);
         face(ui, center, 18.0, &conversation.people);
         let left = rect.min.x + 56.0;
@@ -230,7 +230,7 @@ impl Messages {
             }
             left = rect.max.x + 8.0;
         }
-        ui.painter().hline(area.x_range(), area.min.y + HEAD, Stroke::new(1.0, HAIRLINE));
+        ui.painter().hline(area.x_range(), area.min.y + HEAD, Stroke::new(1.0, hairline()));
 
         let mut people: Vec<Person> = conversation.map(|conversation| conversation.people.clone()).unwrap_or_default();
         if open == Open::New {
@@ -340,7 +340,7 @@ impl Messages {
                     let name = if person.name.is_empty() { format!("Text {}", person.number) } else { person.name.clone() };
                     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}, {}", person.number)));
                     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
-                    ui.painter().rect_filled(rect, CornerRadius::same(12), mix(BG, SURFACE, hover));
+                    ui.painter().rect_filled(rect, CornerRadius::same(12), mix(bg(), surface(), hover));
                     face(ui, pos2(rect.min.x + 28.0, rect.center().y), 16.0, std::slice::from_ref(person));
                     let left = rect.min.x + 56.0;
                     let title = line(ui, &name, theme::semibold(13.5), TEXT, rect.max.x - left - 12.0);
@@ -383,7 +383,7 @@ impl Messages {
             .desired_width(field.width() - 24.0)
             .return_key(Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)))
             .frame(egui::Frame::NONE);
-        ui.painter().rect(field, CornerRadius::same(12), WELL, Stroke::new(1.0, HAIRLINE), egui::StrokeKind::Inside);
+        ui.painter().rect(field, CornerRadius::same(12), well(), Stroke::new(1.0, hairline()), egui::StrokeKind::Inside);
         let inside = field.shrink2(vec2(12.0, 9.0));
         let response = ui
             .new_child(egui::UiBuilder::new().max_rect(inside))
@@ -488,7 +488,7 @@ fn bubble(ui: &mut Ui, area: Rect, text: &Text, named: bool, last: bool, clock: 
             if empty { note } else { format!("{}\n{note}", text.text) }
         }
     };
-    let (fill, color) = if text.mine { (AMBER, ON_AMBER) } else { (RAISED, TEXT) };
+    let (fill, color) = if text.mine { (AMBER, ON_AMBER) } else { (raised(), TEXT) };
     let size = ui.painter().layout(words.clone(), theme::regular(14.0), color, most - 24.0).size();
     let full = size + vec2(24.0, 16.0);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), full.y + 3.0), Sense::hover());
@@ -513,7 +513,7 @@ fn bubble(ui: &mut Ui, area: Rect, text: &Text, named: bool, last: bool, clock: 
 
 /// A circle with the first letter of whoever it is.
 fn face(ui: &Ui, center: egui::Pos2, radius: f32, people: &[Person]) {
-    ui.painter().circle_filled(center, radius, HIGH);
+    ui.painter().circle_filled(center, radius, high());
     let letter = match people {
         [person] => person.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect::<String>()),
         people => Some(people.len().to_string()),

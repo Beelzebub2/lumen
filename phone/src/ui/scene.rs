@@ -93,8 +93,8 @@ fn monitor(painter: &Painter, screen: Rect, unit: f32, lit: f32, foot: f32, view
     let base = Rect::from_min_max(pos2(middle - 40.0 * unit, foot - 4.5 * unit), pos2(middle + 40.0 * unit, foot));
     shadow(painter, base, foot, unit);
     let neck = [pos2(middle - 13.0 * unit, screen.max.y), pos2(middle + 13.0 * unit, screen.max.y), pos2(middle + 16.0 * unit, base.min.y), pos2(middle - 16.0 * unit, base.min.y)];
-    painter.add(Shape::convex_polygon(neck.to_vec(), mix(metal, BG, 0.62), Stroke::NONE));
-    painter.rect_filled(base, CornerRadius::same((2.0 * unit) as u8), mix(metal, BG, 0.2));
+    painter.add(Shape::convex_polygon(neck.to_vec(), mix(metal, bg(), 0.62), Stroke::NONE));
+    painter.rect_filled(base, CornerRadius::same((2.0 * unit) as u8), mix(metal, bg(), 0.2));
 
     let round = 9.0 * unit;
     painter.rect_filled(screen, CornerRadius::same(round as u8), Color32::from_rgb(0x0a, 0x0a, 0x09));

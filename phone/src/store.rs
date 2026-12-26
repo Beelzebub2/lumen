@@ -117,6 +117,9 @@ pub struct Settings {
     /// Whether linked PCs hear of calls, and may answer, decline and start them.
     pub calls: bool,
 
+    /// Whether Lumen's own screens are black, for AMOLED screens.
+    pub amoled: bool,
+
     /// Whether the Kotlin app's settings were brought over (done once).
     pub imported: bool,
 }
@@ -162,6 +165,7 @@ impl Default for Settings {
             wallpaper: false,
             texts: false,
             calls: false,
+            amoled: false,
             imported: false,
         }
     }

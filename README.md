@@ -20,7 +20,7 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
 - The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
-- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and offers it at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
 - The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
 They ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
@@ -231,6 +231,10 @@ Lumen offers 90 or 120 fps when both the screen and the hardware encoder support
 - The PC shows at most its own monitor's refresh rate. In the browser, open the stats panel: **Received** is what arrives from the phone, **Shown** is what the browser painted, and **Display** is the monitor's refresh rate.
 
 While a PC watches, the phone app shows the frame rate and bitrate it is really sending, with a one-minute graph.
+
+### AMOLED theme
+
+Lumen is dark, and its AMOLED theme is black, which an OLED screen shows with those pixels off. Choose it under **Settings > Theme** on the phone, and under **Settings > Look** in the desktop app. Each app has its own choice. The phone's widgets and the page it serves to browsers keep their colours.
 
 ## Privacy and encryption
 

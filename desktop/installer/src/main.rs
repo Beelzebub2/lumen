@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use egui_winit::accesskit_winit;
 use lumen_kit::gfx::Gpu;
-use lumen_kit::ui::shell::Shell;
+use lumen_kit::ui::shell::{self, Shell};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::WindowEvent;
@@ -162,7 +162,9 @@ fn main() {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let _ = wake_proxy.send_event(UserEvent::Wake);
     });
-    let screen = Screen::new(Arc::new(Plan::from_args()), wake);
+    let plan = Plan::from_args();
+    shell::set_amoled(plan.amoled);
+    let screen = Screen::new(Arc::new(plan), wake);
     let mut app = App { gpu, proxy, screen, shell: None };
     if let Err(error) = event_loop.run_app(&mut app) {
         system::show_error(&format!("Lumen Setup stopped.\n\n{error}"));

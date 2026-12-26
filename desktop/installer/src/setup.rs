@@ -39,10 +39,12 @@ pub struct Plan {
     dir: Option<PathBuf>,
     /// Started by Lumen with --update: install at once, keeping the shortcuts as they are, then open Lumen again.
     update: bool,
+    /// Started with --amoled by a Lumen that wears that theme: so does this window.
+    pub amoled: bool,
 }
 
 impl Plan {
-    /// Reads the command line: `--uninstall`, `--update` and `--install-dir <folder>`. Started as the uninstaller
+    /// Reads the command line: `--uninstall`, `--update`, `--amoled` and `--install-dir <folder>`. Started as the uninstaller
     /// copy, it uninstalls.
     pub fn from_args() -> Plan {
         Plan::parse(env::args_os().skip(1), env::current_exe().ok())
@@ -55,7 +57,7 @@ impl Plan {
             .is_some_and(|name| name.eq_ignore_ascii_case(UNINSTALLER_EXE));
         let mut mode = if started_as_uninstaller { Mode::Uninstall } else { Mode::Install };
         let mut dir = None;
-        let mut update = false;
+        let (mut update, mut amoled) = (false, false);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let text = arg.to_string_lossy();
@@ -63,6 +65,8 @@ impl Plan {
                 mode = Mode::Uninstall;
             } else if text == "--update" {
                 update = true;
+            } else if text == "--amoled" {
+                amoled = true;
             } else if text == "--install-dir" {
                 dir = args.next().map(PathBuf::from);
             } else if let Some(value) = text.strip_prefix("--install-dir=") {
@@ -76,7 +80,7 @@ impl Plan {
                 env::current_dir().map(|here| here.join(&dir)).unwrap_or(dir)
             }
         });
-        Plan { mode, dir, update: update && mode == Mode::Install }
+        Plan { mode, dir, update: update && mode == Mode::Install, amoled }
     }
 }
 
@@ -409,7 +413,8 @@ mod tests {
 
         let updating = plan(&["--update", "--install-dir", r"D:\Apps\Lumen"], r"C:\Temp\Lumen-Setup-1.2.0.exe");
         assert!(updating.update && updating.mode == Mode::Install);
-        assert!(!fresh.update);
+        assert!(!fresh.update && !fresh.amoled && !updating.amoled);
+        assert!(plan(&["--update", "--amoled"], r"C:\Temp\setup.exe").amoled);
         // Only an install can be an update.
         assert!(!plan(&["--update", "--uninstall"], r"C:\Temp\setup.exe").update);
     }

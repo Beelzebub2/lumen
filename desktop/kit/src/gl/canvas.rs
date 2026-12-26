@@ -21,7 +21,7 @@ use winit::window::{ActivationToken, Window, WindowAttributes};
 use super::video::{Extras, Frame};
 use super::{Gpu, VideoSlot};
 use crate::system;
-use crate::ui::theme::BG;
+use crate::ui::theme::bg;
 
 /// How round a window's corners are, in points.
 const CORNER: f32 = 12.0;
@@ -132,7 +132,7 @@ impl Canvas {
             }
         }
         let size = [self.size.0, self.size.1];
-        self.painter.clear(size, if self.see_through { [0.0; 4] } else { BG.to_normalized_gamma_f32() });
+        self.painter.clear(size, if self.see_through { [0.0; 4] } else { bg().to_normalized_gamma_f32() });
         self.painter.paint_and_update_textures(size, pixels_per_point, primitives, &mut textures);
         // The slots stay slots: the same interface may be drawn again with another picture.
         for index in slots {

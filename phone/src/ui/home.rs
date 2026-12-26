@@ -10,7 +10,7 @@ use lumen_kit::ui::widgets::{self, mix, Corner, Kind, Pressed, Tile, QUIET};
 use lumen_kit::ui::{brand, theme};
 
 use super::settings::{apps_summary, files_summary, texts_summary};
-use super::{access, change, column, entry, light, pcs, scene, tall, update_card, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
+use super::{access, change, column, entry, light, pcs, scene, tall, update, Action, Control, Nav, Need, Screen, Speaking, View, GAP};
 use crate::meter::HISTORY;
 
 /// The row with Lumen's name.
@@ -82,7 +82,7 @@ pub fn draw(ui: &mut Ui, area: Rect, sideways: bool, nav: &mut Nav, view: &View,
         }
     });
     let above = Rect::from_min_size(body.min, vec2(body.width(), 22.0));
-    widgets::gradient_v(ui.painter(), above, &[(0.0, theme::BG.gamma_multiply(gone)), (1.0, Color32::TRANSPARENT)]);
+    widgets::gradient_v(ui.painter(), above, &[(0.0, theme::bg().gamma_multiply(gone)), (1.0, Color32::TRANSPARENT)]);
     name(ui, page.left, area.min.y);
     action
 }
@@ -197,9 +197,7 @@ fn content(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
         card.end(ui);
         ui.add_space(GAP);
     }
-    if let Some(update) = &view.update {
-        update_card(ui, page, update, action);
-    }
+    update::card(ui, page, &nav.update, view.now_ms, action);
     if let Some((title, detail, label)) = access::trouble(view.access).filter(|_| view.lost_control() && !settings.hide_control_tip) {
         let mut card = Card::begin(ui, page);
         let buttons = [(None, "Not now", Kind::Ghost), (None, label, Kind::Primary)];
@@ -547,7 +545,7 @@ fn live(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 
     let graph = Rect::from_min_size(pos2(inner.min.x, inner.min.y + STOP + 14.0), vec2(inner.width() - 4.0, 56.0));
     let ceiling = view.meter.history.iter().copied().fold(view.settings.fps as f32, f32::max).max(1.0);
-    painter.hline(inner.x_range(), graph.max.y, Stroke::new(1.0, theme::HIGH));
+    painter.hline(inner.x_range(), graph.max.y, Stroke::new(1.0, theme::high()));
     // The newest second sits at the right edge, so the line grows in from there.
     let step = graph.width() / (HISTORY - 1) as f32;
     let first = graph.max.x - step * view.meter.history.len().saturating_sub(1) as f32;

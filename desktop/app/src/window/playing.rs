@@ -91,7 +91,7 @@ fn row(ui: &mut Ui, card: &mut Card, phone: &str, player: &Player, position: Opt
     match covers.get(ui, phone, player) {
         Some(texture) => fill(ui, cover, &texture, 9, Color32::WHITE),
         None => {
-            ui.painter().rect_filled(cover, CornerRadius::same(9), RAISED);
+            ui.painter().rect_filled(cover, CornerRadius::same(9), raised());
             icons::paint(ui.painter(), cover.shrink(12.0), &icons::MUSIC, AMBER, 1.6);
         }
     }
@@ -154,6 +154,6 @@ fn row(ui: &mut Ui, card: &mut Card, phone: &str, player: &Player, position: Opt
             ui.painter().circle_filled(pos2(track.min.x + track.width() * part, y), 6.0, AMBER);
         }
     }
-    ui.painter().rect_filled(track, CornerRadius::same(2), HIGH);
+    ui.painter().rect_filled(track, CornerRadius::same(2), high());
     ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(track.width() * part, track.height())), CornerRadius::same(2), AMBER);
 }

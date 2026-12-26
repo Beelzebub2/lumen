@@ -11,7 +11,7 @@ use super::surface::Surface;
 use super::video::{Frame, VideoBlit};
 use super::Gpu;
 use crate::system;
-use crate::ui::theme::BG;
+use crate::ui::theme::bg;
 
 pub struct Canvas {
     surface: Surface,
@@ -79,7 +79,7 @@ impl Canvas {
             self.resize(now.width, now.height);
         }
         let surface_size = self.surface.size();
-        let clear = if self.surface.is_see_through() { [0.0; 4] } else { BG.to_normalized_gamma_f32() };
+        let clear = if self.surface.is_see_through() { [0.0; 4] } else { bg().to_normalized_gamma_f32() };
         let Ok(target) = self.surface.target(&gpu) else {
             self.painter.free_textures(&mut textures);
             return;

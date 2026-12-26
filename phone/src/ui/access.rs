@@ -151,7 +151,7 @@ pub fn keep(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) 
     let text = ui.painter().layout(KEEP_COMMAND.to_string(), FontId::monospace(13.0), theme::TEXT, page.width - 2.0 * page.sizes.side - 24.0);
     let height = text.size().y + 24.0;
     step(ui, &mut card, '3', "Run this command on the PC", detail, height, |ui, rect| {
-        ui.painter().rect_filled(rect, CornerRadius::same(12), theme::WELL);
+        ui.painter().rect_filled(rect, CornerRadius::same(12), theme::well());
         ui.painter().galley(rect.min + vec2(12.0, 12.0), text, theme::TEXT);
     });
     let buttons = [(Some(&icons::COPY), "Copy", Kind::Ghost), (Some(&icons::SHARE), "Send", Kind::Primary)];
@@ -184,7 +184,7 @@ fn pictured(ui: &mut Ui, card: &mut Card, title: &str, detail: &str, height: f32
 
 /// The ground of a picture of Android's settings.
 fn screen(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, CornerRadius::same(14), theme::WELL);
+    painter.rect_filled(rect, CornerRadius::same(14), theme::well());
 }
 
 /// Marks what to tap.
@@ -257,7 +257,7 @@ fn menu(ui: &mut Ui, rect: Rect) {
         painter.circle_filled(dots.center() + vec2(0.0, step), 1.7, theme::TEXT);
     }
     let choice = Rect::from_min_max(pos2((rect.max.x - 220.0).max(rect.min.x + 6.0), rect.max.y - 46.0), rect.max - vec2(6.0, 6.0));
-    painter.rect_filled(choice, CornerRadius::same(12), theme::RAISED);
+    painter.rect_filled(choice, CornerRadius::same(12), theme::raised());
     mark(painter, choice);
     label(painter, choice.center(), Align2::CENTER_CENTER, "Allow restricted settings", true);
 }

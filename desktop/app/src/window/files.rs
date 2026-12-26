@@ -214,7 +214,7 @@ impl Pages {
             log::warn!("{problem}");
         }
         let tile = Rect::from_center_size(pos2(row.min.x + 30.0, middle), vec2(32.0, 32.0));
-        ui.painter().rect_filled(tile, CornerRadius::same(10), RAISED);
+        ui.painter().rect_filled(tile, CornerRadius::same(10), raised());
         icons::paint(ui.painter(), tile.shrink(7.0), if transfer.incoming { &icons::DOWNLOAD } else { &icons::SHARE }, AMBER, 1.6);
         let left = tile.max.x + 12.0;
         let width = right - left - 8.0;
@@ -231,7 +231,7 @@ impl Pages {
         }
         if transfer.state == State::Going {
             let track = Rect::from_min_max(pos2(left, row.max.y - 9.0), pos2(page.left + page.width - 60.0, row.max.y - 6.0));
-            ui.painter().rect_filled(track, CornerRadius::same(2), HIGH);
+            ui.painter().rect_filled(track, CornerRadius::same(2), high());
             match transfer.size.filter(|size| *size > 0) {
                 Some(size) => {
                     let part = (transfer.done as f64 / size as f64).min(1.0) as f32;
@@ -346,7 +346,7 @@ impl Pages {
                 let response = ui.interact(place, Id::unique(("trail", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 response.widget_info(|| WidgetInfo::labeled(Role::Link, true, &self.way[index].0));
                 if response.hovered() {
-                    ui.painter().rect_filled(place, CornerRadius::same(8), RAISED);
+                    ui.painter().rect_filled(place, CornerRadius::same(8), raised());
                 }
                 widgets::focus_ring(ui, &response, place, 8);
                 if response.clicked() {
@@ -371,7 +371,7 @@ impl Pages {
         response.widget_info(|| WidgetInfo::labeled(role, true, &entry.name));
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.12));
         if hover > 0.0 {
-            ui.painter().rect_filled(rect.shrink2(vec2(4.0, 2.0)), CornerRadius::same(10), mix(SURFACE, RAISED, 0.7 * hover));
+            ui.painter().rect_filled(rect.shrink2(vec2(4.0, 2.0)), CornerRadius::same(10), mix(surface(), raised(), 0.7 * hover));
         }
         let icon = Rect::from_center_size(pos2(rect.min.x + 28.0, rect.center().y), vec2(20.0, 20.0));
         icons::paint(ui.painter(), icon, if entry.folder { &icons::FOLDER } else { &icons::FILE }, if entry.folder { AMBER } else { MUTED }, 1.6);
@@ -452,7 +452,7 @@ fn text_button(ui: &mut Ui, id: &str, at: egui::Pos2, label: &str) -> bool {
 /// Says where files go that are held over the window.
 pub fn drop_here(ui: &Ui, area: Rect, to: Option<&str>) {
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drop")));
-    painter.rect_filled(area, CornerRadius::ZERO, BG.gamma_multiply(0.86));
+    painter.rect_filled(area, CornerRadius::ZERO, bg().gamma_multiply(0.86));
     let frame = area.shrink(16.0);
     painter.rect_stroke(frame, CornerRadius::same(18), Stroke::new(2.0, if to.is_some() { AMBER } else { FAINT }), egui::StrokeKind::Inside);
     icons::paint(&painter, Rect::from_center_size(frame.center() - vec2(0.0, 26.0), vec2(34.0, 34.0)), &icons::SHARE, if to.is_some() { AMBER } else { MUTED }, 1.6);

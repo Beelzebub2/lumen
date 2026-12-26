@@ -4,7 +4,7 @@
 
 use egui::{pos2, Color32, Mesh, Painter, Rect};
 
-use super::theme::BG;
+use super::theme::bg;
 use super::widgets::mix;
 
 /// How light each part of the sky is (relative luminance, 0 to 1). Text on it needs these low.
@@ -57,7 +57,7 @@ impl Sky {
         for row in 0..=DOWN {
             for column in 0..=ACROSS {
                 let (u, v) = (column as f32 / ACROSS as f32, row as f32 / DOWN as f32);
-                mesh.colored_vertex(pos2(rect.min.x + rect.width() * u, rect.min.y + rect.height() * v), mix(BG, self.at(u, v), strength));
+                mesh.colored_vertex(pos2(rect.min.x + rect.width() * u, rect.min.y + rect.height() * v), mix(bg(), self.at(u, v), strength));
                 if row > 0 && column > 0 {
                     let here = row * (ACROSS + 1) + column;
                     let above = here - ACROSS - 1;
@@ -76,7 +76,7 @@ impl Sky {
         let away = (((u - 0.78) * 0.9).powi(2) + ((v - 0.46) * 1.25).powi(2)).sqrt();
         let sky = mix(high, low, smooth((v - 0.1) * 1.1));
         let sky = mix(light, sky, smooth(away / 0.62));
-        mix(sky, BG, smooth((v - 0.34) / 0.66))
+        mix(sky, bg(), smooth((v - 0.34) / 0.66))
     }
 }
 
@@ -166,6 +166,6 @@ mod tests {
 
     #[test]
     fn the_sky_ends_in_the_ground() {
-        assert_eq!(Sky::default().at(0.3, 1.0), BG);
+        assert_eq!(Sky::default().at(0.3, 1.0), bg());
     }
 }

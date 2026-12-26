@@ -164,7 +164,7 @@ impl Photos {
         let over = response.hovered() || marked.hovered();
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), over, theme::motion(0.15));
 
-        ui.painter().rect_filled(rect, CornerRadius::same(10), RAISED);
+        ui.painter().rect_filled(rect, CornerRadius::same(10), raised());
         let side = if ui.pixels_per_point() * rect.width() > 200.0 { 448 } else { 256 };
         match self.textures.get(ui, &phone.id, What::Thumbnail { id: photo.id.clone(), side }) {
             Some(Some(texture)) => fill(ui, rect, &texture, 10, Color32::from_gray(if picked { 170 } else { 255 })),
@@ -209,7 +209,7 @@ impl Photos {
         egui::Area::new(Id::unique("photo-open")).order(egui::Order::Foreground).fixed_pos(area.min).show(ui.ctx(), |ui| {
             let base = Id::unique("open-photo");
             ui.interact(area, base, Sense::click_and_drag());
-            ui.painter().rect_filled(area, CornerRadius::ZERO, WELL);
+            ui.painter().rect_filled(area, CornerRadius::ZERO, well());
             let clock = Clock::now();
 
             // The top line: what it is, and what can be done with it.

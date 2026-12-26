@@ -9,6 +9,7 @@ pub mod pulse;
 pub mod shell;
 pub mod sky;
 pub mod theme;
+pub mod update;
 pub mod widgets;
 
 /// How long ago `then` was, in words: "just now", "5 minutes ago", "yesterday", "3 days ago".

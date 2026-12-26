@@ -102,7 +102,7 @@ public final class ScreenActivity extends Activity {
         root.addView(message, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         keyRow = keys.row(this);
         keyRow.setPadding(look.dp(8), look.dp(6), look.dp(8), look.dp(6));
-        keyRow.setBackgroundColor(0xE60E0D0B);
+        keyRow.setBackgroundColor(Look.background() & 0xE6FFFFFF);
         keyRow.setVisibility(View.GONE);
         root.addView(keyRow, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         handle = handle();

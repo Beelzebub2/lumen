@@ -35,6 +35,7 @@ use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
 use crate::ui::sky::Sky;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, mix, IconLook, Kind, Look};
+use crate::ui::update::Flow;
 use crate::update::{UpdateState, WORDS};
 
 const TITLE: f32 = 42.0;
@@ -156,6 +157,8 @@ struct State {
     chosen: Option<String>,
     /// Files are held over the window.
     held: bool,
+    /// What shows of looking for updates.
+    update: Flow<UpdateState>,
     /// The update was asked for: Lumen may be about to close.
     getting: bool,
 }
@@ -231,6 +234,7 @@ impl MainWindow {
             chosen: None,
             held: false,
             shared: Arc::clone(&shared),
+            update: Flow::default(),
             getting: false,
         };
         Ok(MainWindow {
@@ -332,13 +336,15 @@ impl MainWindow {
 impl State {
     fn ui(&mut self, ui: &mut Ui, window: &Window, view: &View, list: &phones::List, requests: &mut Vec<Request>) {
         self.phones.begin(ui);
+        self.update.follow(ui.ctx(), &view.update);
         let full = ui.max_rect();
         let narrow = full.width() < RAIL_BELOW;
         let side = Rect::from_min_size(full.min, vec2(if narrow { RAIL } else { SIDEBAR }, full.height()));
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE));
-        ui.painter().rect_filled(side, CornerRadius::ZERO, WELL);
+        ui.painter().rect_filled(side, CornerRadius::ZERO, well());
         self.sidebar(ui, Rect::from_min_max(pos2(side.min.x, title.max.y), side.max), narrow, view, list, requests);
         self.content(ui, Rect::from_min_max(pos2(side.max.x, full.min.y), full.max), view, list, requests);
+        ui.painter().vline(side.max.x, side.y_range(), Stroke::new(1.0, theme::edge()));
 
         // Over the page, whose sky reaches up to the window's edge.
         let bar = TitleBar { title: if narrow { "" } else { "Lumen" }, height: TITLE, pin: None, maximize: true, brand: true };
@@ -348,10 +354,11 @@ impl State {
             Some(TitleAction::Close) => requests.push(Request::Close),
             _ => {}
         }
+        self.getting |= requests.iter().any(|request| matches!(request, Request::InstallUpdate));
         if self.held {
             files::drop_here(ui, full, self.takes_files(view).map(|phone| phone.name).as_deref());
         }
-        ui.painter().rect_stroke(full, CornerRadius::ZERO, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+        ui.painter().rect_stroke(full, CornerRadius::ZERO, Stroke::new(1.0, hairline()), StrokeKind::Inside);
         shell::resize_edges(ui, window, full);
     }
 
@@ -372,7 +379,7 @@ impl State {
     fn content(&mut self, ui: &mut Ui, within: Rect, view: &View, list: &phones::List, requests: &mut Vec<Request>) {
         let tab = self.shown(list);
         let area = Rect::from_min_max(pos2(within.min.x, within.min.y + TITLE), within.max - vec2(1.0, 1.0));
-        ui.painter().rect_filled(within, CornerRadius::ZERO, BG);
+        ui.painter().rect_filled(within, CornerRadius::ZERO, bg());
 
         let phone = self.phones.current(list).filter(|_| tab == Tab::Phones);
         self.evening.turn(match tab {
@@ -428,7 +435,7 @@ impl State {
                         Tab::Clipboard => self.settings.clipboard(ui, &page, requests),
                         Tab::Screen => self.settings.screen(ui, &page, requests),
                         Tab::Settings => {
-                            if self.settings.general(ui, &page, view, requests) {
+                            if self.settings.general(ui, &page, view, (&self.update, self.getting), requests) {
                                 self.phones.look_again();
                             }
                         }
@@ -444,7 +451,7 @@ impl State {
         });
         // What scrolls under the title bar fades out there.
         let above = Rect::from_min_size(area.min, vec2(area.width() - 12.0, 18.0));
-        widgets::gradient_v(ui.painter(), above, &[(0.0, BG.gamma_multiply((offset / 40.0).clamp(0.0, 1.0))), (1.0, Color32::TRANSPARENT)]);
+        widgets::gradient_v(ui.painter(), above, &[(0.0, bg().gamma_multiply((offset / 40.0).clamp(0.0, 1.0))), (1.0, Color32::TRANSPARENT)]);
         if tab == Tab::Photos {
             self.photos.over(ui, area, requests);
         }
@@ -493,16 +500,14 @@ impl State {
         let mut opened = None;
 
         let bottom = rect.max.y - side - HEIGHT;
-        let update = matches!(view.update, UpdateState::Ready { .. });
         let top = rect.min.y + 6.0;
         let pages = 2.0 + HEIGHT + 20.0 + TABS.len() as f32 * (HEIGHT + BETWEEN);
         // A low window has no room for more of the update than its button.
         let low = bottom - top < PHONE + pages + 116.0;
-        let above = match (update, narrow || low) {
-            (false, _) => 0.0,
-            (true, true) => 52.0,
-            (true, false) => 116.0,
-        };
+        // The pages make room for it as it comes in.
+        let ready = matches!(self.update.shown(), UpdateState::Ready { .. });
+        let there = theme::ease(ui.ctx().animate_bool_with_time(Id::unique("sidebar-update-there"), ready, theme::motion(0.4)));
+        let above = if narrow || low { 52.0 } else { 116.0 } * there;
         // The phones take the room the pages leave, and scroll when there are more. In a window too low for the pages
         // everything scrolls.
         let area = Rect::from_min_max(pos2(rect.min.x, top), pos2(rect.max.x, bottom - above - 8.0));
@@ -570,27 +575,31 @@ impl State {
             None => {}
         }
 
-        if let UpdateState::Ready { version } = &view.update {
-            let clicked = if low && !narrow {
-                let button = Rect::from_min_size(pos2(rect.min.x + side, bottom - 8.0 - HEIGHT), vec2(rect.width() - 2.0 * side, HEIGHT));
-                let label = if self.getting { WORDS.get.1 } else { WORDS.get.0 };
-                widgets::button_in(ui, button, label, &Look::small(Kind::Primary), !self.getting).clicked()
-            } else if narrow {
-                let button = Rect::from_center_size(pos2(rect.center().x, bottom - 8.0 - 20.0), vec2(40.0, 40.0));
-                let look = IconLook { size: 40.0, icon: 19.0, radius: 12, stroke: 1.8, border: false, danger: false, on: true, dim: false };
-                let label = if self.getting { WORDS.get.1.to_string() } else { format!("{}: Lumen {version}", WORDS.get.0) };
-                widgets::icon_button(ui, Id::unique("sidebar-update"), button, &icons::DOWNLOAD, look, &label).clicked()
-            } else {
-                let card = Rect::from_min_max(pos2(rect.min.x + side, bottom - 12.0 - 100.0), pos2(rect.max.x - side, bottom - 12.0));
-                let painter = ui.painter();
-                painter.rect_filled(card, CornerRadius::same(16), WARM);
-                painter.text(card.min + vec2(14.0, 14.0), Align2::LEFT_TOP, format!("Lumen {version} {}", WORDS.ready.0), theme::semibold(13.5), TEXT);
-                let button = Rect::from_min_max(pos2(card.min.x + 10.0, card.max.y - 10.0 - 38.0), card.max - vec2(10.0, 10.0));
-                let label = if self.getting { WORDS.get.1 } else { WORDS.get.0 };
-                widgets::button_in(ui, button, label, &Look::small(Kind::Primary), !self.getting).clicked()
-            };
-            if clicked && !self.getting {
-                self.getting = true;
+        if let UpdateState::Ready { version } = self.update.shown() {
+            let label = if self.getting { WORDS.get.1 } else { WORDS.get.0 };
+            let clicked = ui.scope(|ui| {
+                ui.set_opacity(there);
+                let down = 14.0 * (1.0 - there);
+                if narrow {
+                    let button = Rect::from_center_size(pos2(rect.center().x, bottom - 8.0 - 20.0 + down), vec2(40.0, 40.0));
+                    let look = IconLook { size: 40.0, icon: 19.0, radius: 12, stroke: 1.8, border: false, danger: false, on: true, dim: false };
+                    let label = if self.getting { label.to_string() } else { format!("{label}: Lumen {version}") };
+                    return widgets::icon_button(ui, Id::unique("sidebar-update"), button, &icons::DOWNLOAD, look, &label).clicked();
+                }
+                let tall = if low { HEIGHT } else { 100.0 };
+                let card = Rect::from_min_size(pos2(rect.min.x + side, bottom - if low { 8.0 } else { 12.0 } - tall + down), vec2(rect.width() - 2.0 * side, tall));
+                let mut button = card;
+                if !low {
+                    ui.painter().rect_filled(card, CornerRadius::same(16), warm());
+                    let mark = Rect::from_min_size(card.min + vec2(12.0, 10.0), vec2(28.0, 28.0));
+                    self.update.mark(ui, mark, warm());
+                    let text = theme::headline(ui.painter(), &format!("Lumen {version} {}", WORDS.ready.0), 13.5, TEXT, card.max.x - mark.max.x - 22.0);
+                    ui.painter().galley(pos2(mark.max.x + 12.0, mark.center().y - text.size().y / 2.0), text, TEXT);
+                    button = Rect::from_min_max(pos2(card.min.x + 10.0, card.max.y - 10.0 - 38.0), card.max - vec2(10.0, 10.0));
+                }
+                widgets::button_named(ui, Id::unique("sidebar-update"), button, None, label, &Look::small(Kind::Primary), !self.getting).clicked()
+            });
+            if clicked.inner && !self.getting {
                 requests.push(Request::InstallUpdate);
             }
         }
@@ -622,7 +631,7 @@ fn ground(ui: &mut Ui, id: Id, rect: Rect, label: &str, selected: bool) -> (Resp
     }
     let on = ui.ctx().animate_bool_with_time(id.with("on"), selected, theme::motion(0.2));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
-    ui.painter().rect_filled(rect, CornerRadius::same(12), mix(mix(WELL, SURFACE, hover), RAISED, on));
+    ui.painter().rect_filled(rect, CornerRadius::same(12), mix(mix(well(), surface(), hover), raised(), on));
     widgets::focus_ring(ui, &response, rect.shrink(2.0), 10);
     (response.on_hover_cursor(CursorIcon::PointingHand), on, hover)
 }
@@ -649,7 +658,7 @@ fn item(ui: &mut Ui, id: Id, rect: Rect, label: &str, icon: &Icon, selected: boo
             let galley = painter.layout_no_wrap(number, theme::semibold(11.5), AMBER);
             let wide = galley.size().x + 14.0;
             let ground = Rect::from_center_size(pos2(rect.max.x - 12.0 - wide / 2.0, rect.center().y), vec2(wide, 20.0));
-            painter.rect_filled(ground, CornerRadius::same(10), WARM);
+            painter.rect_filled(ground, CornerRadius::same(10), warm());
             painter.galley(ground.center() - galley.size() / 2.0, galley, AMBER);
         }
         Badge::Busy => {

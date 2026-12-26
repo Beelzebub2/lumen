@@ -188,6 +188,11 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_controlAccess(_env: JNIEnv, 
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_amoled(_env: JNIEnv, _class: JClass) -> jboolean {
+    core::get().is_some_and(|core| core.store.get().amoled) as jboolean
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_usesControl(_env: JNIEnv, _class: JClass) -> jboolean {
     core::get().is_some_and(|core| core.store.get().uses_control()) as jboolean
 }

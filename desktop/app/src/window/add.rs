@@ -326,7 +326,7 @@ impl Add {
             .font(theme::regular(15.0))
             .char_limit(80)
             .desired_width(field.width())
-            .frame(egui::Frame::new().fill(WELL).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(14, 12)));
+            .frame(egui::Frame::new().fill(well()).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(14, 12)));
         // In a Ui of its own, so the card's rows stay where they are.
         let response = ui.new_child(UiBuilder::new().max_rect(field)).put(field, edit);
         if std::mem::take(&mut self.focus_address) {

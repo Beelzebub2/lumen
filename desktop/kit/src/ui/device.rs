@@ -256,7 +256,7 @@ impl Device {
     /// The screen's colours from top to bottom: the wallpaper's, or evening light. Dark glass while the phone is away.
     fn light(&self, lit: f32) -> [Color32; 3] {
         let (dark, on) = match self.wallpaper {
-            Some(colors) => (colors.map(|color| mix(color, WELL, 0.42)), colors.map(|color| mix(color, Color32::WHITE, 0.06))),
+            Some(colors) => (colors.map(|color| mix(color, well(), 0.42)), colors.map(|color| mix(color, Color32::WHITE, 0.06))),
             None => (
                 [Color32::from_rgb(0x2b, 0x28, 0x22), Color32::from_rgb(0x1f, 0x1d, 0x19), Color32::from_rgb(0x14, 0x13, 0x10)],
                 [AMBER, Color32::from_rgb(0xc4, 0x68, 0x4c), Color32::from_rgb(0x3a, 0x1d, 0x22)],

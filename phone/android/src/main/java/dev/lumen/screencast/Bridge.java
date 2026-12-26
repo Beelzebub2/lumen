@@ -379,6 +379,9 @@ public final class Bridge {
     /** Why the accessibility service doesn't run, and whether the person came back from its switch without turning it on. */
     public static native void controlAccess(int state, boolean tried);
 
+    /** Whether Lumen's screens are black, for AMOLED screens. */
+    public static native boolean amoled();
+
     /** Whether anything Lumen is set to do needs the accessibility service. */
     public static native boolean usesControl();
 

@@ -78,6 +78,11 @@ pub fn button_in(ui: &mut Ui, rect: Rect, label: &str, look: &Look, enabled: boo
 /// A button filling `rect`, with an icon before its label.
 pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, look: &Look, enabled: bool) -> Response {
     let id = ui.next_auto_id().with(label);
+    button_named(ui, id, rect, icon, label, look, enabled)
+}
+
+/// The same with an id of its own, for a button that stays the same one while its label changes.
+pub fn button_named(ui: &mut Ui, id: Id, rect: Rect, icon: Option<&Icon>, label: &str, look: &Look, enabled: bool) -> Response {
     let sense = if enabled {
         Sense::click()
     } else if ui.memory(|memory| memory.has_focus(id)) {
@@ -107,7 +112,7 @@ pub fn button_with(ui: &mut Ui, rect: Rect, icon: Option<&Icon>, label: &str, lo
             if enabled { ON_DANGER } else { ON_DANGER.gamma_multiply(0.6) }
         }
         Kind::Ghost => {
-            painter.rect_filled(rect, radius, mix(RAISED, HIGH, hover.max(if pressed { 1.0 } else { 0.0 })).gamma_multiply(if enabled { 1.0 } else { 0.6 }));
+            painter.rect_filled(rect, radius, mix(raised(), high(), hover.max(if pressed { 1.0 } else { 0.0 })).gamma_multiply(if enabled { 1.0 } else { 0.6 }));
             if enabled { TEXT } else { TEXT.gamma_multiply(0.45) }
         }
         Kind::Glass => {
@@ -169,15 +174,15 @@ pub fn icon_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, look: IconLook,
     let (fill, color) = if look.danger {
         (Color32::from_rgba_unmultiplied(240, 124, 112, 36), mix(MUTED, DANGER, hover))
     } else if look.on {
-        (HIGH, AMBER)
+        (high(), AMBER)
     } else if look.dim {
-        (RAISED, mix(FAINT, TEXT, hover))
+        (raised(), mix(FAINT, TEXT, hover))
     } else {
-        (RAISED, mix(MUTED, TEXT, hover))
+        (raised(), mix(MUTED, TEXT, hover))
     };
     let fill = match (look.on, look.border) {
         (true, _) => fill,
-        (_, true) => mix(RAISED, HIGH, hover),
+        (_, true) => mix(raised(), high(), hover),
         _ => fill.gamma_multiply(hover),
     };
     painter.rect_filled(shape, radius, fill);
@@ -218,7 +223,7 @@ pub fn action_button(ui: &mut Ui, id: Id, rect: Rect, icon: &Icon, label: &str, 
 /// A switch filling `track`. `t` is how far on it is, `fade` how strong it is drawn.
 pub fn switch(painter: &Painter, track: Rect, t: f32, fade: f32) {
     let (wide, tall) = (track.width(), track.height());
-    painter.rect_filled(track, CornerRadius::same((tall / 2.0) as u8), mix(HIGH, AMBER, t).gamma_multiply(fade));
+    painter.rect_filled(track, CornerRadius::same((tall / 2.0) as u8), mix(high(), AMBER, t).gamma_multiply(fade));
     // The knob grows as it goes over.
     let knob = pos2(track.min.x + tall / 2.0 + (wide - tall) * t, track.center().y);
     painter.circle_filled(knob, tall * (0.3 + 0.07 * t), mix(MUTED, ON_AMBER, t).gamma_multiply(fade));
@@ -276,11 +281,11 @@ pub fn tile(ui: &mut Ui, id: Id, rect: Rect, tile: &Tile) -> Option<Pressed> {
     let fade = if tile.enabled { 1.0 } else { 0.5 };
     let shape = if pressed { shrink(rect, 0.98) } else { rect };
     let painter = ui.painter();
-    let ground = mix(mix(SURFACE, WARM, on), mix(RAISED, mix(WARM, AMBER, 0.12), on), hover);
+    let ground = mix(mix(surface(), warm(), on), mix(raised(), mix(warm(), AMBER, 0.12), on), hover);
     painter.rect_filled(shape, CornerRadius::same(radius), mix(ground, mix(AMBER, AMBER_HOVER, hover), first));
 
     let mark = Rect::from_min_size(shape.min + vec2(pad, pad), vec2(badge, badge));
-    painter.circle_filled(mark.center(), badge / 2.0, mix(mix(HIGH, AMBER, on), ON_AMBER, first).gamma_multiply(fade));
+    painter.circle_filled(mark.center(), badge / 2.0, mix(mix(high(), AMBER, on), ON_AMBER, first).gamma_multiply(fade));
     let color = mix(mix(TEXT, ON_AMBER, on), AMBER, first);
     icons::paint(painter, Rect::from_center_size(mark.center(), vec2(icon, icon)), tile.icon, color.gamma_multiply(fade), 1.7 * icon / 24.0);
 
@@ -335,7 +340,7 @@ pub fn segments(ui: &mut Ui, id: Id, bar: Rect, options: &[&str], current: usize
     const INSET: f32 = 3.0;
     let fade = if enabled { 1.0 } else { 0.45 };
     let round = (bar.height() * 0.3) as u8;
-    ui.painter().rect_filled(bar, CornerRadius::same(round), WELL);
+    ui.painter().rect(bar, CornerRadius::same(round), well(), Stroke::new(1.0, edge()), StrokeKind::Inside);
     let cell = vec2((bar.width() - 2.0 * INSET) / options.len().max(1) as f32, bar.height() - 2.0 * INSET);
     let place = |at: f32| Rect::from_min_size(bar.min + vec2(INSET + cell.x * at, INSET), cell);
     // The highlight slides to the picked option.
@@ -393,7 +398,7 @@ pub fn disclosure(ui: &mut Ui, id: Id, rect: Rect, open: bool, kind: Kind, label
     let shape = if response.is_pointer_button_down_on() { shrink(rect, 0.92) } else { rect };
     let painter = ui.painter();
     let lit = hover.max(turned);
-    let fill = if kind == Kind::Glass { glass(0.13 + 0.07 * lit) } else { mix(RAISED, HIGH, lit) };
+    let fill = if kind == Kind::Glass { glass(0.13 + 0.07 * lit) } else { mix(raised(), high(), lit) };
     painter.rect_filled(shape, CornerRadius::same((rect.height() * 0.31) as u8), fill);
     let center = shape.center();
     let dip = 2.25 * (1.0 - 2.0 * turned);
@@ -452,6 +457,26 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A tick in `rect`, drawn along its length as far as `t`, as stroke-dashoffset does on the web page.
+pub fn tick(painter: &Painter, rect: Rect, t: f32, stroke: Stroke) {
+    let points = [pos2(3.6, 8.4), pos2(6.5, 11.3), pos2(12.4, 4.9)].map(|p| rect.min + p.to_vec2() * (rect.width() / 16.0));
+    let first = points[0].distance(points[1]);
+    let total = first + points[1].distance(points[2]);
+    let drawn = total * t.clamp(0.0, 1.0);
+    if drawn <= 0.0 {
+        return;
+    }
+    // One line around the corner, with round ends.
+    let mut line = vec![points[0], points[0].lerp(points[1], (drawn / first).min(1.0))];
+    if drawn > first {
+        line.push(points[1].lerp(points[2], (drawn - first) / (total - first)));
+    }
+    for end in [line[0], line[line.len() - 1]] {
+        painter.circle_filled(end, stroke.width / 2.0, stroke.color);
+    }
+    painter.line(line, stroke);
+}
+
 /// The "Remember this PC" box: a tick that draws itself in, a label and a note under it.
 pub fn remember(ui: &mut Ui, on: &mut bool, label: &str, note: &str, width: f32) -> Response {
     let text_width = width - 22.0 - 12.0;
@@ -467,24 +492,12 @@ pub fn remember(ui: &mut Ui, on: &mut bool, label: &str, note: &str, width: f32)
     let t = theme::ease(ui.ctx().animate_bool_with_time(response.id.with("on"), *on, theme::motion(0.3)));
     let mark = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(20.0, 20.0));
     let painter = ui.painter();
-    painter.rect_filled(mark, CornerRadius::same(6), mix(WELL, AMBER, t));
+    painter.rect_filled(mark, CornerRadius::same(6), mix(well(), AMBER, t));
     if t < 1.0 {
-        painter.rect_stroke(mark, CornerRadius::same(6), Stroke::new(1.0, HAIRLINE.gamma_multiply(1.0 - t)), StrokeKind::Inside);
+        painter.rect_stroke(mark, CornerRadius::same(6), Stroke::new(1.0, hairline().gamma_multiply(1.0 - t)), StrokeKind::Inside);
     }
     if t > 0.0 {
-        // The tick draws along its length, as stroke-dashoffset does on the web page.
-        let points = [pos2(3.6, 8.4), pos2(6.5, 11.3), pos2(12.4, 4.9)];
-        let at = |p: Pos2| mark.min + vec2(2.0, 2.0) + p.to_vec2();
-        let first = points[0].distance(points[1]);
-        let total = first + points[1].distance(points[2]);
-        let drawn = total * t;
-        let stroke = Stroke::new(2.2, ON_AMBER);
-        let end_first = if drawn < first { points[0].lerp(points[1], drawn / first) } else { points[1] };
-        painter.line_segment([at(points[0]), at(end_first)], stroke);
-        if drawn > first {
-            let end = points[1].lerp(points[2], ((drawn - first) / (total - first)).min(1.0));
-            painter.line_segment([at(points[1]), at(end)], stroke);
-        }
+        tick(painter, mark.shrink(2.0), t, Stroke::new(2.2, ON_AMBER));
     }
     let x = mark.max.x + 12.0;
     let title_height = title.size().y;
@@ -547,9 +560,16 @@ pub fn gradient_v(painter: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
 
 /// A round light that fades out towards `radius`.
 pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let mut mesh = Mesh::default();
+    glow_mesh(&mut mesh, center, radius, color);
+    painter.add(mesh);
+}
+
+/// Adds the triangles that [`glow`] draws, always as many.
+pub fn glow_mesh(mesh: &mut Mesh, center: Pos2, radius: f32, color: Color32) {
     const AROUND: u32 = 48;
     const RINGS: u32 = 8;
-    let mut mesh = Mesh::default();
+    let first = mesh.vertices.len() as u32;
     mesh.colored_vertex(center, color);
     for ring in 1..=RINGS {
         let out = ring as f32 / RINGS as f32;
@@ -557,16 +577,16 @@ pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
         for step in 0..AROUND {
             let (sin, cos) = (step as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
             mesh.colored_vertex(center + vec2(cos, sin) * radius * out, shade);
-            let (here, next) = (1 + (ring - 1) * AROUND + step, 1 + (ring - 1) * AROUND + (step + 1) % AROUND);
+            let start = first + 1 + (ring - 1) * AROUND;
+            let (here, next) = (start + step, start + (step + 1) % AROUND);
             if ring == 1 {
-                mesh.add_triangle(0, here, next);
+                mesh.add_triangle(first, here, next);
             } else {
                 mesh.add_triangle(here - AROUND, here, next);
                 mesh.add_triangle(here - AROUND, next, next - AROUND);
             }
         }
     }
-    painter.add(mesh);
 }
 
 /// A thin circle in the colours `color` gives for each place on it.
@@ -700,7 +720,7 @@ pub fn slider(ui: &mut Ui, id: Id, rect: Rect, value: &mut f32, label: &str) -> 
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered() || response.dragged(), theme::motion(0.25));
     let painter = ui.painter();
     let split = track.min.x + track.width() * *value;
-    painter.rect_filled(track, CornerRadius::same(2), HIGH);
+    painter.rect_filled(track, CornerRadius::same(2), high());
     painter.rect_filled(Rect::from_min_max(track.min, pos2(split, track.max.y)), CornerRadius::same(2), AMBER);
     let grow = if response.is_pointer_button_down_on() { 0.94 } else { 1.0 + 0.18 * hover };
     painter.circle_filled(pos2(split, track.center().y), 7.0 * grow, TEXT);

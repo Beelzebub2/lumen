@@ -31,6 +31,7 @@ mod update;
 mod viewer;
 mod window;
 
+use lumen_kit::ui::shell;
 use lumen_kit::{gfx, picture, ui};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -417,6 +418,17 @@ impl App {
         }
     }
 
+    /// Has all of Lumen's windows follow the theme that is set.
+    fn follow_theme(&self) {
+        if !shell::set_amoled(self.shared.store.get().amoled) {
+            return;
+        }
+        let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
+        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()) {
+            shell.redraw();
+        }
+    }
+
     fn handle(&mut self, event_loop: &ActiveEventLoop, requests: Vec<Request>) {
         for request in requests {
             match request {
@@ -429,6 +441,7 @@ impl App {
                     }
                 }
                 Request::Changed => {
+                    self.follow_theme();
                     if let Some(hub) = &mut self.hub {
                         hub.apply_settings();
                     }
@@ -456,6 +469,7 @@ impl App {
                 Request::ForgetEverything => {
                     let _ = system::set_start_at_sign_in(false);
                     self.shared.store.forget_everything();
+                    self.follow_theme();
                     self.shared.remote.turned(false);
                     self.shared.desk.stop();
                     if let Some(hub) = &mut self.hub {
@@ -522,7 +536,7 @@ impl App {
                     self.shared.updater.check_now();
                     self.redraw_main();
                 }
-                Request::InstallUpdate => match self.shared.updater.install() {
+                Request::InstallUpdate => match self.shared.updater.install(self.shared.store.get().amoled) {
                     Ok(true) => event_loop.exit(),
                     result => {
                         if let Err(error) = result {
@@ -864,6 +878,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let store = Arc::new(Store::open());
+    shell::set_amoled(store.get().amoled);
     #[cfg(windows)]
     legacy::import(&store);
     let links_ref: Arc<std::sync::OnceLock<std::sync::Weak<Links>>> = Arc::new(std::sync::OnceLock::new());
@@ -935,11 +950,11 @@ fn main() {
         });
         Files::new(runtime.handle().clone(), Arc::clone(&doors), events)
     };
-    let shelf = Shelf::new(runtime.handle().clone(), doors, draw);
+    let shelf = Shelf::new(runtime.handle().clone(), doors, Arc::clone(&draw));
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();
-        Updater::start(Arc::clone(&updater), Arc::clone(&notify));
+        Updater::start(Arc::clone(&updater), draw);
     }
 
     let start = start::available().then(|| {

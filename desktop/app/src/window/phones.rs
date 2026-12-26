@@ -518,7 +518,7 @@ pub fn listed(ui: &mut Ui, id: Id, rect: Rect, row: &Row, device: &Device, view:
     device.draw(ui.painter(), Rect::from_center_size(center, vec2(26.0, 42.0)), lit * (0.92 + 0.3 * hover));
     if live {
         let dot = center + vec2(13.0, -20.0);
-        ui.painter().circle_filled(dot, 6.0, widgets::mix(WELL, RAISED, on));
+        ui.painter().circle_filled(dot, 6.0, widgets::mix(well(), raised(), on));
         ui.painter().circle_filled(dot, 4.0, LIVE);
     }
     if narrow {

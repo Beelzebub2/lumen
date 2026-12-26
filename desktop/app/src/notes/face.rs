@@ -123,7 +123,7 @@ impl<'a> Face<'a> {
         let hovered = ui.rect_contains_pointer(area);
         if sizes.row {
             let hover = ui.ctx().animate_bool_with_time(id.with("hover"), hovered, theme::motion(0.15));
-            ui.painter().rect_filled(area.shrink2(vec2(4.0, 1.0)), CornerRadius::same(12), RAISED.gamma_multiply(hover.max(if self.open { 0.7 } else { 0.0 })));
+            ui.painter().rect_filled(area.shrink2(vec2(4.0, 1.0)), CornerRadius::same(12), raised().gamma_multiply(hover.max(if self.open { 0.7 } else { 0.0 })));
         }
         let mut touch = whole.clicked().then_some(Touch::Did(Deed::Open));
         widgets::focus_ring(ui, &whole, area.shrink(6.0), 10);
@@ -210,13 +210,13 @@ impl<'a> Face<'a> {
                 if let Some(icon) = icon {
                     let side = (place.width() * 0.44).round();
                     let badge = Rect::from_min_size(place.max - vec2(side - 3.0, side - 3.0), vec2(side, side));
-                    painter.circle_filled(badge.center(), side / 2.0 + 2.0, SURFACE);
+                    painter.circle_filled(badge.center(), side / 2.0 + 2.0, surface());
                     icon.paint(painter, badge, 0.0, Color32::WHITE);
                 }
             }
             (None, Some(icon)) => icon.paint(painter, place.shrink(1.0), 0.0, Color32::WHITE),
             (None, None) if note.sign.is_some() => {
-                painter.rect_filled(place, CornerRadius::same(12), RAISED);
+                painter.rect_filled(place, CornerRadius::same(12), raised());
                 if let Some(sign) = note.sign {
                     let sign = sign.icon();
                     let side = (place.width() * 0.5).round();
@@ -224,7 +224,7 @@ impl<'a> Face<'a> {
                 }
             }
             (None, None) => {
-                painter.rect_filled(place, CornerRadius::same(12), RAISED);
+                painter.rect_filled(place, CornerRadius::same(12), raised());
                 let letter = note.app_name.chars().next().unwrap_or('•').to_uppercase().to_string();
                 painter.text(place.center(), Align2::CENTER_CENTER, letter, theme::semibold(place.width() * 0.42), MUTED);
             }
@@ -282,8 +282,8 @@ impl<'a> Face<'a> {
             .desired_width(field.width())
             .frame(
                 egui::Frame::new()
-                    .fill(WELL)
-                    .stroke(Stroke::new(1.0, HAIRLINE))
+                    .fill(well())
+                    .stroke(Stroke::new(1.0, hairline()))
                     .corner_radius(CornerRadius::same(look.radius))
                     .inner_margin(egui::Margin::symmetric(11, above_below)),
             );
@@ -316,7 +316,7 @@ fn sign_button(ui: &mut Ui, place: Rect, button: &Button, sign: Sign) -> bool {
     response.widget_info(|| WidgetInfo::labeled(Part::Button, true, &button.title));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
     let shape = if response.is_pointer_button_down_on() { place.shrink(1.5) } else { place };
-    ui.painter().rect_filled(shape, CornerRadius::same(17), HIGH.gamma_multiply(0.55 + 0.45 * hover));
+    ui.painter().rect_filled(shape, CornerRadius::same(17), high().gamma_multiply(0.55 + 0.45 * hover));
     let icon = sign.icon();
     icons::paint(ui.painter(), Rect::from_center_size(shape.center(), vec2(19.0, 19.0)), icon, widgets::mix(MUTED, TEXT, hover), 1.7 * 19.0 / icon.view());
     widgets::focus_ring(ui, &response, place, 17);
@@ -331,7 +331,7 @@ fn look(sizes: &Sizes, kind: Kind) -> Look {
 
 /// How far along something is.
 fn bar(ui: &Ui, place: Rect, progress: Progress) {
-    ui.painter().rect_filled(place, CornerRadius::same(2), HIGH);
+    ui.painter().rect_filled(place, CornerRadius::same(2), high());
     match progress.percent {
         Some(percent) => {
             let done = place.width() * (percent.min(100) as f32 / 100.0);
