@@ -71,11 +71,11 @@ public final class RemoteActivity extends Activity {
             finish();
             return;
         }
-        getWindow().setStatusBarColor(Look.BACKGROUND);
-        getWindow().setNavigationBarColor(Look.BACKGROUND);
+        getWindow().setStatusBarColor(Look.background());
+        getWindow().setNavigationBarColor(Look.background());
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root = look.column();
-        root.setBackgroundColor(Look.BACKGROUND);
+        root.setBackgroundColor(Look.background());
         root.setPadding(dp(16), dp(8), dp(16), dp(12));
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {

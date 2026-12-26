@@ -9,11 +9,11 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import dev.lumen.screencast.Bridge;
 
 /** Lumen's look in Android's own views, for the screens that control a PC. */
 final class Look {
 
-    static final int BACKGROUND = 0xFF0E0D0B;
     static final int SURFACE = 0xFF171613;
     static final int RAISED = 0xFF201E1A;
     static final int HAIRLINE = 0xFF2E2B26;
@@ -23,6 +23,11 @@ final class Look {
     static final int ON_AMBER = 0xFF2B1C08;
 
     private final Context context;
+
+    /** What everything stands on: black in the AMOLED theme. */
+    static int background() {
+        return Bridge.amoled() ? 0xFF000000 : 0xFF0E0D0B;
+    }
 
     Look(Context context) {
         this.context = context;

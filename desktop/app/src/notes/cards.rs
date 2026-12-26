@@ -423,6 +423,6 @@ pub fn panel(ui: &Ui, rect: Rect, clear: bool) {
     if clear {
         painter.add(Shadow { offset: [0, 4], blur: 20, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(rect, radius));
     }
-    painter.rect_filled(rect, radius, SURFACE);
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, HAIRLINE), StrokeKind::Inside);
+    painter.rect_filled(rect, radius, surface());
+    painter.rect_stroke(rect, radius, Stroke::new(1.0, hairline()), StrokeKind::Inside);
 }

@@ -262,7 +262,7 @@ impl Drawing<'_> {
         self.header(ui, Rect::from_min_size(rect.min, vec2(rect.width(), HEADER)));
         self.footer(ui, Rect::from_min_max(pos2(rect.min.x, rect.max.y - FOOTER), rect.max));
         let middle = Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER), pos2(rect.max.x, (rect.max.y - FOOTER).max(rect.min.y + HEADER)));
-        let line = Stroke::new(1.0, HAIRLINE);
+        let line = Stroke::new(1.0, hairline());
         ui.painter().hline(rect.min.x + 1.0..=rect.max.x - 1.0, middle.min.y, line);
         ui.painter().hline(rect.min.x + 1.0..=rect.max.x - 1.0, middle.max.y, line);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(middle));
@@ -444,7 +444,7 @@ fn room(ui: &mut Ui, height: f32) -> Rect {
 
 fn separator(ui: &mut Ui) {
     let row = room(ui, 1.0);
-    ui.painter().hline(row.min.x + 16.0..=row.max.x - 16.0, row.min.y, Stroke::new(1.0, HAIRLINE));
+    ui.painter().hline(row.min.x + 16.0..=row.max.x - 16.0, row.min.y, Stroke::new(1.0, hairline()));
 }
 
 fn caption(ui: &mut Ui, text: &str) -> Rect {
@@ -460,7 +460,7 @@ fn text_button(ui: &mut Ui, id: Id, end: Pos2, label: &str) -> bool {
     let response = ui.interact(place, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let hover = ui.ctx().animate_bool_with_time(id.with("hover"), response.hovered(), theme::motion(0.15));
-    ui.painter().rect_filled(place, CornerRadius::same(7), RAISED.gamma_multiply(hover));
+    ui.painter().rect_filled(place, CornerRadius::same(7), raised().gamma_multiply(hover));
     ui.painter().text(place.center(), Align2::CENTER_CENTER, label, theme::medium(12.0), mix(MUTED, TEXT, hover));
     widgets::focus_ring(ui, &response, place, 7);
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -476,7 +476,7 @@ fn tile(ui: &mut Ui, id: Id, place: Rect, icon: &Icon, label: &str, on: bool, en
     let shape = if response.is_pointer_button_down_on() { place.shrink(1.0) } else { place };
     let fade = if enabled { 1.0 } else { 0.4 };
     let painter = ui.painter();
-    painter.rect_filled(shape, CornerRadius::same(12), mix(mix(RAISED, HIGH, hover), mix(AMBER, AMBER_HOVER, hover), lit).gamma_multiply(if enabled { 1.0 } else { 0.6 }));
+    painter.rect_filled(shape, CornerRadius::same(12), mix(mix(raised(), high(), hover), mix(AMBER, AMBER_HOVER, hover), lit).gamma_multiply(if enabled { 1.0 } else { 0.6 }));
     let sign = Rect::from_center_size(pos2(shape.center().x, shape.min.y + 20.0), vec2(19.0, 19.0));
     icons::paint(painter, sign, icon, mix(mix(MUTED, TEXT, hover), ON_AMBER, lit).gamma_multiply(fade), 1.8 * 19.0 / icon.view());
     painter.text(pos2(shape.center().x, shape.max.y - 14.0), Align2::CENTER_CENTER, label, theme::medium(12.0), mix(TEXT, ON_AMBER, lit).gamma_multiply(fade));

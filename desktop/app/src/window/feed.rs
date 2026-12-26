@@ -83,7 +83,7 @@ fn one(ui: &mut Ui, page: &Page, card: &mut Card, item: &Item, phone: Option<Str
             ui.painter().image(picture, tile, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         None => {
-            ui.painter().rect_filled(tile, CornerRadius::same(14), HIGH);
+            ui.painter().rect_filled(tile, CornerRadius::same(14), high());
             let letter = item.app_name.chars().next().unwrap_or('?').to_uppercase().to_string();
             ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, letter, theme::semibold(16.0), MUTED);
         }

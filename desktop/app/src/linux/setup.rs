@@ -38,11 +38,12 @@ pub fn pick(release: &serde_json::Value) -> Option<Download> {
     has.then_some(Download { version })
 }
 
-pub async fn get(_client: &reqwest::Client, download: Download) -> Result<Ready, String> {
+/// There is nothing to download: the page is where the packages are.
+pub async fn get(_client: &reqwest::Client, download: Download, _progress: &(dyn Fn(u8) + Send + Sync)) -> Result<Ready, String> {
     Ok(format!("{PAGE}v{}", download.version))
 }
 
-pub fn install(page: &Ready) -> Result<bool, String> {
+pub fn install(page: &Ready, _amoled: bool) -> Result<bool, String> {
     system::open_page(page).map(|()| false)
 }
 

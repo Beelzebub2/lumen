@@ -41,8 +41,6 @@ use decode::{Counters, Picture};
 /// The title bar's height, and the strip of controls beside a docked picture (--title and --strip in CSS).
 const TITLE: f32 = 40.0;
 const STRIP: f32 = 52.0;
-/// What stands over the picture.
-const FLOATING: Color32 = Color32::from_rgba_unmultiplied_const(26, 24, 21, 232);
 const PIN_LENGTH: usize = 6;
 /// Floating controls hide when the mouse rests this long.
 const IDLE_AFTER: Duration = Duration::from_millis(2600);
@@ -59,6 +57,11 @@ fn toast_for(message: &str) -> Duration {
 const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(5);
+
+/// What stands over the picture: a surface that lets a little of it through.
+fn over_picture() -> Color32 {
+    surface().gamma_multiply(0.91)
+}
 
 #[derive(Clone)]
 enum View {
@@ -717,7 +720,7 @@ impl State {
         let panel = panel.translate(vec2(8.0 * (1.0 - shown), 0.0));
         ui.scope(|ui| {
             ui.set_opacity(shown);
-            ui.painter().rect_filled(panel, CornerRadius::same(16), FLOATING);
+            ui.painter().rect_filled(panel, CornerRadius::same(16), over_picture());
             let track = Rect::from_min_max(pos2(panel.min.x + 14.0, panel.center().y - 11.0), pos2(panel.max.x - 14.0, panel.center().y + 11.0));
             let response = widgets::slider(ui, slider_id, track, &mut volume, "Phone sound volume");
             if response.changed() || response.drag_stopped() {
@@ -1296,7 +1299,7 @@ impl State {
             widgets::gradient_v(
                 ui.painter(),
                 rect,
-                &[(0.0, Color32::from_rgba_unmultiplied(9, 8, 7, (0.82 * 255.0 * opacity) as u8)), (1.0, Color32::TRANSPARENT)],
+                &[(0.0, well().gamma_multiply(0.82 * opacity)), (1.0, Color32::TRANSPARENT)],
             );
         }
         let title = format!("{}", self.name);
@@ -1525,7 +1528,7 @@ impl State {
             shell::video_slot(ui, pic);
         }
         if cover > 0.0 {
-            let back = if fullscreen { Color32::BLACK } else { BG };
+            let back = if fullscreen { Color32::BLACK } else { bg() };
             ui.painter().rect_filled(pic.expand(1.0), CornerRadius::ZERO, back.gamma_multiply(cover));
         }
         // The picture takes the mouse: while controlling, presses, drags and the wheel go to the phone;
@@ -1653,7 +1656,7 @@ impl State {
             ui.scope(|ui| {
                 ui.set_opacity(t);
                 let painter = ui.painter();
-                painter.rect_filled(card, CornerRadius::same(20), FLOATING);
+                painter.rect_filled(card, CornerRadius::same(20), over_picture());
                 amber_dot(ui, pos2(card.center().x, y + 6.0), 6.0);
                 y += 12.0 + 4.0 + 12.0;
                 let title_height = title_galley.size().y;
@@ -1675,7 +1678,7 @@ impl State {
             ui.scope(|ui| {
                 ui.set_opacity(t);
                 let painter = ui.painter();
-                painter.rect_filled(card, CornerRadius::same(20), FLOATING);
+                painter.rect_filled(card, CornerRadius::same(20), over_picture());
                 amber_dot(ui, pos2(card.min.x + 16.0 + 4.5, card.center().y), 4.5);
                 let x = card.min.x + 16.0 + 9.0 + 14.0;
                 let top = card.center().y - text_height / 2.0;
@@ -1746,9 +1749,9 @@ impl State {
             if index == 2 {
                 let (a, b) = if vertical { (start.x - 11.0, start.x + 11.0) } else { (start.y - 11.0, start.y + 11.0) };
                 if vertical {
-                    ui.painter().hline(a..=b, at + 4.5, Stroke::new(1.0, HAIRLINE));
+                    ui.painter().hline(a..=b, at + 4.5, Stroke::new(1.0, hairline()));
                 } else {
-                    ui.painter().vline(at + 4.5, a..=b, Stroke::new(1.0, HAIRLINE));
+                    ui.painter().vline(at + 4.5, a..=b, Stroke::new(1.0, hairline()));
                 }
                 at += 9.0;
             }
@@ -1805,7 +1808,7 @@ impl State {
             clicked = Some(Tool::Disconnect);
         }
         y -= 4.0 + 1.0 + 4.0;
-        ui.painter().hline((x - 11.0)..=(x + 11.0), y + 4.5, Stroke::new(1.0, HAIRLINE));
+        ui.painter().hline((x - 11.0)..=(x + 11.0), y + 4.5, Stroke::new(1.0, hairline()));
         for (icon, label, tool, on) in buttons.iter().rev() {
             y -= size + 2.0;
             let rect = Rect::from_center_size(pos2(x, y + size / 2.0), vec2(size, size));
@@ -1820,7 +1823,7 @@ impl State {
             self.sound_control(ui, rect, look, None, Some(strip.min.x));
         }
         y -= 4.0 + 1.0 + 4.0;
-        ui.painter().hline((x - 11.0)..=(x + 11.0), y + 4.5, Stroke::new(1.0, HAIRLINE));
+        ui.painter().hline((x - 11.0)..=(x + 11.0), y + 4.5, Stroke::new(1.0, hairline()));
         y -= 8.0 + 10.0;
         widgets::live_dot(ui, pos2(x, y + 5.0), 3.5);
         if let Some(tool) = clicked {
@@ -1855,7 +1858,7 @@ impl State {
         ui.scope(|ui| {
             ui.set_opacity(opacity);
             if floating {
-                ui.painter().rect_filled(rect, CornerRadius::same(20), FLOATING);
+                ui.painter().rect_filled(rect, CornerRadius::same(20), over_picture());
             }
             let y = rect.center().y;
             let mut x = rect.min.x + padding.0;
@@ -1871,7 +1874,7 @@ impl State {
                 x += w;
             }
             x += 8.0 + 4.0;
-            ui.painter().vline(x, (y - 11.0)..=(y + 11.0), Stroke::new(1.0, HAIRLINE));
+            ui.painter().vline(x, (y - 11.0)..=(y + 11.0), Stroke::new(1.0, hairline()));
             x += 5.0;
             if self.sound_on {
                 let button = Rect::from_min_size(pos2(x, y - size / 2.0), vec2(size, size));
@@ -1889,7 +1892,7 @@ impl State {
                 x += size + 2.0;
             }
             x += 2.0;
-            ui.painter().vline(x, (y - 11.0)..=(y + 11.0), Stroke::new(1.0, HAIRLINE));
+            ui.painter().vline(x, (y - 11.0)..=(y + 11.0), Stroke::new(1.0, hairline()));
             x += 5.0;
             let button = Rect::from_min_size(pos2(x, y - size / 2.0), vec2(size, size));
             if widgets::icon_button(ui, Id::unique("tool-disconnect"), button, &icons::CLOSE, IconLook { danger: true, ..look }, "Disconnect").clicked() {
@@ -1918,7 +1921,7 @@ impl State {
         };
         ui.scope(|ui| {
             ui.set_opacity(shown);
-            ui.painter().rect_filled(panel, CornerRadius::same(20), FLOATING);
+            ui.painter().rect_filled(panel, CornerRadius::same(20), over_picture());
             if row {
                 self.keys_strip(ui, pos2(panel.min.x + 6.0, panel.center().y), false, size);
             } else {
@@ -1963,7 +1966,7 @@ impl State {
         let height = 16.0 + 18.0 + 12.0 + rows.len() as f32 * row_height - 7.0 + 16.0;
         let rect = Rect::from_min_size(pos2(full.min.x + 18.0, full.min.y + top), vec2(width, height));
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(20), FLOATING);
+        painter.rect_filled(rect, CornerRadius::same(20), over_picture());
         let inner = rect.shrink2(vec2(18.0, 16.0));
         painter.text(inner.min, Align2::LEFT_TOP, "Stream", theme::medium(13.0), FAINT);
         let mut y = inner.min.y + 18.0 + 12.0;
@@ -2019,7 +2022,7 @@ impl State {
         let response = ui.interact(rect, Id::unique("recording"), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Status, true, format!("Recording, {words}")));
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(13), Color32::from_rgba_unmultiplied(9, 8, 7, 200));
+        painter.rect_filled(rect, CornerRadius::same(13), well().gamma_multiply(0.78));
         painter.circle_filled(pos2(rect.min.x + 14.0, rect.center().y), 4.0, DANGER);
         painter.galley(pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
         ui.ctx().request_repaint_after(Duration::from_millis(1_000 - u64::from(elapsed.subsec_millis())));
@@ -2039,7 +2042,7 @@ impl State {
         let size = galley.size() + vec2(32.0, 20.0);
         let rect = Rect::from_min_size(pos2(full.center().x - size.x / 2.0, full.min.y + top - 10.0 * (1.0 - t)), size);
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(18), RAISED.gamma_multiply(t));
+        painter.rect_filled(rect, CornerRadius::same(18), raised().gamma_multiply(t));
         painter.galley(rect.min + vec2(16.0, 10.0), galley, TEXT.gamma_multiply(t));
         if t < 1.0 {
             ui.ctx().request_repaint();

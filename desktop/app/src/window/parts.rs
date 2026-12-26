@@ -80,7 +80,7 @@ pub fn choose(ui: &mut Ui, page: &Page, phones: Vec<Who>, chosen: &mut Option<St
 pub fn notice(ui: &mut Ui, page: &Page, icon: &Icon, title: &str, text: &str, button: Option<&str>) -> bool {
     let middle = page.left + page.width / 2.0;
     let mut y = ui.cursor().min.y + 44.0;
-    ui.painter().circle_filled(pos2(middle, y + 28.0), 28.0, RAISED);
+    ui.painter().circle_filled(pos2(middle, y + 28.0), 28.0, raised());
     icons::paint(ui.painter(), Rect::from_center_size(pos2(middle, y + 28.0), vec2(26.0, 26.0)), icon, AMBER, 1.6);
     y += 56.0 + 18.0;
     let title = ui.painter().text(pos2(middle, y), Align2::CENTER_TOP, title, theme::semibold(17.0), TEXT);
@@ -127,7 +127,7 @@ pub fn field(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, hint: &str) -> 
 }
 
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(WELL).stroke(Stroke::new(1.0, HAIRLINE)).corner_radius(CornerRadius::same(11)).inner_margin(egui::Margin::symmetric(12, 9))
+    egui::Frame::new().fill(well()).stroke(Stroke::new(1.0, hairline())).corner_radius(CornerRadius::same(11)).inner_margin(egui::Margin::symmetric(12, 9))
 }
 
 /// One line of text that ends in an ellipsis where the room does.

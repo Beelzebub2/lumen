@@ -7,7 +7,7 @@ use lumen_kit::ui::theme;
 use lumen_kit::ui::widgets::{self, IconLook, Kind};
 use lumen_link::message::{MediaAction, Player};
 
-use super::{ago, change, entry_when, spaced_pin, Action, Nav, Remote, Speaker, Speaking, View, GAP};
+use super::{ago, change, entry_beside, spaced_pin, Action, Nav, Remote, Speaker, Speaking, View, GAP};
 use crate::store;
 
 /// Between groups that have little to do with each other.
@@ -165,7 +165,7 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
     }
     let mut card = Card::begin(ui, page);
     let room = if pc.saved { 52.0 } else { 0.0 };
-    let (said, pressed) = entry_when(ui, &mut card, pc.id, (&icons::DESKTOP, pc.active), pc.name, &pc.status, &buttons, true, room);
+    let (said, pressed) = entry_beside(ui, &mut card, pc.id, (&icons::DESKTOP, pc.active), pc.name, &pc.status, &buttons, room);
     if let Some(index) = pressed {
         *action = Some(picked.swap_remove(index));
     }
@@ -351,7 +351,7 @@ fn pin(ui: &Ui, rect: Rect, pin: &str) {
     for (index, digit) in pin.chars().enumerate() {
         let apart = if index >= count / 2 { middle } else { 0.0 };
         let tile = Rect::from_min_size(pos2(rect.min.x + (width + gap) * index as f32 + apart, rect.min.y), vec2(width, rect.height()));
-        ui.painter().rect_filled(tile, CornerRadius::same(16), theme::WARM);
+        ui.painter().rect_filled(tile, CornerRadius::same(16), theme::warm());
         ui.painter().text(tile.center(), Align2::CENTER_CENTER, digit, theme::semibold(30.0), theme::AMBER_HOVER);
     }
     let response = ui.interact(rect, Id::unique("pin"), Sense::hover());

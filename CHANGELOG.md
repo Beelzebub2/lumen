@@ -4,6 +4,14 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- An AMOLED theme with black grounds, for the phone app and the desktop app. Choose it under **Settings > Theme** on the phone, and under **Settings > Look** on the PC. On an OLED screen the black parts are off, which saves power. Each app has a switch of its own.
+
+### Changed
+
+- Looking for updates is easier to follow, on the phone and on the PC. A light goes around Lumen's icon while it looks, the ring fills with the download, and the icon keeps a small badge that says how it ended. The desktop app now shows how much of the download there is, and **Restart to install** is in its settings too. After an update, Lumen Setup says that all went well before it closes.
+
 ## [1.12.0] - 2026-12-26
 
 **Update Lumen on the phone and on the PC.** Until both have this version, a new PC can't be saved and the phone's screen doesn't open on the PC; Lumen says which of the two needs the update. Saved pairs stay linked in the meantime. Reload the phone's page if you have it open in a browser.

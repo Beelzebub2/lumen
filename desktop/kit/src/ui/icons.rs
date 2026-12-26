@@ -79,6 +79,9 @@ pub const COPY: Icon = Icon(&[Round { x: 8.5, y: 8.5, w: 11.5, h: 11.5, r: 2.4 }
 pub const SHARE: Icon = Icon(&[Path("M12 14.5V3.8M8 7.5l4-4 4 4"), Path("M7 11H5.5v9h13v-9H17")], 24.0);
 pub const STOP: Icon = Icon(&[FilledRound { x: 6.5, y: 6.5, w: 11.0, h: 11.0, r: 2.4 }], 24.0);
 pub const PLUS: Icon = Icon(&[Path("M12 5.5v13M5.5 12h13")], 24.0);
+pub const ARROW_UP: Icon = Icon(&[Path("M12 19V5M6 11l6-6 6 6")], 24.0);
+/// An exclamation mark.
+pub const ALERT: Icon = Icon(&[Path("M12 5.5v8M12 18.4h.01")], 24.0);
 pub const ARROW_BACK: Icon = Icon(&[Path("M19.5 12h-15M10.5 6l-6 6 6 6")], 24.0);
 pub const CHECK: Icon = Icon(&[Path("M5.4 12.6l4.35 4.35 8.85-9.6")], 24.0);
 pub const SETTINGS: Icon = Icon(&[Path("M4 7.5h9M19 7.5h1M4 16.5h3M13 16.5h7"), Circle { x: 16.0, y: 7.5, r: 2.5 }, Circle { x: 10.0, y: 16.5, r: 2.5 }], 24.0);
@@ -99,6 +102,8 @@ pub const RING: Icon = Icon(&[Round { x: 8.0, y: 3.5, w: 8.0, h: 15.0, r: 2.0 },
 
 pub const HOUSE: Icon = Icon(&[Path("M4.5 11.2L12 4.6l7.5 6.6V19.5h-5v-5.2h-5v5.2h-5z")], 24.0);
 pub const PLAY: Icon = Icon(&[Path("M8.5 5.8l9.5 6.2-9.5 6.2z")], 24.0);
+/// A circle, half of it full: dark and light.
+pub const THEME: Icon = Icon(&[Circle { x: 12.0, y: 12.0, r: 8.0 }, Path("M12 4v16M13.4 4.2v15.6M14.8 4.6v14.8M16.2 5.4v13.2M17.6 6.6v10.8M19 8.4v7.2")], 24.0);
 pub const MOON: Icon = Icon(&[Path("M19.2 14.4A7.6 7.6 0 1 1 9.6 4.8a6 6 0 0 0 9.6 9.6z")], 24.0);
 pub const LINK: Icon = Icon(&[
     Path("M9.6 14.4l4.8-4.8"),

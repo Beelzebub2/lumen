@@ -229,7 +229,7 @@ impl Card {
         let rect = Rect::from_min_size(pos2(self.left, top), vec2(self.width, height));
         let painter = ui.painter().clone();
         let shape = painter.add(Shape::Noop);
-        self.rows.push(Row { painter, shape, rect, fill: SURFACE });
+        self.rows.push(Row { painter, shape, rect, fill: surface() });
         rect
     }
 
@@ -253,7 +253,7 @@ impl Card {
         let round = CornerRadius::same((side * 0.36) as u8);
         match self.lead.take() {
             Some(Lead::Icon(icon, lit)) => {
-                let (fill, color) = if lit { (AMBER, ON_AMBER) } else { (HIGH, TEXT) };
+                let (fill, color) = if lit { (AMBER, ON_AMBER) } else { (high(), TEXT) };
                 ui.painter().rect_filled(tile, round, fill);
                 icons::paint(ui.painter(), Rect::from_center_size(tile.center(), vec2(self.sizes.icon, self.sizes.icon)), icon, color, 1.6);
             }
@@ -262,7 +262,7 @@ impl Card {
                 ui.painter().image(picture, tile, whole, Color32::WHITE);
             }
             Some(Lead::Picture(None, letter)) => {
-                ui.painter().rect_filled(tile, round, HIGH);
+                ui.painter().rect_filled(tile, round, high());
                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, letter, theme::semibold(self.sizes.title), MUTED);
             }
             None => {}
@@ -282,7 +282,7 @@ impl Card {
         let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
         response.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, title));
         let hover = ui.ctx().animate_bool_with_time(id.with("hover"), enabled && response.hovered(), theme::motion(0.15));
-        self.fill(mix(SURFACE, RAISED, 0.6 * hover));
+        self.fill(mix(surface(), raised(), 0.6 * hover));
         self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let t = theme::ease(ui.ctx().animate_bool_with_time(id.with("on"), on, theme::motion(0.25)));
         let track = Rect::from_min_size(pos2(rect.max.x - self.sizes.side - wide, rect.center().y - tall / 2.0), vec2(wide, tall));
@@ -355,7 +355,7 @@ impl Card {
         );
         let track = Rect::from_min_max(pos2(rect.min.x + 120.0, rect.center().y - 12.0), pos2(rect.max.x - 64.0, rect.center().y + 12.0));
         if !enabled {
-            ui.painter().rect_filled(Rect::from_center_size(track.center(), vec2(track.width() - 14.0, 4.0)), CornerRadius::same(2), HIGH);
+            ui.painter().rect_filled(Rect::from_center_size(track.center(), vec2(track.width() - 14.0, 4.0)), CornerRadius::same(2), high());
             return false;
         }
         let before = *value;
@@ -374,7 +374,7 @@ impl Card {
         let response = ui.interact(rect, id, Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Link, true, title));
         let pressed = ui.ctx().animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on() || response.hovered(), theme::motion(0.12));
-        self.fill(mix(SURFACE, RAISED, 0.8 * pressed));
+        self.fill(mix(surface(), raised(), 0.8 * pressed));
         self.paint_texts(ui, rect, title_galley, detail_galley, height);
         let chevron = Rect::from_center_size(pos2(rect.max.x - 22.0, rect.center().y), vec2(16.0, 16.0));
         icons::paint(ui.painter(), chevron, &icons::CHEVRON, FAINT, 1.5);

@@ -69,6 +69,8 @@ pub struct Screen {
     opening: bool,
     title: (String, Instant),
     summary_since: Instant,
+    /// When the window closes by itself, once an update is over.
+    leaves: Option<Instant>,
     /// Set when the window should close.
     pub close: bool,
 }
@@ -98,6 +100,7 @@ impl Screen {
             opening: false,
             title: (String::new(), now),
             summary_since: now,
+            leaves: None,
             close: false,
         };
         if screen.info.running {
@@ -277,8 +280,12 @@ impl Screen {
         self.stage = Stage::Done;
         self.summary_since = Instant::now();
         if self.installing() && self.info.update {
-            // Lumen started this setup to update itself: open it again straight away.
+            // Lumen started this setup to update itself: open it again straight away. While it starts, this window
+            // says that all went well.
             self.open();
+            if std::mem::take(&mut self.close) {
+                self.leaves = Some(self.summary_since + Duration::from_secs_f32(theme::motion(1.3)));
+            }
         }
     }
 
@@ -325,8 +332,13 @@ impl Screen {
 
     pub fn ui(&mut self, ui: &mut Ui, window: &Window) {
         self.update(ui);
+        if let Some(leaves) = self.leaves {
+            let left = leaves.saturating_duration_since(Instant::now());
+            self.close |= left.is_zero();
+            ui.ctx().request_repaint_after(left);
+        }
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, CornerRadius::ZERO, BG);
+        ui.painter().rect_filled(full, CornerRadius::ZERO, bg());
         self.glow(ui);
 
         let bar = TitleBar { title: self.title(), height: TITLE, pin: None, maximize: false, brand: true };
@@ -398,14 +410,14 @@ impl Screen {
         }
         if self.stage == Stage::Done {
             let t = (self.summary_since.elapsed().as_secs_f32() / theme::motion(0.6).max(0.001)).min(1.0);
-            let pop = spring(t);
+            let pop = theme::spring(t);
             if t < 1.0 {
                 ui.ctx().request_repaint();
             }
             let center = pos2(mark.max.x + 7.0 - 14.0, mark.max.y + 7.0 - 14.0);
             let radius = 14.0 * (0.3 + 0.7 * pop);
             let fill = if self.installing() { AMBER } else { MUTED };
-            ui.painter().circle(center, radius, fill.gamma_multiply(t.min(1.0)), Stroke::new(3.0, BG));
+            ui.painter().circle(center, radius, fill.gamma_multiply(t.min(1.0)), Stroke::new(3.0, bg()));
             let tick = ((self.summary_since.elapsed().as_secs_f32() - theme::motion(0.25)) / theme::motion(0.45).max(0.001)).clamp(0.0, 1.0);
             if tick > 0.0 {
                 let icon = Rect::from_center_size(center, vec2(18.0, 18.0) * (0.3 + 0.7 * pop));
@@ -480,9 +492,9 @@ impl Screen {
         let t = theme::ease(ui.ctx().animate_bool_with_time(Id::unique("option-on"), on, theme::motion(0.4)));
         let accent = if desktop { AMBER } else { DANGER };
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(20), mix(SURFACE, RAISED, 0.5 * hover));
+        painter.rect_filled(rect, CornerRadius::same(20), mix(surface(), raised(), 0.5 * hover));
         let well = Rect::from_min_size(pos2(rect.min.x + 12.0, rect.center().y - 20.0), vec2(40.0, 40.0));
-        painter.rect_filled(well, CornerRadius::same(12), RAISED);
+        painter.rect_filled(well, CornerRadius::same(12), raised());
         icons::paint(painter, Rect::from_center_size(well.center(), vec2(21.0, 21.0)), icon, if desktop { AMBER } else { MUTED }, 1.7);
         let text_x = well.max.x + 14.0;
         let title_galley = painter.layout_no_wrap(title.to_string(), theme::semibold(14.5), TEXT);
@@ -492,7 +504,7 @@ impl Screen {
         painter.galley(pos2(text_x, top), title_galley, TEXT);
         painter.galley(pos2(text_x, top + title_height + 3.0), sub_galley, MUTED);
         let track = Rect::from_min_size(pos2(rect.max.x - 16.0 - 36.0, rect.center().y - 10.0), vec2(36.0, 20.0));
-        painter.rect_filled(track, CornerRadius::same(10), mix(HIGH, accent, t));
+        painter.rect_filled(track, CornerRadius::same(10), mix(high(), accent, t));
         painter.circle_filled(pos2(track.min.x + 10.0 + 16.0 * t, track.center().y), 7.0, mix(MUTED, if desktop { ON_AMBER } else { ON_DANGER }, t));
         widgets::focus_ring(ui, &response, track, 10);
         response.on_hover_cursor(CursorIcon::PointingHand);
@@ -500,14 +512,14 @@ impl Screen {
 
     fn progress(&self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(20), SURFACE);
+        painter.rect_filled(rect, CornerRadius::same(20), surface());
         let step = self.marks.iter().filter(|(at, _)| *at <= self.shown + 0.001).last().map(|(_, name)| *name).unwrap_or("");
         let percent = (self.shown * 100.0).round() as u32;
         let head = rect.min.y + 15.0;
         painter.text(pos2(rect.min.x + 16.0, head), Align2::LEFT_TOP, step, theme::regular(13.0), MUTED);
         painter.text(pos2(rect.max.x - 16.0, head), Align2::RIGHT_TOP, format!("{percent}%"), theme::medium(13.0), TEXT);
         let bar = Rect::from_min_max(pos2(rect.min.x + 16.0, rect.max.y - 17.0 - 6.0), pos2(rect.max.x - 16.0, rect.max.y - 17.0));
-        painter.rect_filled(bar, CornerRadius::same(3), HIGH);
+        painter.rect_filled(bar, CornerRadius::same(3), high());
         let fill = Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * self.shown, bar.max.y));
         if fill.width() > 0.5 {
             let stops: &[(f32, Color32)] = if self.installing() {
@@ -560,7 +572,7 @@ impl Screen {
         let t = rise(0.0);
         let box_rect = rect.translate(vec2(0.0, 8.0 * (1.0 - t)));
         let painter = ui.painter();
-        painter.rect_filled(box_rect, CornerRadius::same(20), SURFACE.gamma_multiply(t));
+        painter.rect_filled(box_rect, CornerRadius::same(20), surface().gamma_multiply(t));
         let tick_color = if self.installing() { AMBER } else { MUTED };
         for (index, (before, strong, after)) in lines.iter().enumerate() {
             let t = rise(0.07 * index as f32);
@@ -653,14 +665,6 @@ impl Screen {
     }
 }
 
-/// An overshooting ease, like the page's spring curve.
-fn spring(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let c1 = 1.70158 * 1.2;
-    let c3 = c1 + 1.0;
-    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
-}
-
 /// Compares two versions such as 1.1.0; negative when `a` is older.
 fn compare(a: &str, b: &str) -> i64 {
     let parts = |text: &str| text.split('.').map(|part| part.trim().parse::<i64>().unwrap_or(0)).collect::<Vec<_>>();
@@ -683,12 +687,5 @@ mod tests {
         assert!(compare("1.2.0", "1.10.0") < 0);
         assert_eq!(compare("1.2", "1.2.0"), 0);
         assert!(compare("2.0.0", "1.9.9") > 0);
-    }
-
-    #[test]
-    fn the_spring_ends_where_it_should() {
-        assert!((spring(1.0) - 1.0).abs() < 1e-6);
-        assert!(spring(0.0).abs() < 1e-6);
-        assert!(spring(0.6) > 1.0, "it overshoots on the way");
     }
 }

@@ -7,21 +7,24 @@ mod home;
 mod pcs;
 mod scene;
 mod settings;
+mod update;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, Color32, ColorImage, CornerRadius, Id, Rect, Role, Sense, TextureHandle, Ui, UiBuilder, WidgetInfo};
+use egui::{pos2, vec2, Align2, ColorImage, CornerRadius, Id, Rect, Role, Sense, TextureHandle, Ui, UiBuilder, WidgetInfo};
 use lumen_kit::ui::ago;
 use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::theme;
+use lumen_kit::ui::update::Flow;
 use lumen_kit::ui::widgets::{self, mix, IconLook, Kind, Look};
 use lumen_link::message::{Look as Shape, MediaAction, Player};
 use lumen_link::Status;
 
 use crate::meter::Meter;
 use crate::store::Settings;
+use update::News;
 
 pub use access::KEEP_COMMAND;
 
@@ -109,6 +112,8 @@ pub struct Nav {
     confirm_forget_all: bool,
     /// The app icons drawn so far on the page that lists apps, by package name.
     icons: HashMap<String, TextureHandle>,
+    /// What shows of looking for a newer Lumen.
+    update: Flow<News>,
 }
 
 impl Default for Nav {
@@ -120,6 +125,7 @@ impl Default for Nav {
             opened_pc: None,
             confirm_forget_all: false,
             icons: HashMap::new(),
+            update: Flow::default(),
         }
     }
 }
@@ -447,9 +453,11 @@ fn change(action: &mut Option<Action>, change: impl FnOnce(&mut Settings) + Send
 
 /// Draws the current screen. Returns what the person asked for, if anything.
 pub fn draw(ui: &mut Ui, insets: Insets, nav: &mut Nav, view: &View) -> Option<Action> {
+    theme::wear(ui, view.settings.amoled);
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0, theme::BG);
+    ui.painter().rect_filled(full, 0, theme::bg());
     let now = ui.input(|input| input.time);
+    nav.update.follow(ui.ctx(), &News::of(view));
     // A screen slides a little and fades in as it opens; with animations off it is just there.
     let duration = theme::motion(0.26);
     let t = if duration <= 0.0 { 1.0 } else { ((now - nav.since) as f32 / duration).clamp(0.0, 1.0) };
@@ -494,7 +502,13 @@ const RAIL: f32 = 92.0;
 /// The bar with the pages that are always one tap away.
 fn tabs(ui: &mut Ui, rect: Rect, full: Rect, sideways: bool, nav: &mut Nav, view: &View, now: f64) {
     let ground = if sideways { Rect::from_min_max(full.min, pos2(rect.max.x, full.max.y)) } else { Rect::from_min_max(pos2(full.min.x, rect.min.y), full.max) };
-    ui.painter().rect_filled(ground, 0, Color32::from_rgb(0x15, 0x14, 0x11));
+    ui.painter().rect_filled(ground, 0, theme::bar());
+    let edge = egui::Stroke::new(1.0, theme::edge());
+    if sideways {
+        ui.painter().vline(ground.max.x, ground.y_range(), edge);
+    } else {
+        ui.painter().hline(ground.x_range(), ground.min.y, edge);
+    }
     let count = TABS.len() as f32;
     // Close together in the middle of a wide screen, where a thumb reaches all of them.
     let each = if sideways { vec2(rect.width(), 84.0) } else { vec2((rect.width() / count).min(150.0), rect.height()) };
@@ -511,7 +525,7 @@ fn tabs(ui: &mut Ui, rect: Rect, full: Rect, sideways: bool, nav: &mut Nav, view
         let painter = ui.painter();
         let center = pos2(cell.center().x, cell.center().y - 11.0);
         let pill = Rect::from_center_size(center, vec2(64.0 * (0.6 + 0.4 * on.max(press)), 34.0));
-        painter.rect_filled(pill, CornerRadius::same(17), mix(theme::HIGH.gamma_multiply(press), theme::AMBER, on));
+        painter.rect_filled(pill, CornerRadius::same(17), mix(theme::high().gamma_multiply(press), theme::AMBER, on));
         icons::paint(painter, Rect::from_center_size(center, vec2(22.0, 22.0)), icon, mix(theme::MUTED, theme::ON_AMBER, on), 1.7);
         let font = if selected { theme::semibold(12.5) } else { theme::medium(12.5) };
         painter.text(pos2(center.x, center.y + 30.0), Align2::CENTER_CENTER, label, font, mix(theme::MUTED, theme::TEXT, on));
@@ -554,12 +568,12 @@ type Choice<'a> = (Option<&'a Icon>, &'a str, Kind);
 /// A row that tells what is going on, with what the person can do about it in buttons under the text. Returns where
 /// the text is, and the button that was pressed.
 fn entry(ui: &mut Ui, card: &mut Card, id: &str, icon: (&'static Icon, bool), title: &str, detail: &str, buttons: &[Choice]) -> (Rect, Option<usize>) {
-    entry_when(ui, card, id, icon, title, detail, buttons, true, 0.0)
+    entry_beside(ui, card, id, icon, title, detail, buttons, 0.0)
 }
 
-/// An [`entry`] whose buttons rest unless `enabled`, with `room` kept free on the right of its text.
+/// An [`entry`] with `room` kept free on the right of its text.
 #[allow(clippy::too_many_arguments)]
-fn entry_when(
+fn entry_beside(
     ui: &mut Ui,
     card: &mut Card,
     id: &str,
@@ -567,7 +581,6 @@ fn entry_when(
     title: &str,
     detail: &str,
     buttons: &[Choice],
-    enabled: bool,
     room: f32,
 ) -> (Rect, Option<usize>) {
     const TALL: f32 = 48.0;
@@ -584,7 +597,7 @@ fn entry_when(
         let left = row.min.x + sizes.side + (width + 8.0) * index as f32;
         let button = Rect::from_min_size(pos2(left, row.min.y + text - 4.0), vec2(width, TALL));
         let look = tall(*kind, TALL);
-        if ui.push_id(("entry", id, index), |ui| widgets::button_with(ui, button, *icon, label, &look, enabled)).inner.clicked() {
+        if ui.push_id(("entry", id, index), |ui| widgets::button_with(ui, button, *icon, label, &look, true)).inner.clicked() {
             pressed = Some(index);
         }
     }
@@ -595,64 +608,6 @@ fn entry_when(
 fn tall(kind: Kind, height: f32) -> Look {
     let look = Look::small(kind);
     Look { height, radius: 16, font: egui::FontId { size: 15.0, ..look.font }, ..look }
-}
-
-/// A newer Lumen: a button to install it, or how that goes.
-fn update_card(ui: &mut Ui, page: &Page, update: &Update, action: &mut Option<Action>) {
-    let mut card = Card::begin(ui, page);
-    let icon = (&icons::DOWNLOAD, true);
-    let pressed = match update {
-        Update::Available { version } => {
-            let title = format!("Lumen {version} is ready");
-            entry(ui, &mut card, "update", icon, &title, "It downloads from GitHub, then Android installs it.", &[(None, "Update", Kind::Primary)]).1
-        }
-        Update::Downloading { version, percent } => {
-            card.icon(icon.0, icon.1);
-            let (title, detail, height) = card.texts(ui, &format!("Downloading Lumen {version}"), &format!("{percent}%"), 0.0, true);
-            let row = card.row(ui, 76.0 + 22.0);
-            card.paint_texts(ui, Rect::from_min_size(row.min, vec2(row.width(), 76.0)), title, detail, height);
-            let track = Rect::from_min_size(pos2(row.min.x + 18.0, row.max.y - 24.0), vec2(row.width() - 36.0, 6.0));
-            let done = track.width() * (*percent).min(100) as f32 / 100.0;
-            ui.painter().rect_filled(track, CornerRadius::same(3), theme::HIGH);
-            ui.painter().rect_filled(Rect::from_min_size(track.min, vec2(done, track.height())), CornerRadius::same(3), theme::AMBER);
-            None
-        }
-        Update::Installing { version } => {
-            entry(ui, &mut card, "update", icon, &format!("Installing Lumen {version}"), "Android may ask you to confirm. Lumen closes when it is done.", &[]).1
-        }
-        Update::Failed { version, message } => {
-            entry(ui, &mut card, "update", icon, &format!("Lumen {version} wasn't installed"), message, &[(None, "Try again", Kind::Ghost)]).1
-        }
-    };
-    card.end(ui);
-    ui.add_space(GAP);
-    if pressed.is_some() {
-        *action = Some(Action::Update);
-    }
-}
-
-/// Whether this is the newest Lumen, and a button to look now. An [`update_card`] takes its place when there is a newer
-/// one.
-fn check_card(ui: &mut Ui, page: &Page, check: Check, now_ms: u64, action: &mut Option<Action>) {
-    let checked;
-    let (title, detail) = match check {
-        Check::NotYet => ("Updates", "Lumen looks for a newer version when it opens."),
-        Check::Checking => ("Checking for updates…", "Asking GitHub for the latest version."),
-        Check::Current(at) => {
-            checked = format!("Checked {}.", ago(now_ms, at));
-            ("Lumen is up to date", checked.as_str())
-        }
-        Check::Failed => ("Couldn't check for updates", "Check the connection, or try again later."),
-        Check::Never => ("Updates", "This is a test build. It doesn't update itself."),
-    };
-    let button = [(None, "Check for updates", Kind::Ghost)];
-    let buttons: &[Choice] = if check == Check::Never { &[] } else { &button };
-    let mut card = Card::begin(ui, page);
-    if entry_when(ui, &mut card, "check", (&icons::DOWNLOAD, false), title, detail, buttons, check != Check::Checking, 0.0).1.is_some() {
-        *action = Some(Action::CheckForUpdates);
-    }
-    card.end(ui);
-    ui.add_space(GAP);
 }
 
 /// Between groups that belong together.

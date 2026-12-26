@@ -67,7 +67,7 @@ pub fn calls(ui: &Ui, within: Rect, slot: Rect, searching: bool) {
 pub fn digit(painter: &Painter, rect: Rect, digit: Option<(char, f32)>, edge: f32) {
     let corner = CornerRadius::same(14);
     let there = digit.map_or(0.0, |(_, there)| there);
-    painter.rect_filled(rect, corner, widgets::mix(RAISED, WARM, there));
+    painter.rect_filled(rect, corner, widgets::mix(raised(), warm(), there));
     if edge > 0.0 {
         painter.rect_stroke(rect, corner, Stroke::new(2.0, AMBER.gamma_multiply(edge)), StrokeKind::Inside);
     }

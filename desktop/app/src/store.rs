@@ -96,6 +96,8 @@ pub struct Settings {
     pub control_hint: bool,
     /// The statistics panel opens with each phone.
     pub stats: bool,
+    /// Lumen's windows are black, for AMOLED screens.
+    pub amoled: bool,
 
     /// Lumen starts, out of sight, when the person signs in.
     pub start_at_sign_in: bool,
@@ -197,6 +199,7 @@ impl Default for Settings {
             control: true,
             control_hint: false,
             stats: false,
+            amoled: false,
             start_at_sign_in: false,
             background: true,
             start_panel: false,

@@ -524,7 +524,7 @@ impl Phone {
         }
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
         let mut textures = output.textures_delta;
-        let background = lumen_kit::ui::theme::BG.to_normalized_gamma_f32();
+        let background = lumen_kit::ui::theme::bg().to_normalized_gamma_f32();
         painter.clear(pixels, background);
         painter.paint_and_update_textures(pixels, output.pixels_per_point, &primitives, &mut textures);
         if let Err(error) = view.surface.swap_buffers(context) {

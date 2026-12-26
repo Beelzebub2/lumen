@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::Notify;
 
+use crate::ui::update::{Stage, State};
+
 const LATEST: &str = "https://api.github.com/repos/Beelzebub2/lumen/releases/latest";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
@@ -31,20 +33,35 @@ pub struct Words {
 }
 
 /// What the window shows about updates.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub enum UpdateState {
     /// Not checked yet.
+    #[default]
     NotYet,
     /// This copy was not installed, so it doesn't look for updates.
     Never,
     Checking,
-    Downloading { version: String },
+    /// On Windows: how much of its setup is here, in percent.
+    Downloading { version: String, percent: u8 },
     /// There was nothing newer, at this time in milliseconds since the epoch.
     Current { checked: u64 },
     /// What went wrong, in words for the person.
     Failed(String),
     /// Found, and on Windows downloaded and checked: a restart installs it.
     Ready { version: String },
+}
+
+impl State for UpdateState {
+    fn stage(&self) -> Stage {
+        match self {
+            UpdateState::NotYet | UpdateState::Never => Stage::Rest,
+            UpdateState::Checking => Stage::Looking,
+            UpdateState::Downloading { percent, .. } => Stage::Getting(*percent as f32 / 100.0),
+            UpdateState::Current { .. } => Stage::Current,
+            UpdateState::Failed(_) => Stage::Failed,
+            UpdateState::Ready { .. } => Stage::Ready,
+        }
+    }
 }
 
 pub struct Updater {
@@ -66,6 +83,11 @@ impl Updater {
 
     /// Starts checking in the background, if this copy was installed.
     pub fn start(updater: Arc<Updater>, notify: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(debug_assertions)]
+        if let Ok(end) = std::env::var("LUMEN_UPDATE_PRETEND") {
+            tokio::spawn(async move { updater.pretend(&end, &notify).await });
+            return;
+        }
         if !setup::installed() {
             *updater.state.lock().unwrap() = UpdateState::Never;
             return;
@@ -116,8 +138,8 @@ impl Updater {
             Ok(None) => UpdateState::Current { checked: now_ms() },
             Ok(Some((client, download))) => {
                 let version = download.version.clone();
-                show(UpdateState::Downloading { version: version.clone() });
-                match setup::get(&client, download).await {
+                let progress = |percent| show(UpdateState::Downloading { version: version.clone(), percent });
+                match setup::get(&client, download, &progress).await {
                     Ok(ready) => {
                         *self.setup.lock().unwrap() = Some(ready);
                         UpdateState::Ready { version }
@@ -130,9 +152,37 @@ impl Updater {
         show(state);
     }
 
+    /// For testing a debug build: LUMEN_UPDATE_PRETEND=ready goes through a whole update without asking GitHub, each
+    /// time the person asks; `current` finds nothing newer, `failed` fails, and `lost` fails while it downloads.
+    #[cfg(debug_assertions)]
+    async fn pretend(&self, end: &str, notify: &Arc<dyn Fn() + Send + Sync>) {
+        let show = |state| {
+            *self.state.lock().unwrap() = state;
+            notify();
+        };
+        loop {
+            self.asked.notified().await;
+            show(UpdateState::Checking);
+            tokio::time::sleep(Duration::from_millis(1600)).await;
+            let version = "9.9.9".to_string();
+            if matches!(end, "ready" | "lost") {
+                for percent in (0..=if end == "ready" { 100 } else { 60 }).step_by(4) {
+                    show(UpdateState::Downloading { version: version.clone(), percent });
+                    tokio::time::sleep(Duration::from_millis(110)).await;
+                }
+            }
+            show(match end {
+                "ready" => UpdateState::Ready { version },
+                "current" => UpdateState::Current { checked: now_ms() },
+                "lost" => UpdateState::Failed(format!("Couldn't download Lumen {version}. Try again later.")),
+                _ => UpdateState::Failed("Couldn't check. See if you're online, or try again later.".into()),
+            });
+        }
+    }
+
     /// Installs the update, or shows the person where it is. Returns whether Lumen has to close for that now.
-    pub fn install(&self) -> Result<bool, String> {
-        setup::install(self.setup.lock().unwrap().as_ref().ok_or("No update is ready.")?)
+    pub fn install(&self, amoled: bool) -> Result<bool, String> {
+        setup::install(self.setup.lock().unwrap().as_ref().ok_or("No update is ready.")?, amoled)
     }
 }
 

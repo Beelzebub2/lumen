@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, ColorImage, Id, Rect, Sense, TextureId, TextureOptions, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, ColorImage, Id, Rect, TextureId, TextureOptions, Ui, UiBuilder};
 use lumen_kit::ui::form::{Card, Page};
 use lumen_kit::ui::icons;
 use lumen_kit::ui::widgets::{self, Kind};
-use lumen_kit::ui::{brand, theme};
+use lumen_kit::ui::theme;
 
-use super::{access, change, check_card, column, entry, light, pcs, update_card, Action, Control, Nav, Need, Screen, Shortcut, Update, View, GAP, ROUND};
+use super::{access, change, column, entry, pcs, update, Action, Control, Nav, Need, Screen, Shortcut, Update, View, GAP, ROUND};
 use crate::store::{Resolution, Settings, BITRATES_MBPS, FRAME_RATES};
 
 /// Between groups of cards.
@@ -37,7 +37,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
             ui.add_space(bar.max.y - top);
             title(ui, &page, screen);
             match screen {
-                Screen::Settings => root(ui, &page, nav, view, now),
+                Screen::Settings => root(ui, &page, nav, view, now, &mut action),
                 Screen::Sharing => sharing(ui, &page, view, &mut action),
                 Screen::Control => control(ui, &page, nav, view, now, &mut action),
                 Screen::Access => access::page(ui, &page, nav, view, now, &mut action),
@@ -50,7 +50,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
                 Screen::Files => files(ui, &page, view, &mut action),
                 Screen::Texts => texts(ui, &page, view, &mut action),
                 Screen::Shortcuts => shortcuts(ui, &page, view, &mut action),
-                Screen::About => about(ui, &page, view, &mut action),
+                Screen::About => about(ui, &page, nav, view, &mut action),
                 Screen::Home => {}
             }
             ui.add_space(36.0 + end - area.max.y);
@@ -60,7 +60,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
     if tab {
         // What scrolls away fades out below Android's bar.
         let above = Rect::from_min_size(body.min, vec2(body.width(), 24.0));
-        let shade = theme::BG.gamma_multiply((offset / 24.0).clamp(0.0, 1.0));
+        let shade = theme::bg().gamma_multiply((offset / 24.0).clamp(0.0, 1.0));
         widgets::gradient_v(ui.painter(), above, &[(0.0, shade), (1.0, egui::Color32::TRANSPARENT)]);
         return action;
     }
@@ -69,7 +69,7 @@ pub fn draw(ui: &mut Ui, area: Rect, shift: f32, nav: &mut Nav, view: &View, now
     if shown > 0.0 {
         let at = pos2(back.max.x + 14.0, bar.center().y);
         ui.painter().text(at, Align2::LEFT_CENTER, screen.title(), theme::semibold(19.0), theme::TEXT.gamma_multiply(shown));
-        ui.painter().hline(area.x_range(), bar.max.y, egui::Stroke::new(1.0, theme::HAIRLINE.gamma_multiply(shown)));
+        ui.painter().hline(area.x_range(), bar.max.y, egui::Stroke::new(1.0, theme::hairline().gamma_multiply(shown)));
     }
     action
 }
@@ -99,7 +99,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
     page.heading(ui, screen.title(), lede);
 }
 
-fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
+fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     if card.link(ui, "link", &icons::LINK, "Link", &link_summary(view)) {
         nav.open(Screen::Link, now);
@@ -128,6 +128,11 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     card.end(ui);
     page.space(ui, GAP);
     let mut card = Card::begin(ui, page);
+    let detail = "AMOLED turns Lumen black, which saves battery on an OLED screen.";
+    let amoled = view.settings.amoled;
+    if let Some(index) = card.icon(&icons::THEME, amoled).choice(ui, "theme", "Theme", detail, &["Dark", "AMOLED"], amoled as usize, true) {
+        change(action, move |settings| settings.amoled = index == 1);
+    }
     if card.link(ui, "shortcuts", &icons::APPS, "Shortcuts", "Widgets and a Quick Settings button") {
         nav.open(Screen::Shortcuts, now);
     }
@@ -548,20 +553,8 @@ fn shortcuts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     card.end(ui);
 }
 
-fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
-    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 214.0), Sense::hover());
-    let middle = page.left + page.width / 2.0;
-    let mark = Rect::from_center_size(pos2(middle, space.min.y + 62.0), vec2(88.0, 88.0));
-    widgets::glow(&light(ui, space.min.y), mark.center(), 190.0, theme::AMBER.gamma_multiply(0.2));
-    brand::brand_mark(ui, mark);
-    let name = theme::headline(ui.painter(), "Lumen", 32.0, theme::TEXT, page.width);
-    ui.painter().galley(pos2(middle - name.size().x / 2.0, mark.max.y + 14.0), name, theme::TEXT);
-    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-    ui.painter().text(pos2(middle, mark.max.y + 56.0), Align2::CENTER_TOP, version, theme::regular(15.0), theme::MUTED);
-    match &view.update {
-        Some(update) => update_card(ui, page, update, action),
-        None => check_card(ui, page, view.check, view.now_ms, action),
-    }
+fn about(ui: &mut Ui, page: &Page, nav: &Nav, view: &View, action: &mut Option<Action>) {
+    update::hero(ui, page, &nav.update, view.now_ms, action);
     let mut card = Card::begin(ui, page);
     let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
     card.icon(&icons::PRESENT, false).text(ui, "Your phone on your PC", detail);
@@ -574,6 +567,8 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 fn about_summary(view: &View) -> String {
     match &view.update {
         Some(Update::Available { version }) => format!("Lumen {version} is ready"),
+        Some(Update::Downloading { version, .. }) => format!("Downloading Lumen {version}"),
+        Some(Update::Installing { version }) => format!("Installing Lumen {version}"),
         _ => format!("Lumen {} · check for updates", env!("CARGO_PKG_VERSION")),
     }
 }
