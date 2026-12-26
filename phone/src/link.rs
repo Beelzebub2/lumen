@@ -14,23 +14,26 @@ use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString, JVa
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use lumen_link::door::Door;
+use lumen_link::greet::send_hand;
 use lumen_link::message::{base64, features, page, CallAction, Clip, Kind, Look, MediaAction, Progress, Role, Wants};
 use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::secure::v2::Transport;
-use lumen_link::{Action, Hand, Hello, LinkError, Message, Notification, PhoneHandshake, Status};
+use lumen_link::secure::{codes, Paired, Pairing};
+use lumen_link::{Action, Channel, Hand, Hello, LinkError, Message, Notification, Session, Status, Who};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::core::{self, Core, LinkedPc, Out};
-use crate::gate::{self, Outcome};
 use crate::jvm;
+use crate::{gate, greet};
 use crate::privacy::{self, Posted};
 use crate::server::Socket;
 use crate::signal::now_ms;
 use crate::store::Settings;
 use crate::{speaker, touch};
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a PC that knows the PIN may take to say who it is.
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Through a server a large message takes longer, and a phone asleep may answer late.
@@ -114,37 +117,16 @@ static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     let settings = core.store.get();
     if !settings.link {
-        let _ = send_hand(&mut ws, &Hand::Error { code: lumen_link::secure::codes::OFF.into(), retry_after: None }).await;
+        let _ = send_hand(&mut ws, &Hand::refusal(codes::OFF)).await;
         let _ = ws.close(None).await;
         return;
     }
-    let (handshake, challenge) = PhoneHandshake::start(&settings.id);
-    if send_hand(&mut ws, &challenge).await.is_err() {
+    let Some((who, session)) = greet::arrive(&mut ws, remote, core, Channel::Link).await else {
+        let _ = ws.close(None).await;
         return;
-    }
-    let hello = match tokio::time::timeout(HANDSHAKE_TIMEOUT, ws.next()).await {
-        Ok(Some(Ok(Frame::Text(text)))) => serde_json::from_str::<Hand>(text.as_str()).ok(),
-        _ => None,
     };
-    let Some(hello) = hello else { return };
-    if let Hand::Pair { v, pin, pc, name } = hello {
-        serve_pair(ws, remote, core, v, &pin, &pc, &name).await;
-        return;
-    }
-    let key_for = |pc: &str| settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key());
-    let (pc_id, ok, session) = match handshake.finish(&hello, key_for) {
-        Ok(done) => done,
-        Err(refusal) => {
-            log::info!("Link from {} refused: {refusal:?}", remote.ip());
-            let _ = send_hand(&mut ws, &refusal).await;
-            let _ = ws.close(None).await;
-            return;
-        }
-    };
-    if send_hand(&mut ws, &ok).await.is_err() {
-        return;
-    }
-    let Some(key) = key_for(&pc_id) else { return };
+    let Who::Saved(pc_id) = who else { return pair(ws, session, remote, core).await };
+    let Some(key) = settings.pcs.iter().find(|saved| saved.id == pc_id).and_then(|saved| saved.link_key()) else { return };
     exchange(ws, core, pc_id, key, Transport::Lan(session), None).await;
 }
 
@@ -173,7 +155,7 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
             old_id
         })
     };
-    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), away: remote, ..LinkedPc::default() };
+    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), away: remote, door: door.clone(), ..LinkedPc::default() };
     core.change(|state| {
         if let Some(old_id) = old_id {
             state.linked.retain(|existing| existing.link != old_id);
@@ -233,32 +215,16 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
     let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
 }
 
-async fn serve_pair(mut ws: Socket, remote: SocketAddr, core: &'static Core, v: u32, pin: &str, pc: &str, name: &str) {
-    if v != lumen_link::VERSION {
-        let _ = send_hand(&mut ws, &Hand::Error { code: lumen_link::secure::codes::VERSION.into(), retry_after: None }).await;
-        let _ = ws.close(None).await;
-        return;
-    }
-    let expected = core.store.get().pin;
-    let client = remote.ip().to_string();
-    match gate::admit(&core.guard, &expected, &client, pin, "", true, |_| None) {
-        Outcome::Admitted { .. } => {
-            let (saved, key) = core.store.update(|settings| {
-                gate::add(&mut settings.pcs, name, Some(pc).filter(|id| !id.is_empty()), now_ms())
-            });
+/// Saves a PC that knows the PIN. It says who it is, and gets its key, over the encrypted connection.
+async fn pair(mut ws: Socket, mut session: Session, remote: SocketAddr, core: &'static Core) {
+    let said = tokio::time::timeout(PAIRING_TIMEOUT, ws.next()).await;
+    if let Ok(Some(Ok(Frame::Binary(frame)))) = said {
+        if let Ok(Pairing { pc, name }) = session.open_json(&frame) {
+            let (saved, key) = core.store.update(|settings| gate::add(&mut settings.pcs, &name, Some(pc.as_str()).filter(|id| !id.is_empty()), now_ms()));
             log::info!("Paired PC {} from {}", saved.name, remote.ip());
             // Ends a link that used the old key, and Remote Link with it.
             core.settings_updated();
-            let _ = send_hand(&mut ws, &Hand::Paired { key }).await;
-        }
-        Outcome::Refused { code, retry_after_ms } => {
-            let code = match code {
-                gate::BAD_PIN => lumen_link::secure::codes::BAD_PIN,
-                gate::LOCKED => lumen_link::secure::codes::LOCKED,
-                other => other,
-            };
-            log::info!("Pair request from {} refused: {code}", remote.ip());
-            let _ = send_hand(&mut ws, &Hand::Error { code: code.into(), retry_after: (retry_after_ms > 0).then_some(retry_after_ms) }).await;
+            let _ = ws.send(Frame::binary(session.seal_json(&Paired { key }))).await;
         }
     }
     let _ = ws.close(None).await;
@@ -573,6 +539,7 @@ impl Link<'_> {
                     linked.files = hello.can(features::FILES);
                     linked.links = hello.can(features::LINKS);
                     linked.remote = hello.can(features::REMOTE);
+                    linked.screen = hello.can(features::DESKTOP);
                     if !linked.remote {
                         linked.commands.clear();
                     }
@@ -657,6 +624,7 @@ impl Link<'_> {
                     let _ = screen.try_send(data);
                 }
             }
+            Message::Desktop { data } => crate::desk::hear(&self.pc, data),
             Message::Ping => self.send(&Message::Pong).await?,
             Message::Pong => {
                 self.pulse.answered();
@@ -695,6 +663,7 @@ impl Link<'_> {
         match message {
             Message::Speaker { .. } => self.send(&message).await,
             Message::Screen { .. } if self.door.is_some() => self.send(&message).await,
+            Message::Desktop { .. } => self.send(&message).await,
             Message::Notification(notification) if settings.notifications => {
                 let key = notification.key.clone();
                 let Some(mut notification) = privacy::fit(notification, &self.wants) else {
@@ -817,11 +786,6 @@ pub fn sync_service(core: &Core) {
         )?;
         Ok(())
     });
-}
-
-async fn send_hand(ws: &mut Socket, hand: &Hand) -> Result<(), String> {
-    let text = serde_json::to_string(hand).map_err(|error| error.to_string())?;
-    ws.send(Frame::text(text)).await.map_err(|error| error.to_string())
 }
 
 /// Calls a Bridge method that takes the given strings, then the other arguments, and returns nothing.

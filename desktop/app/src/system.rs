@@ -121,8 +121,15 @@ pub fn run_command(command: &str) -> Result<(), String> {
     run.spawn().map(drop).map_err(|error| error.to_string())
 }
 
+/// Why phones can't be shown this PC's screen.
+pub const NO_SCREEN: &str = "This needs Windows 10 version 1903 or later.";
 /// What the field for a command shows while it is empty.
 pub const COMMAND_HINT: &str = "Command, such as rundll32.exe user32.dll,LockWorkStation";
+
+/// Whether the desktop asks the person before a phone controls this PC.
+pub fn asks_for_control() -> bool {
+    false
+}
 
 /// Whether files can be dropped on Lumen's windows.
 pub fn drops_files() -> bool {

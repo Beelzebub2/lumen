@@ -42,7 +42,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 
-use super::limits::{BITRATE, FPS};
+use super::limits::Quality;
 use crate::gfx::Gpu;
 
 /// Converted pictures waiting for the encoder; the converter writes round this ring.
@@ -72,7 +72,7 @@ impl Converter {
         if self.processor.as_ref().map(|(_, _, size)| *size) != Some(input_size) {
             self.processor = None;
             self.outputs.clear();
-            let rate = DXGI_RATIONAL { Numerator: FPS, Denominator: 1 };
+            let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
             let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
@@ -208,6 +208,9 @@ pub struct Encoder {
     output_size: u32,
     /// SPS and PPS, put before key frames that come without them.
     header: Vec<u8>,
+    fps: u32,
+    /// What it was told to encode at last.
+    bitrate: u32,
     pub hardware: bool,
     pub name: String,
 }
@@ -216,12 +219,12 @@ pub struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Encoder> {
+    pub fn new(gpu: &Gpu, size: (u32, u32), quality: &Quality) -> Result<Encoder> {
         crate::media::h264::startup();
         let mut errors = Vec::new();
         for hardware in [true, false] {
             for (activate, name) in encoders(gpu, hardware)? {
-                match unsafe { Encoder::open(gpu, &activate, size, hardware, &name) } {
+                match unsafe { Encoder::open(gpu, &activate, size, quality, hardware, &name) } {
                     Ok(encoder) => {
                         log::info!("Encoding this PC with {name}{}", if hardware { " (graphics card)" } else { "" });
                         return Ok(encoder);
@@ -236,7 +239,8 @@ impl Encoder {
         Err(errors.pop().unwrap_or_else(|| E_FAIL.into()))
     }
 
-    unsafe fn open(gpu: &Gpu, activate: &IMFActivate, size: (u32, u32), hardware: bool, name: &str) -> Result<Encoder> {
+    unsafe fn open(gpu: &Gpu, activate: &IMFActivate, size: (u32, u32), quality: &Quality, hardware: bool, name: &str) -> Result<Encoder> {
+        let Quality { fps, bitrate, .. } = *quality;
         let transform: IMFTransform = activate.ActivateObject()?;
         let attributes = transform.GetAttributes()?;
         let asynchronous = attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0;
@@ -259,17 +263,17 @@ impl Encoder {
             // Before the types: some encoders only take these while not yet streaming.
             let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &variant_u32_bool(true));
             let _ = codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variant_u32(eAVEncCommonRateControlMode_LowDelayVBR.0 as u32));
-            let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(BITRATE));
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate));
             // A key frame every five seconds heals a lost one even when no request gets through.
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(FPS * 5));
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(fps * 5));
         }
 
         let output: IMFMediaType = MFCreateMediaType()?;
         output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-        output.SetUINT32(&MF_MT_AVG_BITRATE, BITRATE)?;
+        output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
         output.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(size.0) << 32) | u64::from(size.1))?;
-        output.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(FPS) << 32) | 1)?;
+        output.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(fps) << 32) | 1)?;
         output.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         // Constrained baseline: what every phone's decoder takes, and no reordered frames to wait for.
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase.0 as u32)?;
@@ -279,7 +283,7 @@ impl Encoder {
         input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
         input.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(size.0) << 32) | u64::from(size.1))?;
-        input.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(FPS) << 32) | 1)?;
+        input.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(fps) << 32) | 1)?;
         input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         transform.SetInputType(0, &input, 0)?;
 
@@ -297,6 +301,8 @@ impl Encoder {
             provides_samples,
             output_size: info.cbSize.max(1 << 20),
             header,
+            fps,
+            bitrate,
             hardware,
             name: name.to_string(),
         })
@@ -311,14 +317,25 @@ impl Encoder {
         }
     }
 
-    /// Encodes pictures from `inputs` until it closes, passing each result to `output`. `keyframe` is asked
-    /// before each picture whether the phone wants a key frame.
+    /// Follows how fast the network takes the pictures.
+    fn follow(&mut self, bitrate: u32) {
+        if let Some(codec) = self.codec.as_ref().filter(|_| bitrate != self.bitrate) {
+            unsafe {
+                let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate));
+            }
+            self.bitrate = bitrate;
+        }
+    }
+
+    /// Encodes pictures from `inputs` until it closes, passing each result to `output`. Before each picture, `keyframe`
+    /// is asked whether the phone wants a key frame, and `bitrate` how many bits per second it may take.
     pub fn run(
         mut self,
         textures: Vec<ID3D11Texture2D>,
         inputs: Receiver<Input>,
         stop: &AtomicBool,
         mut keyframe: impl FnMut() -> bool,
+        bitrate: impl Fn() -> u32,
         mut output: impl FnMut(Output),
     ) {
         let mut wanted = 0usize;
@@ -373,8 +390,9 @@ impl Encoder {
             if keyframe() {
                 self.force_keyframe();
             }
+            self.follow(bitrate());
             last = Some(input.index);
-            let sample = match sample(&textures[input.index], input.time) {
+            let sample = match sample(&textures[input.index], input.time, self.fps) {
                 Ok(sample) => sample,
                 Err(error) => {
                     log::warn!("Could not hand a picture to the encoder: {error}");
@@ -516,7 +534,7 @@ fn blob<T: Interface>(attributes: &T, key: &GUID) -> Option<Vec<u8>> {
     }
 }
 
-fn sample(texture: &ID3D11Texture2D, time: Duration) -> Result<IMFSample> {
+fn sample(texture: &ID3D11Texture2D, time: Duration, fps: u32) -> Result<IMFSample> {
     unsafe {
         let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)?;
         // A texture buffer's length is unknown until set; encoders that read it as memory need it.
@@ -528,7 +546,7 @@ fn sample(texture: &ID3D11Texture2D, time: Duration) -> Result<IMFSample> {
         let sample = MFCreateSample()?;
         sample.AddBuffer(&buffer)?;
         sample.SetSampleTime((time.as_nanos() / 100) as i64)?;
-        sample.SetSampleDuration(10_000_000 / i64::from(FPS))?;
+        sample.SetSampleDuration(10_000_000 / i64::from(fps))?;
         Ok(sample)
     }
 }

@@ -232,6 +232,15 @@ impl Phones {
         hero(ui, page, within, row, &device, view, settings, requests);
 
         self.trouble(ui, page, row, link, settings, add, requests);
+        if self.shared.desk.seen_by().as_ref() == Some(&row.id) {
+            let mut card = Card::begin(ui, page);
+            let detail = "It can move the pointer and type here too. The settings say what phones may do with this PC.";
+            if card.icon(&icons::PRESENT, true).button(ui, "desk-stop", "This phone sees this PC's screen", detail, "Stop", true) {
+                requests.push(Request::StopDesk);
+            }
+            card.end(ui);
+            page.space(ui, GAP);
+        }
         let doing = view.doing.get(&row.id);
         if let Some(call) = doing.and_then(|doing| doing.call.as_ref()) {
             let mut card = Card::begin(ui, page);
@@ -409,7 +418,10 @@ impl Phones {
                 card.icon(&icons::PHONE, false).text(ui, "Address", &format!("{address} · {via}"));
             }
             None if link.is_some_and(|link| link.state == LinkState::Linked && link.remote) => {
-                let detail = "Files, photos and texts, and using the phone as a remote, work once it is on this PC's network again.";
+                let detail = match settings.remote_away {
+                    true => "Files, photos and texts work once it is on this PC's network again.",
+                    false => "Files, photos and texts, and controlling this PC from the phone, work once it is on this PC's network again.",
+                };
                 card.icon(&icons::INFO, false).text(ui, "On another network", detail);
             }
             None => {

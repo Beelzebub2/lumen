@@ -2,6 +2,9 @@
 //! phone's sound (Opus, send only) when it is shared, a video slot it receives the viewer's screen on (present),
 //! and the "control" data channel. On the local network only host candidates are needed. Away from it, the relay tells
 //! both sides their outside addresses, and passes the packets on when they can't reach each other (lumen_link::door).
+//!
+//! The same connection the other way round shows a PC's screen that was opened from here (`desk`): then the phone offers
+//! only the slot for that screen, and the channel, over which its touches go.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -18,8 +21,8 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
-pub use crate::rate::Rates;
-use crate::rate::{Pacer, RateControl};
+pub use lumen_link::rate::Rates;
+use lumen_link::rate::{Pacer, RateControl};
 
 /// How long a viewer may stay unreachable before it is let go.
 const DISCONNECT_GRACE: Duration = Duration::from_secs(10);
@@ -67,7 +70,8 @@ pub struct Peer {
     rtc: Rtc,
     sockets: Vec<(SocketAddr, Arc<UdpSocket>)>,
     pub packets: mpsc::Receiver<Packet>,
-    video: Mid,
+    /// This phone's screen; none when it only looks at a PC's.
+    video: Option<Mid>,
     sound: Option<Mid>,
     present: Mid,
     control: ChannelId,
@@ -94,6 +98,18 @@ pub struct Peer {
 impl Peer {
     /// Makes the connection and its offer, ready to send to the viewer.
     pub async fn new(place: Place<'_>, sound: bool, rates: Rates) -> Result<(Peer, Value), String> {
+        Peer::open(place, Some(sound), rates).await
+    }
+
+    /// The same to see a PC's screen, showing nothing of this phone.
+    pub async fn looking(place: Place<'_>) -> Result<(Peer, Value), String> {
+        // Only touches go out: no rate is too much for them.
+        Peer::open(place, None, Rates { min: 1_000_000, start: 1_000_000, max: 1_000_000 }).await
+    }
+
+    /// `shares` this phone's screen, and its sound if true.
+    async fn open(place: Place<'_>, shares: Option<bool>, rates: Rates) -> Result<(Peer, Value), String> {
+        let sound = shares == Some(true);
         let mut rtc = Rtc::builder()
             .clear_codecs()
             .enable_h264(true)
@@ -152,7 +168,7 @@ impl Peer {
         }
 
         let mut api = rtc.sdp_api();
-        let video = api.add_media(MediaKind::Video, Direction::SendOnly, Some("lumen".into()), None, None);
+        let video = shares.map(|_| api.add_media(MediaKind::Video, Direction::SendOnly, Some("lumen".into()), None, None));
         // A stream of its own: in the picture's stream, the browser would hold the picture back to match the
         // sound (300 ms measured on a Galaxy A7), and a mirror needs the picture as early as possible.
         let sound = sound.then(|| api.add_media(MediaKind::Audio, Direction::SendOnly, Some("lumen-sound".into()), None, None));
@@ -209,7 +225,7 @@ impl Peer {
         let line = |candidate: Candidate| {
             let line = candidate.to_sdp_string();
             let line = line.trim().strip_prefix("a=").unwrap_or(line.trim()).to_string();
-            json!({ "type": "ice", "candidate": line, "sdpMid": self.video.to_string(), "sdpMLineIndex": 0 })
+            json!({ "type": "ice", "candidate": line, "sdpMid": self.video.unwrap_or(self.present).to_string(), "sdpMLineIndex": 0 })
         };
         std::mem::take(&mut self.news).into_iter().map(line).collect()
     }
@@ -253,7 +269,7 @@ impl Peer {
         if self.needs_keyframe && !frame.keyframe {
             return false;
         }
-        let Some(writer) = self.rtc.writer(self.video) else { return true };
+        let Some(writer) = self.video.and_then(|video| self.rtc.writer(video)) else { return true };
         let pt = match self.video_pt {
             Some(pt) => pt,
             None => {
@@ -391,7 +407,7 @@ impl Peer {
     /// Asks for a key frame again while the viewer has nothing to start from, and returns when to do so next. The encoder
     /// may have had no picture left to answer the first request with.
     fn missing(&mut self, happen: &mut impl FnMut(Happening)) -> Option<Instant> {
-        if !self.connected || !self.needs_keyframe {
+        if !self.connected || !self.needs_keyframe || self.video.is_none() {
             self.ask_again = None;
             return None;
         }
@@ -424,11 +440,11 @@ impl Peer {
                 }
                 _ => {}
             },
-            Event::KeyframeRequest(request) if request.mid == self.video => {
+            Event::KeyframeRequest(request) if Some(request.mid) == self.video => {
                 self.needs_keyframe = true;
                 happen(Happening::Keyframe);
             }
-            Event::MediaEgressStats(stats) if stats.mid == self.video => {
+            Event::MediaEgressStats(stats) if Some(stats.mid) == self.video => {
                 self.rate.report(stats.loss, stats.nacks, stats.packets);
                 if self.way.is_some() {
                     self.rate.delay(stats.rtt);

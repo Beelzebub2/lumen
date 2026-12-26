@@ -74,7 +74,7 @@ async fn a_real_phone() {
         let discovery = crate::discovery::Discovery::start(Arc::clone(&store), tokio::runtime::Handle::current(), Arc::clone(&nothing), nothing);
         Links::start(Arc::clone(&store), discovery, &tokio::runtime::Handle::current(), "Test PC", events)
     };
-    links.set_offers(&[features::FILES, features::LINKS, features::MEDIA, features::CALLS, features::TEXTS], Vec::new());
+    links.set_offers(&[features::FILES, features::LINKS, features::MEDIA, features::CALLS, features::TEXTS], Vec::new(), false);
     let key = links.pair(&phone, &address, &pin).await.unwrap_or_else(|error| panic!("{error:?}"));
     store.save_phone(&phone, Some(&key), "Phone");
     store.remember_address(&phone, &address);

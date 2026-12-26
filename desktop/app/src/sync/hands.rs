@@ -4,13 +4,18 @@
 use lumen_link::message::Button;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE,
     VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
     VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+
 use super::remote::Input;
+use crate::desk::Screen;
+use crate::present::capture::Item;
+use crate::present::screens;
 
 /// One notch of the wheel, as Windows counts it.
 const NOTCH: f32 = 120.0;
@@ -19,12 +24,25 @@ const NOTCH: f32 = 120.0;
 pub struct Hands {
     /// Parts of the smallest turn of the wheel that are left over.
     wheel: (f32, f32),
+    /// The screen a phone shows.
+    on: Option<Screen>,
 }
 
 impl Hands {
     /// Windows asks no one.
-    pub fn open(_token: Option<&str>) -> Result<(Hands, Option<String>), String> {
+    pub fn open(_token: Option<&str>, _sees: bool) -> Result<(Hands, Option<String>), String> {
         Ok((Hands::default(), None))
+    }
+
+    /// This PC's screens, the main one first.
+    pub fn screens(&self) -> Result<Vec<Screen>, String> {
+        Ok(screens::all())
+    }
+
+    /// From now on, pointing at something means on this screen. Returns it, to be captured.
+    pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
+        self.on = Some(screen.clone());
+        screens::item(&screen.id).map_err(|error| error.to_string())
     }
 }
 
@@ -53,6 +71,12 @@ fn send(input: &[INPUT]) -> Result<(), String> {
         log::debug!("Windows did not take that: {}", windows::core::Error::from_thread());
     }
     Ok(())
+}
+
+/// Windows counts places on all screens together from 0 to 65535. The middle of the point, so that rounding never lands
+/// on the one beside it.
+fn of_65536(point: i32, all: i32) -> i32 {
+    ((i64::from(point) * 65536 + 32768) / i64::from(all.max(1))).clamp(0, 65535) as i32
 }
 
 fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
@@ -95,6 +119,16 @@ fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
 impl Input for Hands {
     fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), String> {
         send(&[mouse(MOUSEEVENTF_MOVE, dx, dy, 0)])
+    }
+
+    fn point_at(&mut self, x: f32, y: f32) -> Result<(), String> {
+        let Some(screen) = &self.on else { return Ok(()) };
+        let (x, y) = screen.point(x, y);
+        let size = |metric| unsafe { GetSystemMetrics(metric) };
+        let (left, top) = (size(SM_XVIRTUALSCREEN), size(SM_YVIRTUALSCREEN));
+        let (width, height) = (size(SM_CXVIRTUALSCREEN), size(SM_CYVIRTUALSCREEN));
+        let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        send(&[mouse(flags, of_65536(x - left, width), of_65536(y - top, height), 0)])
     }
 
     fn scroll(&mut self, dx: f32, dy: f32) -> Result<(), String> {
@@ -148,6 +182,16 @@ impl Input for Hands {
 mod tests {
     use super::*;
     use lumen_link::message::KEYS;
+
+    #[test]
+    fn a_place_is_the_point_it_was() {
+        for all in [1, 1366, 1920, 3840, 7680] {
+            for point in [0, all / 3, all / 2, all - 1] {
+                // How Windows turns it back into points.
+                assert_eq!(i64::from(of_65536(point, all)) * i64::from(all) / 65536, i64::from(point), "{point} of {all}");
+            }
+        }
+    }
 
     #[test]
     fn every_key_the_link_knows_is_one_here() {

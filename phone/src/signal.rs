@@ -1,34 +1,36 @@
-//! A viewer's signaling WebSocket. JSON text frames:
+//! A viewer's signaling WebSocket. After the handshake (see lumen-link), with the PC's saved key or the PIN, both send
+//! JSON in encrypted frames:
 //!
-//! - viewer to phone: `hello {pin, remember?, name?, pc?}` or `hello {key}`, `answer {sdp}`,
-//!   `ice {candidate, sdpMid, sdpMLineIndex}`, `present {on, source?}`, `bye`
+//! - viewer to phone: `hello {remember?, name?, pc?}`, `answer {sdp}`, `ice {candidate, sdpMid, sdpMLineIndex}`,
+//!   `present {on, source?}`, `bye`
 //! - phone to viewer: `welcome {device, id, codec, sound, saved, key?}`, `offer {sdp, presentMid?}`, `ice {...}`,
-//!   `present {on: false}`, `error {code, retryAfter?}`, `bye {reason}`
+//!   `present {on: false}`, `error {code}`, `bye {reason}`
 //!
-//! `remember` asks the phone to save the PC once the PIN is right: the welcome then carries a `key` the PC sends
-//! instead of the PIN from then on. `name` is how the phone lists the PC and `pc` the PC's own lasting ID, so saving
-//! the same PC again replaces its entry. `saved` says the PC is saved. A key the phone no longer knows gets
-//! `error {code: "unknown_key"}`.
+//! `remember` asks the phone to save a PC that came with the PIN: the welcome then carries the `key` it proves itself
+//! with from then on. `name` is how the phone lists the PC and `pc` the PC's own lasting ID, so saving the same PC again
+//! replaces its entry. `saved` says the PC is saved. The offer and the answer hold the fingerprints of both sides'
+//! certificates, so what the handshake proved holds for the picture and the sound as well.
 //!
-//! A saved PC away from this network says the same things over its remote link instead (`Message::Screen`). That link
-//! has proven who it is, so its hello carries no key. It gets a smaller picture, and only while nobody watches here:
-//! the phone has one encoder for everyone.
+//! A saved PC away from this network says the same things over its remote link instead (`Message::Screen`), which has
+//! proven who it is. It gets a smaller picture, and only while nobody watches here: the phone has one encoder for
+//! everyone.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::Door;
+use lumen_link::greet::{send_hand, Private};
+use lumen_link::{Channel, Hand, Who};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
-use tokio_tungstenite::tungstenite::Message;
 
 use crate::control;
 use crate::core::{Core, Out, ToViewer, Viewer, MAX_VIEWERS};
-use crate::gate::{self, Outcome};
+use crate::gate;
+use crate::greet;
 use crate::meter::Sent;
-use crate::peer::{Happening, Peer, Place};
+use crate::peer::{Happening, Peer, Place, Rates};
 use crate::present;
 use crate::server::Socket;
 use crate::share;
@@ -38,6 +40,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(10);
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
+/// The code for a viewer that comes while nothing is shared.
+const UNAVAILABLE: &str = "unavailable";
 
 static NEXT_VIEWER: AtomicU64 = AtomicU64::new(1);
 
@@ -47,7 +51,8 @@ pub fn now_ms() -> u64 {
 
 /// What a viewer says to the phone and hears from it.
 enum Line {
-    Socket(Socket),
+    /// On this network, encrypted.
+    Socket(Box<Private<Socket>>),
     /// Inside the remote link of the saved PC with this ID.
     Link(String, mpsc::Receiver<Value>, &'static Core),
 }
@@ -56,18 +61,14 @@ impl Line {
     /// What the viewer said: `None` when it said nothing to act on, an error once it is gone.
     async fn next(&mut self) -> Result<Option<Value>, ()> {
         match self {
-            Line::Socket(ws) => match ws.next().await {
-                Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(text.as_str()).ok()),
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => Err(()),
-                Some(Ok(_)) => Ok(None),
-            },
+            Line::Socket(line) => line.hear().await.map_err(drop),
             Line::Link(_, said, _) => said.recv().await.map(Some).ok_or(()),
         }
     }
 
     async fn send(&mut self, message: Value) -> Result<(), String> {
         match self {
-            Line::Socket(ws) => send(ws, message).await,
+            Line::Socket(line) => line.say(&message).await,
             Line::Link(pc, _, core) => {
                 let out = Out { to: Some(pc.clone()), ..Out::new(lumen_link::Message::Screen { data: message }) };
                 core.link_out.send(out).map(drop).map_err(|_| "no link".into())
@@ -78,14 +79,14 @@ impl Line {
     /// Whether the line still works, as far as this side can tell. The link has its own pings.
     async fn ping(&mut self) -> bool {
         match self {
-            Line::Socket(ws) => ws.send(Message::Ping(Vec::new().into())).await.is_ok(),
+            Line::Socket(line) => line.ping().await,
             Line::Link(..) => true,
         }
     }
 
     async fn close(&mut self) {
-        if let Line::Socket(ws) = self {
-            let _ = ws.close(None).await;
+        if let Line::Socket(line) = self {
+            line.close().await;
         }
     }
 }
@@ -96,7 +97,7 @@ pub async fn away(core: &'static Core, pc: String, name: String, (relay, door): 
     let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
     let refused = |code: &str| json!({ "type": "error", "code": code });
     if !core.sharing() {
-        let _ = line.send(refused("unavailable")).await;
+        let _ = line.send(refused(UNAVAILABLE)).await;
         return;
     }
     // The PC left this network a moment ago, and its old connection hasn't noticed yet.
@@ -124,45 +125,42 @@ pub async fn away(core: &'static Core, pc: String, name: String, (relay, door): 
         "saved": true,
     });
     if line.send(welcome).await.is_ok() {
-        session(&mut line, core, id, Some((&relay, &door))).await;
+        carry(&mut line, core, id, Some((&relay, &door))).await;
     }
     core.remove_viewer(id);
     log::info!("{name} stopped watching from another network");
 }
 
 pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
-    let hello = match tokio::time::timeout(HELLO_TIMEOUT, ws.next()).await {
-        Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(text.as_str()).ok(),
-        _ => None,
-    };
-    let Some(hello) = hello.filter(|hello| hello["type"] == "hello") else {
-        return reject(ws, "protocol", 0).await;
-    };
     if !core.sharing() {
-        return reject(ws, "unavailable", 0).await;
+        let _ = send_hand(&mut ws, &Hand::refusal(UNAVAILABLE)).await;
+        let _ = ws.close(None).await;
+        return;
     }
-    let client = remote.ip().to_string();
-    let text = |name: &str| hello[name].as_str().unwrap_or("").to_string();
-    let pin = core.store.get().pin;
-    let outcome = gate::admit(&core.guard, &pin, &client, &text("pin"), &text("key"), hello["remember"].as_bool() == Some(true), |key| {
-        core.store.update(|settings| gate::find(&mut settings.pcs, key, now_ms()))
-    });
-    let (saved, save) = match outcome {
-        Outcome::Refused { code, retry_after_ms } => {
-            log::info!("Refused {client}: {code}");
-            return reject(ws, code, retry_after_ms).await;
+    let Some((who, session)) = greet::arrive(&mut ws, remote, core, Channel::Screen).await else {
+        let _ = ws.close(None).await;
+        return;
+    };
+    let client = remote.ip();
+    let mut line = Line::Socket(Box::new(Private::new(ws, session)));
+    let Ok(Ok(Some(hello))) = tokio::time::timeout(HELLO_TIMEOUT, line.next()).await else { return line.close().await };
+    let saved = match who {
+        Who::Saved(pc) => {
+            let Some(pc) = core.store.update(|settings| gate::seen(&mut settings.pcs, &pc, now_ms())) else { return line.close().await };
+            Some(pc)
         }
-        Outcome::Admitted { saved, save } => (saved, save),
+        Who::Guest => None,
     };
     let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
-    let mut viewer = Viewer { id, address: remote.ip(), pc: saved.as_ref().map(|pc| pc.name.clone()), pc_id: saved.as_ref().map(|pc| pc.id.clone()), remote: false, live: false };
+    let mut viewer = Viewer { id, address: client, pc: saved.as_ref().map(|pc| pc.name.clone()), pc_id: saved.as_ref().map(|pc| pc.id.clone()), remote: false, live: false };
     if !core.add_viewer(viewer.clone(), MAX_VIEWERS) {
-        return reject(ws, "busy", 0).await;
+        let _ = line.send(json!({ "type": "error", "code": "busy" })).await;
+        return line.close().await;
     }
     // Saved only once a slot is free, so a PC turned away never gets a key it can't use.
-    let new_key = if save {
-        let pc_id = text("pc");
-        let (pc, key) = core.store.update(|settings| gate::add(&mut settings.pcs, &text("name"), Some(&pc_id).filter(|id| !id.is_empty()).map(String::as_str), now_ms()));
+    let new_key = if saved.is_none() && hello["remember"] == true {
+        let text = |name: &str| hello[name].as_str().unwrap_or("");
+        let (pc, key) = core.store.update(|settings| gate::add(&mut settings.pcs, text("name"), Some(text("pc")).filter(|id| !id.is_empty()), now_ms()));
         core.settings_updated();
         viewer.pc = Some(pc.name);
         viewer.pc_id = Some(pc.id);
@@ -188,9 +186,8 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     if let Some(key) = new_key {
         welcome["key"] = json!(key);
     }
-    let mut line = Line::Socket(ws);
     if line.send(welcome).await.is_ok() {
-        session(&mut line, core, id, None).await;
+        carry(&mut line, core, id, None).await;
     }
     core.remove_viewer(id);
     log::info!("Viewer from {client} left");
@@ -198,11 +195,11 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
 
 /// The connection after the welcome: offers the stream, then carries pictures until the viewer leaves or
 /// sharing stops.
-async fn session(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&str, &Door)>) {
+async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&str, &Door)>) {
     let Some(plan) = share::plan() else { return };
     let addresses: Vec<IpAddr> = core.addresses().into_iter().map(IpAddr::V4).collect();
     let (place, rates) = match relay {
-        Some((relay, door)) => (Place::Away(relay, door), share::away_rates(false)),
+        Some((relay, door)) => (Place::Away(relay, door), Rates::away(false)),
         None => (Place::Here(&addresses), plan),
     };
     let (mut peer, offer) = match Peer::new(place, crate::sound::on(), rates).await {
@@ -341,7 +338,7 @@ async fn session(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&
                         let _ = line.send(json!({ "type": "bye", "reason": "in_use" })).await;
                         break;
                     }
-                    peer.set_rates(share::away_rates(peer.relayed));
+                    peer.set_rates(Rates::away(peer.relayed));
                 } else if let Some(plan) = share::plan() {
                     peer.set_rates(plan);
                 }
@@ -364,17 +361,4 @@ async fn session(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&
     control::release(id);
     present::stop(core, id);
     line.close().await;
-}
-
-async fn reject(mut ws: Socket, code: &str, retry_after_ms: u64) {
-    let mut error = json!({ "type": "error", "code": code });
-    if retry_after_ms > 0 {
-        error["retryAfter"] = json!(retry_after_ms.div_ceil(1000));
-    }
-    let _ = send(&mut ws, error).await;
-    let _ = ws.close(None).await;
-}
-
-pub async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
-    ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string())
 }

@@ -276,6 +276,8 @@ pub struct Linked {
     pub away: bool,
     /// It lets this phone be its mouse and keyboard.
     pub remote: bool,
+    /// It shows this phone its screen, to touch.
+    pub screen: bool,
     /// What plays on it, and can be controlled from here.
     pub player: Option<Player>,
 }
@@ -421,6 +423,8 @@ pub enum Action {
     Allow(Need),
     /// Be the mouse and keyboard of this PC, by its ID.
     Remote(String),
+    /// Open this PC's screen here, by its ID, to see and touch it.
+    Desk(String),
     /// Do this to a PC's player.
     Media { pc: String, player: String, action: MediaAction },
     /// Turn on Lumen's accessibility service, or lead the person to its switch in Android's settings.

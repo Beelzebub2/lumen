@@ -455,6 +455,9 @@ impl Phone {
             (Some(Action::Remote(pc)), _) => {
                 jvm::tell("openRemote", &[&pc]);
             }
+            (Some(Action::Desk(pc)), _) => {
+                jvm::tell("openDesk", &[&pc]);
+            }
             (Some(Action::Media { pc, player, action }), _) => crate::shelf::remote(&pc, lumen_link::Message::MediaDo { player, action, at: None }),
             (Some(Action::RemoteOn(pc)), Some(core)) => crate::remote::turn_on_ours(core, pc),
             (Some(Action::RemoteElsewhere(pc)), _) => {
@@ -585,6 +588,7 @@ pub fn core_view(core: &Core) -> View {
                 plays: linked.plays,
                 away: linked.away,
                 remote: linked.remote,
+                screen: linked.screen,
                 player: linked.media.players.into_iter().next(),
             })
             .collect(),

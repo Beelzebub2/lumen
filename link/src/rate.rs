@@ -1,4 +1,5 @@
-//! How fast to encode for one viewer, from what its receiver reports say about loss.
+//! How fast to encode for one viewer, from what its receiver reports say about loss. A phone's screen on a PC and a PC's
+//! screen on a phone both go by it.
 //!
 //! str0m's own estimator paces at 1.1 times its estimate, and its estimate sinks while a still screen sends
 //! almost nothing, so a key frame after a quiet spell took a quarter of a second to leave the phone. On the
@@ -12,6 +13,18 @@ pub struct Rates {
     pub min: u32,
     pub start: u32,
     pub max: u32,
+}
+
+/// For a picture that leaves the network.
+pub const AWAY: Rates = Rates { min: 400_000, start: 2_000_000, max: 8_000_000 };
+/// A little less than the relay lets through, which leaves room for sound and for packets sent again.
+const RELAYED_MAX: u32 = 3_400_000;
+
+impl Rates {
+    /// For a picture that leaves the network, through the relay or directly.
+    pub fn away(relayed: bool) -> Rates {
+        Rates { max: if relayed { RELAYED_MAX } else { AWAY.max }, ..AWAY }
+    }
 }
 
 pub struct RateControl {

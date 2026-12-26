@@ -1,22 +1,20 @@
-//! Shows this PC on the phone: a screen or window the user picks is captured, encoded to H.264 on the
-//! graphics card, and sent on the video slot the phone offered for it.
+//! Shows this PC on the phone: a screen or window the user picks, or the screen the phone asked for, is captured, encoded
+//! to H.264 on the graphics card, and sent on the video slot the phone offered for it.
 
 pub mod capture;
 pub mod encode;
-mod limits;
+pub mod limits;
+pub mod screens;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
-
 use crate::gfx::Gpu;
-use crate::net::session::Command;
 use capture::{Capture, Item};
 use encode::{Converter, Encoder, Input};
-use limits::{encode_size, FPS};
+use limits::Quality;
 
 /// Why showing this PC did not start: words for the user, and the details for the log.
 pub struct Failure {
@@ -36,6 +34,7 @@ pub struct Presenter {
     _capture: Capture,
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    bitrate: Arc<AtomicU32>,
     closed: Arc<AtomicBool>,
     /// A whole screen is being shown, which includes Lumen's own window.
     pub covering: bool,
@@ -44,24 +43,27 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    /// Starts sending `item` to the phone through `commands`. `wake` runs when the captured window closes.
+    /// Starts sending `item`: `picture` gets each encoded one (H.264, Annex B) with its time on a 90 kHz clock, and is
+    /// false once nobody takes them any more. `wake` runs when the captured window closes.
     pub fn start(
         gpu: &Arc<Gpu>,
         item: Item,
-        commands: UnboundedSender<Command>,
+        quality: Quality,
+        picture: impl Fn(Arc<[u8]>, u64) -> bool + Send + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Presenter, Failure> {
         let size = item.Size().map_err(capture_failed)?;
-        let picture_size = encode_size(size.Width.max(2) as u32, size.Height.max(2) as u32);
+        let picture_size = quality.encode_size(size.Width.max(2) as u32, size.Height.max(2) as u32);
         let converter = Converter::new(Arc::clone(gpu), picture_size).map_err(send_failed)?;
         let textures = converter.textures();
-        let encoder = Encoder::new(gpu, picture_size).map_err(|error| send_failed(format!("no H.264 encoder: {error}")))?;
-        let (inputs, queue) = sync_channel::<Input>(FPS as usize);
+        let encoder = Encoder::new(gpu, picture_size, &quality).map_err(|error| send_failed(format!("no H.264 encoder: {error}")))?;
+        let (inputs, queue) = sync_channel::<Input>(quality.fps as usize);
         let keyframe = Arc::new(AtomicBool::new(true));
+        let bitrate = Arc::new(AtomicU32::new(quality.bitrate));
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let wanted = Arc::clone(&keyframe);
+        let (wanted, rate) = (Arc::clone(&keyframe), Arc::clone(&bitrate));
         let stopped = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("present encoder".into())
@@ -74,20 +76,21 @@ impl Presenter {
                     queue,
                     &stopped,
                     || wanted.swap(false, Ordering::Relaxed),
+                    || rate.load(Ordering::Relaxed),
                     |output| {
                         let rtp_time = (output.time.as_secs_f64() * 90_000.0) as u64;
-                        let _ = commands.send(Command::PresentFrame { data: output.data.into(), rtp_time });
+                        let _ = picture(output.data.into(), rtp_time);
                     },
                 );
                 log::info!("Stopped encoding this PC");
             })
             .map_err(send_failed)?;
 
-        // Pictures come as fast as the screen changes; the phone gets at most 60 a second.
+        // Pictures come as fast as the screen changes; the phone gets fewer.
         let converter = Mutex::new(converter);
         let mut last: Option<Duration> = None;
         let mut first: Option<Duration> = None;
-        let every = Duration::from_micros(1_000_000 / u64::from(FPS)) - Duration::from_millis(1);
+        let every = quality.every();
         let gone = Arc::clone(&closed);
         let wake = Arc::new(wake);
         let covering = capture::is_screen(&item) || cfg!(debug_assertions) && std::env::var_os("LUMEN_PRESENT_COVER").is_some();
@@ -121,12 +124,17 @@ impl Presenter {
             }
         };
         log::info!("Showing {} on the phone at {}x{}", if covering { "a screen" } else { "a window" }, picture_size.0, picture_size.1);
-        Ok(Presenter { _capture: capture, stop, keyframe, closed, covering, name, started: std::time::Instant::now() })
+        Ok(Presenter { _capture: capture, stop, keyframe, bitrate, closed, covering, name, started: std::time::Instant::now() })
     }
 
     /// The phone lost a picture and asked for a key frame.
     pub fn request_keyframe(&self) {
         self.keyframe.store(true, Ordering::Relaxed);
+    }
+
+    /// Encodes at this many bits per second from now on.
+    pub fn set_bitrate(&self, bitrate: u32) {
+        self.bitrate.store(bitrate, Ordering::Relaxed);
     }
 
     /// The captured window or screen went away.

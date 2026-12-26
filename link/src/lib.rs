@@ -5,21 +5,25 @@
 
 pub mod data;
 pub mod door;
+pub mod greet;
 pub mod message;
 pub mod pulse;
+pub mod rate;
 pub mod secure;
 pub mod relay;
 pub mod remote;
 pub mod udp;
 
 pub use message::{Action, Hello, Message, Notification, Status};
-pub use secure::{Channel, Hand, LinkError, PcHandshake, PhoneHandshake, Session};
+pub use secure::{Channel, Hand, LinkError, PcHandshake, PhoneHandshake, Saved, Session, Who};
 
 /// The protocol version both sides send in the handshake.
 pub const VERSION: u32 = 1;
 
-/// The WebSocket path on the phone.
+/// The WebSocket path of the link on the phone.
 pub const PATH: &str = "/link";
+/// The WebSocket path on the phone for watching its screen.
+pub const SCREEN_PATH: &str = "/signal";
 
 /// UDP port phones answer single-packet LAN discovery probes on.
 pub const DISCOVERY_PORT: u16 = 45871;
@@ -62,9 +66,8 @@ pub fn to_hex(bytes: &[u8]) -> String {
     text
 }
 
-/// The secret a link proves: SHA-256 of the key the phone gave the PC when it saved it (its 64 hex digits, as text),
-/// or `None` when `saved_key` isn't such a key. The phone keeps only this hash, never the key itself: the key opens
-/// the screen-sharing side, which the hash alone cannot, while only the phone and that PC can know the hash.
+/// The secret a saved PC proves: SHA-256 of the key the phone gave it when it saved it (its 64 hex digits, as text), or
+/// `None` when `saved_key` isn't such a key. The phone keeps only this hash.
 pub fn link_key(saved_key: &str) -> Option<[u8; 32]> {
     use sha2::Digest;
     let valid = saved_key.len() == 64 && saved_key.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));

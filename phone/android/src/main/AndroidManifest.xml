@@ -266,6 +266,14 @@
             android:label="@string/remote_label"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- A PC's screen, opened from here, to see and touch. -->
+        <activity
+            android:name=".remote.ScreenActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:label="@string/desk_label"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- "Send to PC" in the share sheet: shared text, links and files go to the linked PCs. -->
         <activity
             android:name=".ShareActivity"

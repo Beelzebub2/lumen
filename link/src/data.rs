@@ -328,14 +328,18 @@ pub fn safe_folder(folder: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secure::{Channel, PcHandshake, PhoneHandshake};
+    use crate::secure::{Channel, PcHandshake, PhoneHandshake, Saved};
     use crate::Hand;
 
+    fn pc_1() -> Saved {
+        Saved { pc: "pc-1".into(), key: [7; 32], fresh: true }
+    }
+
     fn sessions() -> (Session, Session) {
-        let (phone, challenge) = PhoneHandshake::start_on(Channel::Data, "phone-1");
-        let (pc, hello) = PcHandshake::answer_on(Channel::Data, &challenge, "phone-1", "pc-1", [7; 32]).unwrap();
-        let (_, ok, phone) = phone.finish(&hello, |_| Some([7; 32])).unwrap();
-        (pc.finish(&ok).unwrap(), phone)
+        let (phone, challenge) = PhoneHandshake::start(Channel::Data, "phone-1", None);
+        let (pc, hello) = PcHandshake::answer(Channel::Data, &challenge, "phone-1", &pc_1()).unwrap();
+        let proven = phone.finish(&hello, &[pc_1()], |_| Ok(())).ok().unwrap();
+        (pc.finish(&proven.reply).unwrap(), proven.session)
     }
 
     #[test]
@@ -371,9 +375,9 @@ mod tests {
 
     #[test]
     fn a_handshake_for_the_link_opens_no_data_connection() {
-        let (phone, challenge) = PhoneHandshake::start("phone-1");
-        let (_, hello) = PcHandshake::answer_on(Channel::Data, &challenge, "phone-1", "pc-1", [7; 32]).unwrap();
-        assert!(matches!(phone.finish(&hello, |_| Some([7; 32])), Err(Hand::Error { .. })));
+        let (phone, challenge) = PhoneHandshake::start(Channel::Link, "phone-1", None);
+        let (_, hello) = PcHandshake::answer(Channel::Data, &challenge, "phone-1", &pc_1()).unwrap();
+        assert!(matches!(phone.finish(&hello, &[pc_1()], |_| Ok(())), Err(Hand::Error { .. })));
     }
 
     #[test]

@@ -72,6 +72,8 @@
     key: null,
     remember: true,
     ws: null,
+    // Sends a message to the phone, encrypted; there once both have proven who they are.
+    say: null,
     pc: null,
     generation: 0,
     hadWelcome: false,
@@ -309,20 +311,10 @@
     }, 8000);
 
     let chain = Promise.resolve();
-    ws.addEventListener('open', () => {
+    state.say = null;
+    // The phone and this page first prove to each other that they know the saved key or the PIN; see secure.js.
+    LumenSecure.connect(ws, state.key ? { key: state.key } : { pin: state.pin }, (message) => {
       if (generation !== state.generation) return;
-      if (state.key) send({ type: 'hello', key: state.key });
-      else if (state.remember) send({ type: 'hello', pin: state.pin, remember: true, name: pcName(), pc: pcId() });
-      else send({ type: 'hello', pin: state.pin });
-    });
-    ws.addEventListener('message', (event) => {
-      if (generation !== state.generation || typeof event.data !== 'string') return;
-      let message;
-      try {
-        message = JSON.parse(event.data);
-      } catch {
-        return;
-      }
       // Recorded at once: the socket can close before queued messages are handled.
       if (message.type === 'bye') {
         state.stopReason = message.reason || 'bye';
@@ -334,6 +326,14 @@
           console.warn('Lumen:', error);
           if (generation === state.generation) reconnectSoon();
         });
+    }).then((say) => {
+      if (generation !== state.generation) return;
+      state.say = say;
+      send(state.key || !state.remember ? { type: 'hello' } : { type: 'hello', remember: true, name: pcName(), pc: pcId() });
+    }, (error) => {
+      if (generation !== state.generation) return;
+      if (error instanceof LumenSecure.Refusal) handleRefusal(error);
+      else console.warn('Lumen:', error);
     });
     ws.addEventListener('close', () => {
       if (generation !== state.generation) return;
@@ -344,7 +344,7 @@
 
   function send(message) {
     const ws = state.ws;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    if (ws && ws.readyState === WebSocket.OPEN && state.say) state.say(message);
   }
 
   async function handleMessage(message, generation) {
@@ -390,7 +390,8 @@
         }
         break;
       case 'error':
-        handleServerError(message);
+        // Anything else is temporary: the socket closes next and the page reconnects.
+        if (message.code === 'busy') showBusy();
         break;
       default:
         break;
@@ -406,49 +407,51 @@
       if (isNew) toast('This PC is saved. It connects by itself from now on');
     } else if (state.key) {
       // Already saved: nothing to keep but the phone's current name.
-    } else if (state.remember && welcome.saved === undefined) {
-      // A phone with an older Lumen can't save PCs; keep the PIN instead, as those versions did.
-      storage.set(PIN_KEY, state.pin);
     } else {
       storage.remove(PIN_KEY);
     }
     if (state.key) storage.set(SAVED_NAME_KEY, name.slice(0, 60));
   }
 
-  function handleServerError(message) {
-    switch (message.code) {
-      case 'unknown_key':
+  // The phone, or this page, went no further than the handshake.
+  function handleRefusal({ code, retryAfter }) {
+    switch (code) {
+      case 'unknown-pc':
+      case 'bad-proof':
         forgetCredentials();
         showGate('Your phone no longer knows this PC. Type the PIN to connect again.');
         break;
-      case 'bad_pin': {
-        // A phone with an older Lumen reads a saved key as a wrong PIN.
-        const usedKey = Boolean(state.key);
+      case 'bad-pin':
         forgetCredentials();
-        if (usedKey) showGate('Type the PIN to connect again.');
-        else showGate('That PIN is not right. Check the PIN in the Lumen app on your phone.', true);
+        showGate('That PIN is not right. Check the PIN in the Lumen app on your phone.', true);
         break;
-      }
       case 'locked':
         forgetCredentials();
         showGate('', true);
-        lockGate(Number(message.retryAfter) || 60);
+        lockGate(retryAfter || 60);
         break;
-      case 'busy':
-        state.halted = true;
-        teardown();
-        showStatus({
-          title: 'Too many viewers',
-          detail: 'Up to 4 browsers can watch at the same time. Close another viewer and try again.',
-          spinner: false,
-          primary: { label: 'Try again', action: () => start(state.pin) },
-          secondary: changePinButton,
-        });
+      case 'impostor':
+        giveUp('This isn’t your phone', 'What answers at this address couldn’t prove that it is your phone. Nothing was shown to it.');
+        break;
+      case 'version':
+      case 'outdated':
+        giveUp('Reload this page', 'This page and the Lumen app on your phone don’t fit together. Reload the page, and update Lumen on the phone.');
         break;
       default:
         // Temporary problem; the socket closes next and the page reconnects.
         break;
     }
+  }
+
+  function showBusy() {
+    giveUp('Too many viewers', 'Up to 4 browsers can watch at the same time. Close another viewer and try again.');
+  }
+
+  // Says what is wrong, and leaves it to the person when to try again.
+  function giveUp(title, detail) {
+    state.halted = true;
+    teardown();
+    showStatus({ title, detail, spinner: false, primary: { label: 'Try again', action: () => start(state.pin) }, secondary: changePinButton });
   }
 
   async function acceptOffer(sdp, presentMid, generation) {
@@ -671,7 +674,7 @@
     state.ws = null;
     if (ws) {
       try {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'bye' }));
+        if (ws.readyState === WebSocket.OPEN && state.say) state.say({ type: 'bye' });
         ws.close();
       } catch { /* already closed */ }
     }

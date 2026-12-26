@@ -82,11 +82,11 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted with the key the phone gave the PC when it was saved. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted, with new keys for every connection. [docs/link.md](docs/link.md) describes it in full.
 
 To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps Lumen shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
 
-**Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen. Files, photos, text messages and the phone as a remote work at home only. Turn it on for a pair while both are at home, in the options on the phone's page in the desktop app, or in those of the PC under **PCs** on the phone. It uses Lumen's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
+**Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen, and the PC's screen on the phone if you allow that too. Files, photos and text messages work at home only. Turn it on for a pair while both are at home, in the options on the phone's page in the desktop app, or in those of the PC under **PCs** on the phone. It uses Lumen's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
@@ -121,6 +121,22 @@ A linked phone and PC show what plays on the other, with play, pause and skip: o
 Turn on **Let your phones control this PC** under **Settings** in the desktop app, then tap **Remote** on Lumen's home screen on the phone, or under the PC's name on **PCs**. It has a touchpad and keyboard, buttons for slides (the phone's volume buttons turn them too), media keys, and commands.
 
 A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let Lumen control windows that run as administrator.
+
+### The PC's screen on your phone, to touch
+
+Tap **PC screen** on Lumen's home screen on the phone, or **Open its screen** under the PC's name on **PCs**. The PC's screen fills the phone, and you use it with your fingers:
+
+- Tap to click, tap twice for a double click, swipe to scroll.
+- Rest a finger for a right click. Move it after that to drag.
+- Zoom and move the picture with two fingers.
+- The bar at the top has the keyboard, with Ctrl, Alt, arrows and the like, a button that turns the picture, and one for the next screen when the PC has several. The bar goes by itself; the small arrow brings it back.
+- The phone's volume buttons turn the PC's volume.
+
+It comes on with **Let your phones control this PC** under **Settings** in the desktop app, and has a switch of its own there. While a phone looks, the PC says so and offers **Stop**. One phone at a time can look.
+
+To use it when you are away from home, turn on [Remote Link](docs/remote-link.md) for the pair and **Also when they are away from home** in the same place on the PC. That switch starts off: whoever holds your unlocked phone can then use the PC from anywhere. The PC has to be on, awake and signed in.
+
+Windows doesn't let Lumen show or touch its lock screen, its administrator questions, or programs that run as administrator. On Linux it works under X11, and on Wayland with GNOME and KDE, which ask at the PC which screens to share. Let them remember it, or they ask every time. To put a single window on the phone from the PC, see [Show your PC on the phone](#show-your-pc-on-the-phone).
 
 ### Widgets and the Quick Settings button
 
@@ -216,12 +232,17 @@ Lumen offers 90 or 120 fps when both the screen and the hardware encoder support
 
 While a PC watches, the phone app shows the frame rate and bitrate it is really sending, with a one-minute graph.
 
+## Privacy and encryption
+
+Lumen has no analytics and needs no account at home. Everything between the phone and the PC is encrypted, with new keys for every connection. [docs/privacy.md](docs/privacy.md) lists what the apps store, what they send and to whom, and what the server for Remote Link knows.
+
 ## Network notes
 
 - Media goes directly from the phone to the PC over UDP (IPv4 or IPv6). If the page connects but no picture comes, allow UDP between the two in the PC's firewall or the router.
 - A VPN or "local VPN" ad blocker on the phone (for example AdGuard) can capture Lumen's traffic. If the page never shows video, exclude Lumen in that app, or pause it while sharing.
 - The viewer page needs the PIN. After 5 wrong PINs from one address (or 20 in total), PIN entry is locked for a minute.
-- A saved PC gets a random 256-bit key from the phone and sends it instead of the PIN. The phone stores only a SHA-256 hash of each key, keeps up to 20 saved PCs (dropping the one unseen the longest), and lets saved PCs in even while PIN entry is locked.
+- The PIN is never sent. The PC proves that it knows it (SPAKE2), so nobody on the network can read it or try PINs later. A saved PC gets a random 256-bit key from the phone and proves that instead, also without sending it. The phone stores only a SHA-256 hash of each key, keeps up to 20 saved PCs (dropping the one unseen the longest), and lets saved PCs in even while PIN entry is locked.
+- The browser page is the exception: the phone serves it over plain HTTP, so on a network you don't trust, someone could change the page itself. Use the desktop app there.
 - While it is live or linked to PCs, the phone announces itself on the network over mDNS as `_lumen._tcp`, with its name and a random ID that the desktop app uses to recognise it. The ID is created on the phone and only shared on the local network.
 
 ## Build
@@ -292,6 +313,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 - [tokio](https://tokio.rs) and [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite): the network side of both apps.
 - [unsafe-libopus](https://crates.io/crates/unsafe-libopus) and [cpal](https://github.com/RustAudio/cpal): sound.
 - [jni](https://github.com/jni-rs/jni-rs) and [ndk](https://github.com/rust-mobile/ndk): Android from Rust.
+- [spake2](https://crates.io/crates/spake2), [x25519-dalek](https://crates.io/crates/x25519-dalek), [chacha20poly1305](https://crates.io/crates/chacha20poly1305) and [hkdf](https://crates.io/crates/hkdf): the encryption between the apps. The page in the browser uses [noble](https://paulmillr.com/noble/).
 - [mdns-sd](https://crates.io/crates/mdns-sd), [reqwest](https://crates.io/crates/reqwest) and [if-addrs](https://crates.io/crates/if-addrs): finding phones on the network. reqwest and [sha2](https://crates.io/crates/sha2) also fetch and check updates.
 
 ## Font

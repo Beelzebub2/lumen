@@ -28,6 +28,8 @@ struct Pc<'a> {
     plays: bool,
     /// It lets this phone be its mouse and keyboard.
     remote: bool,
+    /// It shows this phone its screen.
+    screen: bool,
     /// What plays on it.
     player: Option<&'a Player>,
 }
@@ -61,18 +63,19 @@ fn listed(view: &View) -> Vec<Pc<'_>> {
         let active = presenting || speaking.is_some() || watching || linked.is_some();
         let plays = view.settings.speaker && linked.is_some_and(|linked| linked.plays);
         let remote = linked.is_some_and(|linked| linked.remote);
+        let screen = linked.is_some_and(|linked| linked.screen);
         let player = linked.and_then(|linked| linked.player.as_ref());
-        pcs.push(Pc { id: &saved.id, name: &saved.name, status, saved: true, active, presenting, speaking, plays, remote, player });
+        pcs.push(Pc { id: &saved.id, name: &saved.name, status, saved: true, active, presenting, speaking, plays, remote, screen, player });
     }
     // A PC that was not saved can show its screen too.
     if let Some(name) = view.presenting.as_deref().filter(|name| !pcs.iter().any(|pc| pc.name == *name)) {
         let status = "Wants to show its screen here".to_string();
-        pcs.push(Pc { id: "presenting", name, status, saved: false, active: true, presenting: true, speaking: None, plays: false, remote: false, player: None });
+        pcs.push(Pc { id: "presenting", name, status, saved: false, active: true, presenting: true, speaking: None, plays: false, remote: false, screen: false, player: None });
     }
     // One that was forgotten may still be playing.
     if let Some(Speaker { id, name, speaking }) = view.speaker.as_ref().filter(|speaker| !pcs.iter().any(|pc| pc.id == speaker.id)) {
         let status = speaker_status(*speaking, name);
-        pcs.push(Pc { id, name, status, saved: false, active: true, presenting: false, speaking: Some(*speaking), plays: false, remote: false, player: None });
+        pcs.push(Pc { id, name, status, saved: false, active: true, presenting: false, speaking: Some(*speaking), plays: false, remote: false, screen: false, player: None });
     }
     pcs.sort_by_key(|pc| (!pc.presenting, pc.speaking.is_none(), !pc.active));
     pcs
@@ -139,9 +142,26 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
         }
         None => {}
     }
+    // One that shows its screen already needs no second button for it.
+    if pc.screen && !pc.presenting {
+        buttons.push((Some(&icons::DESKTOP), "Open its screen", Kind::Ghost));
+        picked.push(Action::Desk(pc.id.to_string()));
+    }
     if pc.remote {
         buttons.push((Some(&icons::POINTER), "Remote", Kind::Ghost));
         picked.push(Action::Remote(pc.id.to_string()));
+    }
+    if buttons.len() > 2 {
+        // There is no room for the long names of three, nor for their icons.
+        for (icon, label, _) in &mut buttons {
+            *icon = None;
+            *label = match *label {
+                "See its screen" | "Open its screen" => "Screen",
+                "Play its sound" => "Play sound",
+                "Stop its sound" => "Stop sound",
+                same => same,
+            };
+        }
     }
     let mut card = Card::begin(ui, page);
     let room = if pc.saved { 52.0 } else { 0.0 };
@@ -347,15 +367,15 @@ mod tests {
     #[test]
     fn busy_pcs_come_first() {
         let mut view = View { now_ms: 1, ..View::default() };
-        let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
+        let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), ..SavedPc::default() };
         view.settings.pcs = ["A", "B", "C", "D", "E"].map(pc).into();
-        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, away: false, remote: true, player: None }];
+        view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, away: false, remote: true, screen: true, player: None }];
         view.presenting = Some("Guest".into());
         view.speaker = Some(Speaker { id: "e".into(), name: "E".into(), speaking: Speaking::Waiting });
         let pcs = listed(&view);
         let names: Vec<&str> = pcs.iter().map(|pc| pc.name).collect();
         assert_eq!(names, ["Guest", "E", "D", "A", "B", "C"]);
-        assert!(!pcs[0].saved && !pcs[1].remote && pcs[2].remote && pcs[2].plays && pcs[2].active && !pcs[3].active);
+        assert!(!pcs[0].saved && !pcs[1].remote && pcs[2].remote && pcs[2].screen && pcs[2].plays && pcs[2].active && !pcs[3].active);
         assert_eq!(pcs[2].status, "Linked");
         view.linked[0].away = true;
         assert_eq!(listed(&view)[2].status, "Linked remotely");

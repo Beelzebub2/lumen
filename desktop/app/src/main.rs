@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desk;
 mod discovery;
 mod events;
 #[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
@@ -53,6 +54,7 @@ use start::{StartEvent, StartPanel};
 use store::{Settings, Store};
 use sync::files::{Files, FilesEvent};
 use sync::link::{LinkEvent, Links, PhoneLink};
+use desk::Desk;
 use sync::remote::Remote;
 use sync::shelf::Shelf;
 use sync::toast::ToastEvent;
@@ -85,6 +87,8 @@ pub enum UserEvent {
     Hub(HubEvent),
     /// Lumen's own window shows something new.
     Draw,
+    /// A phone began to look at this PC's screen, or stopped.
+    Desk,
     /// The person chose files to send to this phone.
     Chosen { phone: String, to: Option<String>, files: Result<Vec<PathBuf>, String> },
     /// A photo that the person wants to copy is here.
@@ -357,7 +361,7 @@ impl App {
         let Some(tray) = &mut self.tray else { return };
         #[cfg(target_os = "linux")]
         tray.set_listed(listed);
-        tray.set_tip(&tip(linked.len(), speakers, unread));
+        tray.set_tip(&tip(linked.len(), speakers, unread, self.shared.desk.seen_by().is_some()));
     }
 
     /// The same as in Lumen's own menu, for the desktop's.
@@ -373,7 +377,7 @@ impl App {
     }
 
     fn update_presenting(&mut self) {
-        let presenting = self.viewers.values().any(Viewer::is_presenting);
+        let presenting = self.viewers.values().any(Viewer::is_presenting) || self.shared.desk.seen_by().is_some();
         let Some(hub) = &mut self.hub else { return };
         if hub.presenting != presenting {
             hub.presenting = presenting;
@@ -453,6 +457,7 @@ impl App {
                     let _ = system::set_start_at_sign_in(false);
                     self.shared.store.forget_everything();
                     self.shared.remote.turned(false);
+                    self.shared.desk.stop();
                     if let Some(hub) = &mut self.hub {
                         hub.clear();
                         hub.apply_settings();
@@ -498,9 +503,15 @@ impl App {
                         hub.dial(&phone, &number);
                     }
                 }
-                Request::Remote(on) => {
-                    self.shared.store.update(|settings| settings.remote = on);
-                    self.shared.remote.turned(on);
+                Request::StopDesk => self.shared.desk.stop(),
+                Request::Remote(_) | Request::RemoteScreen(_) => {
+                    self.shared.store.update(|settings| match request {
+                        // Whoever wants the one wants the other, unless they say otherwise.
+                        Request::Remote(on) => (settings.remote, settings.remote_screen) = (on, on && present::screens::supported()),
+                        Request::RemoteScreen(on) => settings.remote_screen = on,
+                        _ => {}
+                    });
+                    self.shared.remote.turned(self.shared.store.get().remote);
                     if let Some(hub) = &mut self.hub {
                         hub.apply_settings();
                     }
@@ -659,6 +670,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Draw => self.redraw_main(),
+            UserEvent::Desk => {
+                self.update_presenting();
+                if let Some(hub) = &mut self.hub {
+                    hub.follow_desk();
+                }
+                self.do_card_jobs(event_loop);
+                self.refresh();
+            }
             UserEvent::Chosen { phone, to, files } => {
                 match files {
                     Ok(files) => {
@@ -804,11 +823,12 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 /// What the icon says when the pointer rests on it.
-fn tip(linked: usize, speakers: usize, notifications: usize) -> String {
+fn tip(linked: usize, speakers: usize, notifications: usize, seen: bool) -> String {
     let count = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     let mut parts = vec!["Lumen".to_string()];
     match (linked, speakers) {
         (0, _) => {}
+        _ if seen => parts.push("a phone sees this screen".into()),
         (_, 1..) => parts.push("this PC's sound plays on your phone".into()),
         _ => parts.push(count(linked, "phone") + " linked"),
     }
@@ -876,11 +896,17 @@ fn main() {
             }),
         ))
     };
+    let desk = {
+        let proxy = proxy.clone();
+        let changed = Arc::new(move || drop(proxy.send_event(UserEvent::Desk)));
+        Desk::new(Arc::clone(&store), Arc::clone(&gpu), runtime.handle().clone(), changed)
+    };
     let links = {
-        let (proxy, remote) = (proxy.clone(), Arc::clone(&remote));
+        let (proxy, remote, desk) = (proxy.clone(), Arc::clone(&remote), Arc::clone(&desk));
         let events: Arc<dyn Fn(LinkEvent) + Send + Sync> = Arc::new(move |event| match event {
             // Straight to the pointer: a finger moves it many times a second, and the windows have nothing to do with it.
             LinkEvent::Message { phone, message: lumen_link::Message::Remote(asked) } => remote.ask(&phone, asked),
+            LinkEvent::Message { phone, message: lumen_link::Message::Desktop { data } } => desk.hear(&phone, data),
             event => {
                 let _ = proxy.send_event(UserEvent::Link(event));
             }
@@ -888,6 +914,7 @@ fn main() {
         Links::start(Arc::clone(&store), Arc::clone(&discovery), runtime.handle(), &pc_name, events)
     };
     let _ = links_ref.set(Arc::downgrade(&links));
+    desk.over(&links);
     let draw: Arc<dyn Fn() + Send + Sync> = {
         let proxy = proxy.clone();
         Arc::new(move || {
@@ -933,6 +960,7 @@ fn main() {
         files,
         shelf,
         remote,
+        desk,
         runtime: runtime.handle().clone(),
         proxy,
         pc_name,
@@ -954,8 +982,9 @@ mod tests {
 
     #[test]
     fn the_icon_says_what_there_is_to_know() {
-        assert_eq!(tip(0, 0, 0), "Lumen");
-        assert_eq!(tip(1, 0, 3), "Lumen · 1 phone linked · 3 notifications");
-        assert_eq!(tip(2, 1, 1), "Lumen · this PC's sound plays on your phone · 1 notification");
+        assert_eq!(tip(0, 0, 0, false), "Lumen");
+        assert_eq!(tip(1, 0, 3, false), "Lumen · 1 phone linked · 3 notifications");
+        assert_eq!(tip(2, 1, 1, false), "Lumen · this PC's sound plays on your phone · 1 notification");
+        assert_eq!(tip(2, 1, 0, true), "Lumen · a phone sees this screen");
     }
 }

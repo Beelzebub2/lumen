@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Event as InputEvent, Id, Key, Rect, Sense, Stroke, Ui};
+use lumen_link::greet::Proof;
 use tokio::sync::mpsc::UnboundedSender;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
@@ -21,7 +22,8 @@ use crate::gfx::video::Frame;
 use crate::media::h264;
 use crate::media::recorder::{Recorded, Recorder};
 use crate::media::sound::{Output, Player};
-use crate::net::session::{self, AudioPacket, Command, Credential, End, Event, Media, Path, Route, Stats, VideoFrame, Welcome};
+use crate::net::session::{self, AudioPacket, Command, End, Event, Media, Path, Refusal, Route, Stats, VideoFrame, Visit, Welcome};
+use crate::present::limits::HOME;
 use crate::present::{capture, Presenter};
 use crate::scene;
 use crate::shared::Shared;
@@ -402,18 +404,17 @@ impl State {
         self.had_welcome = false;
         self.stopped = false;
         let generation = self.generation;
-        let credential = match (&self.key, &self.pin) {
-            (Some(key), _) => Credential::Key(key.clone()),
-            (None, Some(pin)) if self.remember => {
-                let settings = self.shared.store.get();
-                Credential::Pin { pin: pin.clone(), remember: true, name: self.shared.pc_name.clone(), pc: settings.pc_id }
-            }
-            (None, Some(pin)) => Credential::Pin { pin: pin.clone(), remember: false, name: String::new(), pc: String::new() },
-            (None, None) => {
-                self.show_gate("", false);
-                return;
-            }
+        let saved = self.key.as_deref().and_then(lumen_link::link_key).map(|key| {
+            let settings = self.shared.store.get();
+            lumen_link::Saved { pc: settings.pc_id, key, fresh: true }
+        });
+        let remember = (saved.is_none() && self.remember).then(|| (self.shared.pc_name.clone(), self.shared.store.get().pc_id));
+        let proof = match (saved, &self.pin) {
+            (Some(saved), _) => Proof::Saved(saved),
+            (None, Some(pin)) => Proof::Pin(pin.clone()),
+            (None, None) => return self.show_gate("", false),
         };
+        let visit = Visit { phone_id: self.phone_id.clone(), proof, remember };
         // Only a saved phone has a remote link, and only while it isn't on this network.
         let route = match self.shared.links.screen(&self.phone_id).filter(|_| self.key.is_some()) {
             Some(line) => Route::Away(line),
@@ -455,7 +456,7 @@ impl State {
             let media: Arc<dyn Media> = Arc::new(Sink { video, sound, recorder });
             let end = session::run(
                 route,
-                credential,
+                visit,
                 media,
                 move |event| {
                     let _ = events_sender.send((generation, Message::Event(event)));
@@ -584,7 +585,7 @@ impl State {
                 self.live_deadline = Some(Instant::now() + LIVE_TIMEOUT);
                 self.welcome = Some(welcome);
             }
-            Event::Refused { code, retry_after } => self.refused(&code, retry_after),
+            Event::Refused(refusal) => self.refused(refusal),
             Event::Notice(code) => match code.as_str() {
                 "password" => self.toast("For your safety, type passwords on the phone itself"),
                 "no_field" => self.toast("Tap a text box on the phone first"),
@@ -613,6 +614,8 @@ impl State {
                     }
                 }
             }
+            // Only `crate::desk` asks for those.
+            Event::PresentRate(_) | Event::Remote(_) => {}
             Event::PresentReady => self.present_ready = true,
             Event::PresentStopped => self.stop_presenting(false),
             Event::PresentKeyframe => {
@@ -633,9 +636,12 @@ impl State {
             if is_new {
                 self.toast("This PC is saved. It connects by itself from now on");
             }
-        } else if self.key.is_some() {
+        } else if let Some(key) = self.key.as_deref() {
             // Already saved: keep the phone's current name.
             self.shared.store.save_phone(&self.phone_id, None, name);
+            if let Some(key) = lumen_link::link_key(key) {
+                self.shared.store.is_fresh(&self.phone_id, key);
+            }
         }
     }
 
@@ -826,7 +832,8 @@ impl State {
         let wake = move || {
             let _ = proxy.send_event(UserEvent::Wake(window_id));
         };
-        match Presenter::start(&self.shared.gpu, item, commands, wake) {
+        let send = move |data, rtp_time| commands.send(Command::PresentFrame { data, rtp_time }).is_ok();
+        match Presenter::start(&self.shared.gpu, item, HOME, send, wake) {
             Ok(presenter) => {
                 self.presenter = Some(presenter);
                 let source = system::computer_name().unwrap_or_else(|| "This PC".to_string());
@@ -856,43 +863,36 @@ impl State {
         }
     }
 
-    fn refused(&mut self, code: &str, retry_after: Option<u64>) {
-        match code {
-            "unknown_key" => {
+    fn refused(&mut self, refusal: Refusal) {
+        match refusal {
+            Refusal::Unknown => {
                 self.forget_credentials();
                 self.show_gate("Your phone no longer knows this PC. Type the PIN to connect again.", false);
             }
-            "bad_pin" => {
-                // A phone with an older Lumen reads a saved key as a wrong PIN.
-                let used_key = self.key.is_some();
+            Refusal::BadPin => {
                 self.forget_credentials();
-                if used_key {
-                    self.show_gate("Type the PIN to connect again.", false);
-                } else {
-                    self.show_gate("That PIN is not right. Check the PIN in the Lumen app on your phone.", true);
-                }
+                self.show_gate("That PIN is not right. Check the PIN in the Lumen app on your phone.", true);
             }
-            "locked" => {
+            Refusal::Locked(wait) => {
                 self.forget_credentials();
                 self.show_gate("", true);
-                let seconds = retry_after.unwrap_or(60).max(1);
-                self.lock_until = Some(Instant::now() + Duration::from_secs(seconds));
+                self.lock_until = Some(Instant::now() + wait.max(Duration::from_secs(1)));
                 self.lock_ended = false;
             }
-            "busy" => {
-                self.halted = true;
-                self.teardown();
-                self.show_status(
-                    "Too many viewers",
-                    "Up to 4 viewers can watch at the same time. Close another one and try again.",
-                    false,
-                    Some(("Try again".into(), Action::TryAgain)),
-                    true,
-                );
-            }
+            Refusal::Busy => self.give_up("Too many viewers", "Up to 4 viewers can watch at the same time. Close another one and try again."),
+            Refusal::PhoneOutdated => self.give_up("Update Lumen on your phone", "The one there is from before Lumen kept the PIN to itself on your network, so this PC doesn't connect to it."),
+            Refusal::PcOutdated => self.give_up("Update Lumen on this PC", "Your phone has a newer Lumen, and this one can't connect to it."),
+            Refusal::Impostor => self.give_up("This isn't your phone", "What answers at its address couldn't prove that it is your phone. Nothing was shown to it."),
             // Temporary: the connection ends next and the window reconnects.
-            _ => {}
+            Refusal::NotNow => {}
         }
+    }
+
+    /// Says what is wrong, and leaves it to the person when to try again.
+    fn give_up(&mut self, title: &str, detail: &str) {
+        self.halted = true;
+        self.teardown();
+        self.show_status(title, detail, false, Some(("Try again".into(), Action::TryAgain)), true);
     }
 
     /// The phone came home while this window showed its screen over the internet: goes on there. The last picture

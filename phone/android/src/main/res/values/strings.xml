@@ -88,6 +88,27 @@
     <string name="page_channel_description">Shown when a PC sends a link and Android doesn\'t let Lumen open it by itself</string>
     <string name="page_title">Open link from %1$s</string>
 
+    <string name="desk_label">PC screen</string>
+    <string name="desk_picture">The PC\'s screen</string>
+    <string name="desk_controls">Show the controls</string>
+    <string name="desk_close">Close the PC\'s screen</string>
+    <string name="desk_keyboard">Keyboard</string>
+    <string name="desk_turn">Turn the picture</string>
+    <string name="desk_screens">Next screen</string>
+    <string name="desk_again">Try again</string>
+    <string name="desk_connecting">Opening the screen…</string>
+    <string name="desk_waiting">Waiting for the PC. It may ask someone there first.</string>
+    <string name="desk_live">Hold for a right click, two fingers zoom</string>
+    <string name="desk_which">Screen %1$d of %2$d</string>
+    <string name="desk_off">This PC doesn\'t show its screen. Turn that on in Lumen there, under Settings, Phone remote.</string>
+    <string name="desk_busy">Another phone has this PC\'s screen open.</string>
+    <string name="desk_refused">The PC did not allow it. Someone there has to say yes.</string>
+    <string name="desk_unsupported">Lumen can\'t show the screen of this PC. Its settings say why, under Phone remote.</string>
+    <string name="desk_stopped">Someone stopped this on the PC.</string>
+    <string name="desk_decoder">This phone can\'t show the PC\'s picture.</string>
+    <string name="desk_gone">The PC stopped showing its screen.</string>
+    <string name="desk_lost">The connection to the PC was lost.</string>
+
     <string name="remote_label">PC remote</string>
     <string name="remote_back">Back</string>
     <string name="remote_keyboard">Keyboard</string>

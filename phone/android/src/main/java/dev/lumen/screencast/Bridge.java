@@ -42,6 +42,7 @@ import android.view.WindowManager;
 import android.widget.Toast;
 import dev.lumen.screencast.control.ControlAccess;
 import dev.lumen.screencast.control.ControlService;
+import dev.lumen.screencast.remote.ScreenActivity;
 import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.Set;
@@ -816,6 +817,19 @@ public final class Bridge {
         LumenActivity.openRemote(pc);
     }
 
+    static void openDesk(String pc) {
+        LumenActivity.openDesk(pc);
+    }
+
+    /** Something about the PC's screen changed: `deskState` says what. */
+    static void deskChanged() {
+        main.post(ScreenActivity::changed);
+    }
+
+    static void deskSized(int width, int height) {
+        main.post(() -> ScreenActivity.sized(width, height));
+    }
+
     static native void mediaChanged(String json);
 
     /** 1 while it rings, 2 in a call, 0 for neither. */
@@ -843,6 +857,31 @@ public final class Bridge {
 
     /** The PC's name, commands and player as JSON; null once it is away or takes no input from here. */
     public static native String remoteState(String pc);
+
+    // A PC's screen, opened from here. One at a time.
+
+    /** Opens the screen of a linked PC with this name there, or its main one when that is empty. */
+    public static native void deskOpen(String pc, String screen);
+
+    /** Returns once nothing draws any more. */
+    public static native void deskClose();
+
+    /** Where to draw it. Null takes that away, and returns once nothing uses it. */
+    public static native void deskSurface(android.view.Surface surface);
+
+    /** Puts the PC's pointer on this part of its screen: 0 to 1 from its left and from its top. */
+    public static native void deskPoint(float x, float y);
+
+    public static native void deskScroll(float dx, float dy);
+
+    /** A key, a button or text for the PC, as the link writes it. */
+    public static native void deskDo(String json);
+
+    /** Shows another of the PC's screens. */
+    public static native void deskShow(String screen);
+
+    /** How it goes, as JSON: see `State` in `desk/android.rs`. Null when none is open. */
+    public static native String deskState();
 
     /** Text the person sends on purpose: how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
     static native int textShared(String text, boolean sensitive);

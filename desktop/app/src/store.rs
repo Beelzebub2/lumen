@@ -22,6 +22,8 @@ pub struct SavedPhone {
     pub relay: Option<lumen_link::remote::Device>,
     /// The key the phone gave this PC (64 hex digits); it connects without a PIN.
     pub key: String,
+    /// The phone has agreed on new keys for a connection before: the old way, which can't, is refused from then on.
+    pub fresh: bool,
     /// The phone's name when last seen.
     pub name: String,
     /// Keep in touch with this phone while it is reachable: notifications, clipboard and battery.
@@ -37,13 +39,13 @@ pub struct SavedPhone {
 
 impl Default for SavedPhone {
     fn default() -> Self {
-        SavedPhone { relay: None, key: String::new(), name: String::new(), link: true, model: String::new(), look: None, addresses: Vec::new() }
+        SavedPhone { relay: None, key: String::new(), fresh: false, name: String::new(), link: true, model: String::new(), look: None, addresses: Vec::new() }
     }
 }
 
 impl SavedPhone {
     fn new(key: &str, name: &str) -> SavedPhone {
-        SavedPhone { key: key.to_string(), name: clip(name, 60), ..SavedPhone::default() }
+        SavedPhone { key: key.to_string(), fresh: true, name: clip(name, 60), ..SavedPhone::default() }
     }
 }
 
@@ -157,11 +159,18 @@ pub struct Settings {
 
     /// Phones may be this PC's mouse and keyboard.
     pub remote: bool,
+    /// They may see its screen and touch it, too.
+    pub remote_screen: bool,
+    /// They may do all that from other networks, through Remote Link.
+    pub remote_away: bool,
     /// What phones may run here besides that.
     pub commands: Vec<SavedCommand>,
     /// What the desktop gave Lumen to move the pointer again without asking (Linux with Wayland).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_token: Option<String>,
+    /// The same, for the permission that shows phones the screens as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_token: Option<String>,
 }
 
 /// Something a phone can have this PC do. The phone only learns its name.
@@ -217,8 +226,11 @@ impl Default for Settings {
             calls: true,
             texts: true,
             remote: false,
+            remote_screen: false,
+            remote_away: false,
             commands: Vec::new(),
             remote_token: None,
+            screen_token: None,
         }
     }
 }
@@ -281,12 +293,15 @@ impl Store {
         self.settings.lock().unwrap().phones.get(phone).map(|saved| saved.key.clone())
     }
 
+    /// Keeps a phone's name, and the key it just gave this PC, if it did.
     pub fn save_phone(&self, phone: &str, key: Option<&str>, name: &str) {
         self.update(|settings| match (settings.phones.get_mut(phone), key) {
             (Some(saved), key) => {
                 if let Some(key) = key.filter(|key| is_hex(key, 64)) {
                     if key != saved.key { saved.relay = None; }
                     saved.key = key.to_string();
+                    // Only phones that can agree on new keys give out keys.
+                    saved.fresh = true;
                 }
                 saved.name = clip(name, 60);
             }
@@ -295,6 +310,25 @@ impl Store {
             }
             _ => {}
         });
+    }
+
+    /// What proves this PC to a saved phone.
+    pub fn pair(&self, phone: &str) -> Option<lumen_link::Saved> {
+        let settings = self.settings.lock().unwrap();
+        let saved = settings.phones.get(phone)?;
+        Some(lumen_link::Saved { pc: settings.pc_id.clone(), key: lumen_link::link_key(&saved.key)?, fresh: saved.fresh })
+    }
+
+    /// The phone proved it has `key` and agreed on new keys: see `SavedPhone::fresh`.
+    pub fn is_fresh(&self, phone: &str, key: [u8; 32]) {
+        let known = self.settings.lock().unwrap().phones.get(phone).is_none_or(|saved| saved.fresh);
+        if !known {
+            self.update(|settings| {
+                if let Some(saved) = settings.phones.get_mut(phone).filter(|saved| lumen_link::link_key(&saved.key) == Some(key)) {
+                    saved.fresh = true;
+                }
+            });
+        }
     }
 
     /// Keeps what a saved phone says about its model and look.

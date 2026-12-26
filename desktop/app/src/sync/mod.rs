@@ -58,6 +58,8 @@ const RECENT_TEXT: usize = 160;
 const OWN: &str = "lumen:";
 /// The notification that a phone rings.
 const CALL: &str = "lumen:call";
+/// The notification that says a phone sees this PC's screen.
+const DESK: &str = "lumen:desk";
 /// What a phone plays, as the menu lists it: this and the player's name.
 const PLAYER: &str = "lumen:player:";
 /// How many of Lumen's notifications about files can still be clicked.
@@ -291,6 +293,7 @@ pub fn offers(settings: &Settings) -> Vec<&'static str> {
         (settings.calls || settings.pause_on_call, features::CALLS),
         (settings.texts, features::TEXTS),
         (settings.remote, features::REMOTE),
+        (crate::desk::allowed(settings, false), features::DESKTOP),
     ];
     all.into_iter().filter(|(on, _)| settings.link && *on).map(|(_, feature)| feature).collect()
 }
@@ -354,6 +357,8 @@ pub struct Hub {
     told: HashMap<String, Media>,
     /// Players that were paused because of a call, to go on after it.
     paused: Option<Vec<String>>,
+    /// The phone that sees this PC's screen, as the person was told.
+    seen_by: Option<String>,
     /// Lumen's notifications about files, and what they are about.
     file_toasts: VecDeque<(String, Vec<PathBuf>)>,
     toasts: u64,
@@ -417,6 +422,7 @@ impl Hub {
             here: Media::default(),
             told: HashMap::new(),
             paused: None,
+            seen_by: None,
             file_toasts: VecDeque::new(),
             toasts: 0,
             events,
@@ -430,7 +436,7 @@ impl Hub {
         let settings = self.shared.store.get();
         let wants = wants(&settings);
         self.links.set_wants(wants);
-        self.links.set_offers(&offers(&settings), remote::names(&settings.commands));
+        self.links.set_offers(&offers(&settings), remote::names(&settings.commands), settings.remote_away);
         self.listen();
         if !wants.notifications {
             self.take_all_off();
@@ -544,6 +550,7 @@ impl Hub {
         let phones: Vec<String> = linked.iter().map(|(id, _)| id.clone()).collect();
         self.shared.shelf.linked(&phones);
         self.told.retain(|phone, _| phones.contains(phone));
+        self.shared.desk.linked(&phones);
         self.shared.remote.linked(phones);
         let can = |phone: &str, feature: &str| linked.iter().any(|(id, link)| id == phone && link.can(feature));
         let mut calls_over = Vec::new();
@@ -674,6 +681,31 @@ impl Hub {
         }
     }
 
+    /// Says that a phone sees this PC's screen now, with a way to end that, or that none does any more. It shows also when
+    /// nothing else may: whoever sits here has to know.
+    pub fn follow_desk(&mut self) {
+        let seen_by = self.shared.desk.seen_by();
+        if seen_by == self.seen_by {
+            return;
+        }
+        if let Some(before) = std::mem::replace(&mut self.seen_by, seen_by.clone()) {
+            self.take_off(&before, DESK);
+        }
+        let Some(phone) = seen_by else { return };
+        let settings = self.shared.store.get();
+        let note = Note {
+            key: DESK.into(),
+            app_name: "Lumen".into(),
+            title: format!("{} sees this PC's screen", self.phone_name(&settings, &phone)),
+            body: "It can move the pointer and type here too.".into(),
+            buttons: vec![Button { index: 0, title: "Stop".into(), ..Button::default() }],
+            sound: settings.notification_sound,
+            phone,
+            ..Note::default()
+        };
+        self.pop_up(&settings, note);
+    }
+
     fn put_call_away(&mut self, phone: &str) {
         if let Some(doing) = self.doing.get_mut(phone) {
             doing.put_away = true;
@@ -739,6 +771,12 @@ impl Hub {
 
     /// The person clicked one of Lumen's own notifications. `button` is the one they pressed, if it was one.
     fn on_own_toast(&mut self, phone: &str, key: &str, button: Option<usize>) {
+        if key == DESK {
+            if button.is_some() {
+                self.shared.desk.stop();
+            }
+            return;
+        }
         if key == CALL {
             self.put_call_away(phone);
             if let Some((_, action)) = button.and_then(|button| CALL_ACTS.get(button)) {
@@ -1482,7 +1520,9 @@ mod tests {
         let usual = [features::FILES, features::LINKS, features::MEDIA, features::CALLS, features::TEXTS];
         assert_eq!(offers(&settings), usual, "a phone is no mouse until the person says so");
         settings.remote = true;
-        assert!(offers(&settings).contains(&features::REMOTE));
+        assert!(offers(&settings).contains(&features::REMOTE) && !offers(&settings).contains(&features::DESKTOP));
+        settings.remote_screen = true;
+        assert!(offers(&settings).contains(&features::DESKTOP));
         (settings.calls, settings.pause_on_call) = (false, true);
         assert!(offers(&settings).contains(&features::CALLS), "needed to pause");
         settings.link = false;

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use lumen_link::message::{Button, Command, Remote as Asked, KEYS};
 
 use super::hands::Hands;
-use crate::store::{SavedCommand, Store};
+use crate::store::{SavedCommand, Settings, Store};
 
 /// The desktop's permission is given back once no phone used it for this long.
 const REST: Duration = Duration::from_secs(300);
@@ -43,14 +43,8 @@ impl Remote {
         let trouble = Arc::new(Mutex::new(None));
         {
             let (store, trouble) = (Arc::clone(&store), Arc::clone(&trouble));
-            let open = move || {
-                let known = store.get().remote_token;
-                let (hands, token) = Hands::open(known.as_deref())?;
-                if token != known {
-                    store.update(|settings| settings.remote_token = token);
-                }
-                Ok(hands)
-            };
+            // With the screens at once where phones may see them, so that the desktop asks only one question.
+            let open = move || open_hands(&store, store.get().remote_screen);
             let said = move |now: Option<String>| {
                 let mut trouble = trouble.lock().unwrap();
                 if *trouble != now {
@@ -82,9 +76,12 @@ impl Remote {
         self.send(Job::Linked(phones));
     }
 
-    /// The person turned it on or off.
+    /// The person turned it on or off, or changed what phones may do with it.
     pub fn turned(&self, on: bool) {
-        self.send(if on { Job::Ready } else { Job::Stop });
+        self.send(Job::Stop);
+        if on {
+            self.send(Job::Ready);
+        }
     }
 
     pub fn trouble(&self) -> Option<String> {
@@ -105,6 +102,20 @@ impl Remote {
     }
 }
 
+/// Gets the desktop's permission to move the pointer and press keys, and for a phone to see the screens if it `sees`. One
+/// at a time, so that the person never has two questions open.
+pub fn open_hands(store: &Store, sees: bool) -> Result<Hands, String> {
+    static ASKING: Mutex<()> = Mutex::new(());
+    let _asking = ASKING.lock().unwrap_or_else(|broken| broken.into_inner());
+    let kept = |settings: &Settings| if sees { settings.screen_token.clone() } else { settings.remote_token.clone() };
+    let known = kept(&store.get());
+    let (hands, token) = Hands::open(known.as_deref(), sees)?;
+    if token != known {
+        store.update(|settings| *(if sees { &mut settings.screen_token } else { &mut settings.remote_token }) = token);
+    }
+    Ok(hands)
+}
+
 /// The commands as phones hear of them: only their names.
 pub fn names(commands: &[SavedCommand]) -> Vec<Command> {
     let whole = commands.iter().filter(|command| !command.name.trim().is_empty() && !command.run.trim().is_empty());
@@ -115,6 +126,9 @@ pub fn names(commands: &[SavedCommand]) -> Vec<Command> {
 pub trait Input {
     /// Moves the pointer by whole points.
     fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), String>;
+    /// Moves the pointer to this part of the screen a phone shows: 0 to 1 from its left and from its top. Nothing happens
+    /// while none does.
+    fn point_at(&mut self, x: f32, y: f32) -> Result<(), String>;
     /// Turns the wheel; down and right are positive.
     fn scroll(&mut self, dx: f32, dy: f32) -> Result<(), String>;
     fn button(&mut self, button: Button, down: bool) -> Result<(), String>;
@@ -125,7 +139,7 @@ pub trait Input {
 
 /// What is held down, and the parts of a point that are left over.
 #[derive(Default)]
-struct Hold {
+pub struct Hold {
     buttons: HashMap<String, BTreeSet<u8>>,
     rest: (f32, f32),
 }
@@ -133,7 +147,8 @@ struct Hold {
 const BUTTONS: [Button; 3] = [Button::Left, Button::Right, Button::Middle];
 
 impl Hold {
-    fn act(&mut self, input: &mut impl Input, phone: &str, asked: Asked) -> Result<(), String> {
+    /// Does what a phone asks, as far as it makes sense.
+    pub fn act(&mut self, input: &mut impl Input, phone: &str, asked: Asked) -> Result<(), String> {
         let sane = |value: f32| if value.is_finite() { value.clamp(-4000.0, 4000.0) } else { 0.0 };
         match asked {
             Asked::Move { dx, dy } => {
@@ -144,6 +159,8 @@ impl Hold {
                     input.move_by(whole.0 as i32, whole.1 as i32)?;
                 }
             }
+            Asked::At { x, y } if x.is_finite() && y.is_finite() => input.point_at(x, y)?,
+            Asked::At { .. } => {}
             Asked::Scroll { dx, dy } => input.scroll(sane(dx).clamp(-50.0, 50.0), sane(dy).clamp(-50.0, 50.0))?,
             Asked::Button { button, down } => {
                 let Some(index) = BUTTONS.iter().position(|known| *known == button) else { return Ok(()) };
@@ -172,7 +189,7 @@ impl Hold {
     }
 
     /// Lets go of what phones hold, except these.
-    fn release(&mut self, input: Option<&mut impl Input>, except: &[String]) {
+    pub fn release(&mut self, input: Option<&mut impl Input>, except: &[String]) {
         let gone: Vec<String> = self.buttons.keys().filter(|phone| !except.contains(phone)).cloned().collect();
         let held: Vec<u8> = gone.iter().filter_map(|phone| self.buttons.remove(phone)).flatten().collect();
         if let Some(input) = input {
@@ -275,6 +292,9 @@ mod tests {
     impl Input for Notes {
         fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), String> {
             self.note(format!("move {dx} {dy}"))
+        }
+        fn point_at(&mut self, x: f32, y: f32) -> Result<(), String> {
+            self.note(format!("at {x} {y}"))
         }
         fn scroll(&mut self, dx: f32, dy: f32) -> Result<(), String> {
             self.note(format!("scroll {dx} {dy}"))

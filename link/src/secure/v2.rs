@@ -1,4 +1,5 @@
-//! Link v2. Only a verified peer proof can produce a session.
+//! Link v2: one-time X25519 keys tied to a secret both sides have. Only a verified peer proof can produce a session.
+//! Through a relay it is the whole handshake; on the local network `handshake` uses the same with labels of its own.
 use super::{HmacSha256, LinkError, Session};
 use crate::{
     message::{JSON, OPUS},
@@ -45,6 +46,18 @@ impl Hello {
         )
     }
     pub fn exchange(self, secret: &[u8; 32], peer: &[u8]) -> Result<(Proof, [u8; 32]), LinkError> {
+        let context = [b"lumen-link-2".as_slice(), mailbox(secret).as_bytes()].concat();
+        self.exchange_for(&context, b"lumen-e2ee-v2", secret, peer)
+    }
+    /// The same for another purpose. `context` says what the two talk about: both must mean the same thing, and nothing
+    /// said in one context counts in another. `label` keeps what is derived from `secret` apart.
+    pub(super) fn exchange_for(
+        self,
+        context: &[u8],
+        label: &[u8],
+        secret: &[u8; 32],
+        peer: &[u8],
+    ) -> Result<(Proof, [u8; 32]), LinkError> {
         if peer.len() != 64 || peer == self.public {
             return Err(LinkError::Impostor);
         }
@@ -59,8 +72,7 @@ impl Hello {
             (peer, &self.public[..])
         };
         let transcript = [
-            b"lumen-link-2".as_slice(),
-            mailbox(secret).as_bytes(),
+            context,
             &phone[..32],
             &pc[..32],
             &phone[32..],
@@ -69,7 +81,7 @@ impl Hello {
         .concat();
         let mut psk = [0; 32];
         Hkdf::<Sha256>::new(None, secret)
-            .expand(b"lumen-e2ee-v2", &mut psk)
+            .expand(label, &mut psk)
             .unwrap();
         let proof = Proof {
             role: self.role,
@@ -88,7 +100,8 @@ impl Proof {
         mac.update(&self.transcript);
         mac
     }
-    pub fn finish(self, peer: &[u8]) -> Result<Channel, LinkError> {
+    /// The keys for what this side sends and what it receives, once the peer's proof is right.
+    fn keys(self, peer: &[u8]) -> Result<[[u8; 32]; 2], LinkError> {
         self.mac(self.role.peer())
             .verify_slice(peer)
             .map_err(|_| LinkError::Impostor)?;
@@ -96,7 +109,7 @@ impl Proof {
         ikm[..32].copy_from_slice(self.shared.as_bytes());
         ikm[32..].copy_from_slice(&self.psk);
         let hkdf = Hkdf::<Sha256>::new(Some(&Sha256::digest(&self.transcript)), &ikm);
-        let direction = |sender| {
+        let from = |sender| {
             let name: &[u8] = if sender == Role::Pc {
                 b"pc>phone"
             } else {
@@ -104,18 +117,29 @@ impl Proof {
             };
             let mut key = [0; 32];
             hkdf.expand(name, &mut key).unwrap();
-            Direction {
-                cipher: ChaCha20Poly1305::new_from_slice(&key).unwrap(),
-                id: if sender == Role::Pc { 1 } else { 2 },
-                counter: 0,
-            }
+            key
+        };
+        Ok([from(self.role), from(self.role.peer())])
+    }
+    pub fn finish(self, peer: &[u8]) -> Result<Channel, LinkError> {
+        let role = self.role;
+        let [send, receive] = self.keys(peer)?;
+        let direction = |sender, key: [u8; 32]| Direction {
+            cipher: ChaCha20Poly1305::new_from_slice(&key).unwrap(),
+            id: if sender == Role::Pc { 1 } else { 2 },
+            counter: 0,
         };
         Ok(Channel {
-            send: direction(self.role),
-            receive: direction(self.role.peer()),
+            send: direction(role, send),
+            receive: direction(role.peer(), receive),
             start: Instant::now(),
             failed: false,
         })
+    }
+    /// The same for the local network, where frames look the way they always did.
+    pub(super) fn session(self, peer: &[u8]) -> Result<Session, LinkError> {
+        let [send, receive] = self.keys(peer)?;
+        Ok(Session::new(send, receive, true))
     }
 }
 struct Direction {

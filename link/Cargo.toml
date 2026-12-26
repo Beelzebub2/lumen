@@ -21,6 +21,8 @@ sha2 = "0.11"
 getrandom = "0.3"
 x25519-dalek = { version = "3", features = ["getrandom"] }
 ed25519-dalek = "2"
+# Proves the PIN to both sides without showing it.
+spake2 = "0.4"
 base64 = "0.22"
 tokio = { version = "1", features = ["net", "time", "macros"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
@@ -33,6 +35,6 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32
 
 # For `examples/fake_pc.rs`, which links to a phone the way the desktop app does.
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "io-util", "test-util"] }
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

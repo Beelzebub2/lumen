@@ -16,7 +16,7 @@ use jni::sys::jint;
 use jni::JNIEnv;
 use lumen_link::data::{Conversation, Entry, Person, Photo, Place, Text, What, Why};
 use lumen_link::message::{page, Call, CallState, Media, Offered, Remote};
-use lumen_link::Message;
+use lumen_link::{Channel, Message, Who};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +47,7 @@ static READY: Mutex<Option<HashMap<String, Ready>>> = Mutex::new(None);
 pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     let settings = core.store.get();
     if settings.link {
-        let key_for = |pc: &str| settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key());
-        if let Some((pc, session)) = crate::data::admit(&mut ws, &settings.id, key_for).await {
+        if let Some((Who::Saved(pc), session)) = crate::greet::arrive(&mut ws, remote, core, Channel::Data).await {
             let name = settings.pcs.iter().find(|saved| saved.id == pc).map_or_else(|| "A PC".into(), |saved| saved.name.clone());
             let phone: Arc<dyn Phone> = Arc::new(Android { core, pc: pc.clone() });
             let mut changes = core.watch_settings();
@@ -67,8 +66,6 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
                 },
                 _ = revoked => log::info!("The data connection of {name} is no longer allowed"),
             }
-        } else {
-            log::info!("Data connection from {} refused", remote.ip());
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;

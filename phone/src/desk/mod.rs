@@ -1,0 +1,250 @@
+//! A PC's screen on this phone, opened from here, and the fingers on it. The other way round from `present`, where the PC
+//! decides to show itself. What the two say to each other is in the desktop app's `desk` module.
+//!
+//! Here is the session, which is plain Rust; `android` has what draws it and where the touches come from.
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::hear;
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use lumen_link::door::Door;
+use lumen_link::message::Remote;
+use lumen_link::Message;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::peer::{Happening, Peer, Place};
+
+/// The PC says something to a hello within this long, if only that it asks the person there.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+/// The picture's own connection stands within this long after the PC's welcome.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(20);
+/// More screens than anybody has.
+const MOST_SCREENS: usize = 16;
+
+/// Where the PC is.
+pub enum Where {
+    /// On one of this phone's networks, at these addresses of the phone.
+    Here(Vec<IpAddr>),
+    /// On another one: the server's name, and this phone's key to its way for video.
+    Away(String, Door),
+}
+
+/// One of the PC's screens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Screen {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What the person wants.
+pub enum Ask {
+    Touch(Remote),
+    /// Shows this screen.
+    Show(String),
+    /// The decoder has nothing to start from.
+    Keyframe,
+}
+
+pub enum News {
+    /// The PC may be asking the person there.
+    Waits,
+    /// It has these screens.
+    Welcome(Vec<Screen>),
+    /// It shows this one from now on.
+    Shows(String),
+    /// Pictures come, and touches arrive.
+    Live,
+    /// A picture (H.264, Annex B), and whether none before it were lost.
+    Picture(Arc<[u8]>, bool),
+}
+
+/// Looks at a PC's screen until one side ends it, and returns why, in a word: the PC's, `lost`, or `bye` once the other
+/// ends of `said` and `asks` are gone. `say` sends to the PC over the link, and `said` has what it answers. `linked` tells
+/// whether that link still stands.
+pub async fn look(
+    place: Where,
+    screen: Option<String>,
+    say: impl Fn(Value),
+    mut said: UnboundedReceiver<Value>,
+    mut asks: UnboundedReceiver<Ask>,
+    linked: impl Fn() -> bool,
+    mut tell: impl FnMut(News),
+) -> String {
+    say(json!({ "type": "hello", "screen": screen }));
+    let mut peer: Option<Peer> = None;
+    let mut happenings = Vec::new();
+    let mut by = Some(Instant::now() + ANSWERS_WITHIN);
+    let mut check = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        let mut wake = Instant::now() + Duration::from_secs(1);
+        if let Some(peer) = &mut peer {
+            wake = peer.drive(&mut |happening| happenings.push(happening));
+            for happening in happenings.drain(..) {
+                match happening {
+                    Happening::Connected => {
+                        by = None;
+                        tell(News::Live);
+                    }
+                    Happening::Picture(data, whole) => tell(News::Picture(data, whole)),
+                    _ => {}
+                }
+            }
+            peer.news().into_iter().for_each(&say);
+            if peer.ended {
+                say(json!({ "type": "bye" }));
+                return "lost".into();
+            }
+        }
+        tokio::select! {
+            packet = packet(&mut peer) => match (packet, &mut peer) {
+                (Some(packet), Some(peer)) => peer.receive(packet),
+                _ => return "lost".into(),
+            },
+            message = said.recv() => {
+                let Some(message) = message else {
+                    say(json!({ "type": "bye" }));
+                    return "bye".into();
+                };
+                match (message["type"].as_str(), &mut peer) {
+                    (Some("wait"), None) => {
+                        by = None;
+                        tell(News::Waits);
+                    }
+                    (Some("welcome"), None) => {
+                        tell(News::Welcome(screens(&message["screens"])));
+                        if let Some(screen) = message["screen"].as_str() {
+                            tell(News::Shows(screen.into()));
+                        }
+                        let place = match &place {
+                            Where::Here(addresses) => Place::Here(addresses),
+                            Where::Away(relay, door) => Place::Away(relay, door),
+                        };
+                        match Peer::looking(place).await {
+                            Ok((made, offer)) => {
+                                say(offer);
+                                peer = Some(made);
+                                by = Some(Instant::now() + CONNECTS_WITHIN);
+                            }
+                            Err(error) => {
+                                log::warn!("No connection for the PC's screen: {error}");
+                                say(json!({ "type": "bye" }));
+                                return "lost".into();
+                            }
+                        }
+                    }
+                    (Some("answer"), Some(peer)) => {
+                        if let Err(error) = peer.accept_answer(&message) {
+                            log::warn!("The PC's answer: {error}");
+                            say(json!({ "type": "bye" }));
+                            return "error".into();
+                        }
+                    }
+                    (Some("ice"), Some(peer)) => peer.add_candidate(&message),
+                    (Some("screen"), _) => tell(News::Shows(message["id"].as_str().unwrap_or_default().into())),
+                    (Some("bye"), _) => return message["reason"].as_str().unwrap_or("error").into(),
+                    _ => {}
+                }
+            }
+            ask = asks.recv() => match (ask, &mut peer) {
+                (None, _) => {
+                    say(json!({ "type": "bye" }));
+                    return "bye".into();
+                }
+                (Some(Ask::Touch(what)), Some(peer)) => peer.send_control(&json!(Message::Remote(what))),
+                (Some(Ask::Show(id)), Some(_)) => say(json!({ "type": "screen", "id": id })),
+                (Some(Ask::Keyframe), Some(peer)) => peer.ask_for_keyframe(),
+                _ => {}
+            },
+            _ = check.tick() => {
+                if !linked() || by.is_some_and(|by| Instant::now() > by) {
+                    say(json!({ "type": "bye" }));
+                    return "lost".into();
+                }
+            }
+            _ = tokio::time::sleep_until(wake.into()) => {
+                if let Some(peer) = &mut peer {
+                    peer.tick();
+                }
+            }
+        }
+    }
+}
+
+fn screens(list: &Value) -> Vec<Screen> {
+    let size = |value: &Value| value.as_u64().and_then(|size| u32::try_from(size).ok()).filter(|size| *size > 0);
+    let one = |screen: &Value| Some(Screen { id: screen["id"].as_str()?.into(), width: size(&screen["width"])?, height: size(&screen["height"])? });
+    list.as_array().into_iter().flatten().filter_map(one).take(MOST_SCREENS).collect()
+}
+
+async fn packet(peer: &mut Option<Peer>) -> Option<crate::peer::Packet> {
+    match peer {
+        Some(peer) => peer.packets.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    fn here() -> Where {
+        Where::Here(vec![IpAddr::from([127, 0, 0, 1])])
+    }
+
+    #[tokio::test]
+    async fn a_pc_that_does_not_show_itself_says_why() {
+        let (pc, said) = unbounded_channel();
+        let (_asks, asked) = unbounded_channel();
+        let told = RefCell::new(Vec::new());
+        pc.send(json!({ "type": "wait" })).unwrap();
+        pc.send(json!({ "type": "bye", "reason": "refused" })).unwrap();
+        let waits = RefCell::new(0);
+        let why = look(here(), Some("DP-1".into()), |data| told.borrow_mut().push(data), said, asked, || true, |news| {
+            *waits.borrow_mut() += matches!(news, News::Waits) as usize;
+        });
+        assert_eq!(why.await, "refused");
+        assert_eq!((told.take(), waits.take()), (vec![json!({ "type": "hello", "screen": "DP-1" })], 1));
+    }
+
+    #[tokio::test]
+    async fn offers_to_receive_one_picture_and_nothing_else() {
+        let (pc, said) = unbounded_channel();
+        let (asks, asked) = unbounded_channel();
+        let told = RefCell::new(Vec::<Value>::new());
+        pc.send(json!({ "type": "welcome", "screens": [{ "id": "a", "width": 1920, "height": 1080 }, { "id": "b" }], "screen": "a" })).unwrap();
+        let asks = RefCell::new(Some(asks));
+        let seen = RefCell::new(Vec::new());
+        let say = |data: Value| {
+            // The person leaves once the offer is made.
+            if data["type"] == "offer" {
+                asks.take();
+            }
+            told.borrow_mut().push(data);
+        };
+        let tell = |news| if let News::Welcome(screens) = news { *seen.borrow_mut() = screens };
+        assert_eq!(look(here(), None, say, said, asked, || true, tell).await, "bye");
+        assert_eq!(seen.take(), [Screen { id: "a".into(), width: 1920, height: 1080 }], "one without a size can't be touched");
+        let told = told.take();
+        let sdp = told[1]["sdp"].as_str().unwrap();
+        assert_eq!((sdp.matches("m=video").count(), sdp.matches("m=audio").count()), (1, 0));
+        assert!(sdp.contains("a=recvonly") && !sdp.contains("a=sendonly"), "{sdp}");
+        assert_eq!(told.last().unwrap(), &json!({ "type": "bye" }));
+    }
+
+    #[tokio::test]
+    async fn ends_with_the_link_it_talks_over() {
+        let (_pc, said) = unbounded_channel();
+        let (_asks, asked) = unbounded_channel();
+        assert_eq!(look(here(), None, |_| {}, said, asked, || false, |_| {}).await, "lost");
+    }
+}

@@ -123,6 +123,10 @@ pub struct LinkedPc {
     pub links: bool,
     /// It lets this phone be its mouse and keyboard.
     pub remote: bool,
+    /// It shows this phone its screen.
+    pub screen: bool,
+    /// The way for video to it through the server, with the server's name.
+    pub door: Option<(String, lumen_link::door::Door)>,
     /// What the person set up there for this phone to run.
     pub commands: Vec<Command>,
     /// What plays there.
@@ -298,7 +302,11 @@ impl Core {
 
     /// Changes the settings for the person, then tells whoever watches them.
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
+        let old_pin = self.store.get().pin;
         self.store.update(change);
+        if self.store.get().pin != old_pin {
+            self.guard.reset();
+        }
         self.settings_updated();
     }
 

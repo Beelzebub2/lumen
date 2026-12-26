@@ -270,15 +270,18 @@ fn share(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     }
 }
 
-/// What this phone can do on the linked PCs now: pause and skip what plays, and be the mouse and keyboard.
+/// What this phone can do on the linked PCs now: pause and skip what plays, open the screen, and be the mouse and keyboard.
 fn there(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
-    if !view.linked.iter().any(|pc| pc.remote || pc.player.is_some()) {
+    if !view.linked.iter().any(|pc| pc.remote || pc.screen || pc.player.is_some()) {
         return;
     }
     let mut card = Card::begin(ui, page);
     for pc in &view.linked {
         if let Some(player) = &pc.player {
             pcs::playing(ui, &mut card, "home", &pc.id, player, action);
+        }
+        if pc.screen && card.link(ui, &format!("desk-{}", pc.id), &icons::DESKTOP, "PC screen", &format!("See and touch what is on {}", pc.name)) {
+            *action = Some(Action::Desk(pc.id.clone()));
         }
         if pc.remote && card.link(ui, &format!("remote-{}", pc.id), &icons::KEYBOARD, "Remote", &format!("Mouse and keyboard for {}", pc.name)) {
             *action = Some(Action::Remote(pc.id.clone()));
@@ -578,9 +581,9 @@ mod tests {
 
     fn view(saved: &[&str], linked: &[&str]) -> View {
         let mut view = View { url: Some("http://192.168.1.2:8080".into()), now_ms: 1, ..View::default() };
-        let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
+        let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), ..SavedPc::default() };
         view.settings.pcs = saved.iter().map(pc).collect();
-        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, away: false, remote: false, player: None }).collect();
+        view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, away: false, remote: false, screen: false, player: None }).collect();
         view
     }
 
@@ -620,7 +623,7 @@ mod tests {
     fn the_sound_tile_offers_what_can_play() {
         let mut view = view(&["Desk", "Sofa"], &["Desk"]);
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
-        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, away: false, remote: false, player: None });
+        view.linked.push(Linked { id: "sofa".into(), name: "Sofa".into(), plays: true, away: false, remote: false, screen: false, player: None });
         assert_eq!(Sound::of(&view), Sound::Choose);
         view.linked[1].plays = false;
         assert_eq!(Sound::of(&view), Sound::Ready { id: "desk", name: "Desk" });
