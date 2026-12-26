@@ -1,6 +1,7 @@
 //! A pretend phone that shares its screen, for testing and measuring the PC's viewer without a device. It answers
 //! `/info` and `/signal` the way the phone app does and plays an H.264 file over WebRTC, again and again. It serves
-//! only this PC and takes any PIN or key.
+//! only this PC. Its PIN is 123456 unless FAKE_SHARE_PIN says another, and FAKE_SHARE_KEY is the key it saved a PC with
+//! (64 hex digits).
 //!
 //! cargo run --release -p lumen-desktop --example fake_share -- <port> <phone id> <file.h264> [frames a second, 60]
 //!
@@ -15,7 +16,9 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
+use lumen_link::greet::{welcome, Private, Welcomer};
+use lumen_link::secure::codes;
+use lumen_link::{link_key, Channel, Hand, Saved};
 use serde_json::{json, Value};
 use str0m::change::SdpAnswer;
 use str0m::format::Codec;
@@ -24,7 +27,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
 struct Picture {
     data: Arc<[u8]>,
@@ -33,6 +36,8 @@ struct Picture {
 
 struct Phone {
     id: String,
+    pin: String,
+    saved: Vec<Saved>,
     pictures: Vec<Picture>,
     fps: u32,
     still_after: Option<Duration>,
@@ -50,6 +55,8 @@ async fn main() {
     assert!(pictures.first().is_some_and(|picture| picture.keyframe), "the file starts with a key frame, after a delimiter");
     let phone = Arc::new(Phone {
         id: id.clone(),
+        pin: std::env::var("FAKE_SHARE_PIN").unwrap_or_else(|_| "123456".into()),
+        saved: std::env::var("FAKE_SHARE_KEY").iter().map(|key| Saved { pc: "pc".into(), key: link_key(key).expect("64 hex digits"), fresh: false }).collect(),
         pictures,
         fps: rest.first().map_or(60, |fps| fps.parse().expect("frames a second")),
         still_after: std::env::var("FAKE_SHARE_STILL").ok().map(|seconds| Duration::from_secs_f32(seconds.parse().expect("seconds"))),
@@ -95,8 +102,11 @@ async fn serve(mut stream: TcpStream, phone: &Phone) -> Result<(), String> {
     let read = stream.peek(&mut head).await.map_err(|error| error.to_string())?;
     let line = String::from_utf8_lossy(&head[..read]).to_string();
     if line.starts_with("GET /signal") {
-        let ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
-        return share(ws, phone).await;
+        let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
+        let me = Welcomer { phone_id: &phone.id, saved: &phone.saved, pin: Some(&phone.pin) };
+        let judge = |right: bool| right.then_some(()).ok_or_else(|| Hand::refusal(codes::BAD_PIN));
+        let (_, session) = welcome(&mut ws, Channel::Screen, me, judge).await?;
+        return share(Private::new(ws, session), phone).await;
     }
     let mut request = vec![0u8; 4096];
     let _ = stream.read(&mut request).await;
@@ -109,10 +119,10 @@ async fn serve(mut stream: TcpStream, phone: &Phone) -> Result<(), String> {
     stream.write_all(answer.as_bytes()).await.map_err(|error| error.to_string())
 }
 
-async fn share(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>, phone: &Phone) -> Result<(), String> {
-    let _hello = ws.next().await;
+async fn share(mut line: Private<WebSocketStream<TcpStream>>, phone: &Phone) -> Result<(), String> {
+    let _hello = line.hear::<Value>().await?;
     let welcome = json!({ "type": "welcome", "device": "Fake phone", "id": phone.id, "codec": "H.264", "sound": false, "saved": true });
-    say(&mut ws, welcome).await?;
+    line.say(&welcome).await?;
 
     let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.map_err(|error| error.to_string())?;
     let local = socket.local_addr().map_err(|error| error.to_string())?;
@@ -124,7 +134,7 @@ async fn share(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>, phone: &Ph
     let control = api.add_channel("control".into());
     let (offer, pending) = api.apply().ok_or("nothing to offer")?;
     let mut pending = Some(pending);
-    say(&mut ws, json!({ "type": "offer", "sdp": offer.to_sdp_string(), "presentMid": present.to_string() })).await?;
+    line.say(&json!({ "type": "offer", "sdp": offer.to_sdp_string(), "presentMid": present.to_string() })).await?;
 
     let mut clock = tokio::time::interval(Duration::from_secs(1) / phone.fps);
     let mut buffer = vec![0u8; 2048];
@@ -160,12 +170,8 @@ async fn share(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>, phone: &Ph
                 let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination: local, contents });
                 let _ = rtc.handle_input(input);
             }
-            message = ws.next() => {
-                let message = match message {
-                    Some(Ok(Message::Text(text))) => serde_json::from_str::<Value>(text.as_str()).unwrap_or(Value::Null),
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
-                    Some(Ok(_)) => continue,
-                };
+            message = line.hear::<Value>() => {
+                let Some(message) = message? else { continue };
                 match message["type"].as_str() {
                     Some("answer") => {
                         let answer = SdpAnswer::from_sdp_string(message["sdp"].as_str().unwrap_or_default()).map_err(|error| error.to_string())?;
@@ -208,8 +214,4 @@ async fn share(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>, phone: &Ph
             }
         }
     }
-}
-
-async fn say(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>, message: Value) -> Result<(), String> {
-    ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string())
 }

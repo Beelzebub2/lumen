@@ -11,30 +11,12 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
 
 use crate::core::Core;
+use crate::page;
 
 pub type Socket = lumen_link::remote::Socket;
 
 const PORTS: std::ops::RangeInclusive<u16> = 8080..=8090;
 const MAX_HEAD: usize = 8 * 1024;
-
-struct Asset {
-    path: &'static str,
-    body: &'static [u8],
-    kind: &'static str,
-}
-
-const ASSETS: &[Asset] = &[
-    Asset { path: "/", body: include_bytes!("../web/index.html"), kind: "text/html; charset=utf-8" },
-    Asset { path: "/app.js", body: include_bytes!("../web/app.js"), kind: "text/javascript; charset=utf-8" },
-    Asset { path: "/app.css", body: include_bytes!("../web/app.css"), kind: "text/css; charset=utf-8" },
-    Asset { path: "/icon.svg", body: include_bytes!("../web/icon.svg"), kind: "image/svg+xml" },
-    Asset { path: "/geist.ttf", body: include_bytes!("../../desktop/kit/assets/geist.ttf"), kind: "font/ttf" },
-];
-
-const SECURITY_HEADERS: &str = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
-X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; \
-img-src 'self' data: blob:; connect-src 'self' ws: wss:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; \
-frame-ancestors 'none'; form-action 'none'\r\n";
 
 pub async fn run(core: &'static Core) {
     let mut listener = None;
@@ -129,7 +111,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
     let path = request.path.split('?').next().unwrap_or("/").to_string();
     if request.wants_websocket() {
         let (route, limit) = match path.as_str() {
-            "/signal" => (Route::Signal, 256 * 1024),
+            lumen_link::SCREEN_PATH => (Route::Signal, 256 * 1024),
             lumen_link::PATH => (Route::Link, lumen_link::MAX_MESSAGE + 1024),
             lumen_link::data::PATH => (Route::Data, lumen_link::MAX_MESSAGE + 1024),
             _ => return respond(&mut stream, "404 Not Found", "text/plain", b"").await,
@@ -153,7 +135,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
         let info = core.info();
         return respond(&mut stream, "200 OK", "application/json", info.as_bytes()).await;
     }
-    match ASSETS.iter().find(|asset| asset.path == path) {
+    match page::asset(&path) {
         Some(asset) => respond(&mut stream, "200 OK", asset.kind, asset.body).await,
         None => respond(&mut stream, "404 Not Found", "text/plain", b"").await,
     }
@@ -193,11 +175,7 @@ fn parse(head: &[u8]) -> Option<Request> {
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> Result<(), String> {
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n{SECURITY_HEADERS}\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await.map_err(|error| error.to_string())?;
+    stream.write_all(page::head(status, kind, body.len()).as_bytes()).await.map_err(|error| error.to_string())?;
     stream.write_all(body).await.map_err(|error| error.to_string())?;
     let _ = stream.shutdown().await;
     Ok(())

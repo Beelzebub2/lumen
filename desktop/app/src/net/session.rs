@@ -1,10 +1,7 @@
 //! One connection to a phone: the signaling WebSocket and the WebRTC session behind it, driven by str0m.
 //!
-//! Signaling (JSON text frames, see ViewerHub.kt on the phone):
-//! PC -> phone: `hello {pin, remember?, name?, pc?}` or `hello {key}`, `answer {sdp}`, `ice {candidate, sdpMid,
-//! sdpMLineIndex}`, `present {on, source?}`, `bye`.
-//! phone -> PC: `welcome {device, id, codec, sound, saved, key?}`, `offer {sdp, presentMid?}`, `ice {...}`,
-//! `present {on: false}`, `error {code, retryAfter?}`, `bye {reason}`.
+//! Signaling is JSON in encrypted frames, after both proved that they know the saved key or the PIN (`lumen_link::greet`). What
+//! each says is in `signal.rs` on the phone.
 //!
 //! A phone on another network says the same inside the remote link (`ScreenLine`), which has proven who this PC is.
 //!
@@ -15,8 +12,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::{Heard, Way};
+use lumen_link::greet::{introduce, Private, Proof, Trouble};
+use lumen_link::secure::codes;
+use lumen_link::{Channel, LinkError};
 use serde_json::{json, Value};
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
@@ -26,7 +25,6 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input, Output, Rtc};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
 
 use crate::sync::link::ScreenLine;
 
@@ -45,9 +43,13 @@ pub enum Route {
     Away(ScreenLine),
 }
 
-pub enum Credential {
-    Key(String),
-    Pin { pin: String, remember: bool, name: String, pc: String },
+/// Who this PC is to the phone.
+pub struct Visit {
+    /// The phone it means to reach.
+    pub phone_id: String,
+    pub proof: Proof,
+    /// Ask the phone to save this PC, by its name and its ID.
+    pub remember: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -58,7 +60,7 @@ pub struct Welcome {
     pub sound: bool,
     /// Whether the phone already knows this PC; `None` from phones too old to save PCs.
     pub saved: Option<bool>,
-    /// A new key from the phone, sent once the PIN was right with Remember on.
+    /// A new key from the phone, for a PC that came with the PIN and asked to be saved.
     pub key: Option<String>,
 }
 
@@ -86,8 +88,8 @@ pub enum Path {
 
 pub enum Event {
     Welcome(Welcome),
-    /// The phone turned the PC away: `bad_pin`, `locked`, `unknown_key`, `busy`, `unavailable`, `protocol`.
-    Refused { code: String, retry_after: Option<u64> },
+    /// The phone turned the PC away, or can't connect safely.
+    Refused(Refusal),
     /// The picture and sound path is up.
     Connected,
     /// The path stopped answering; it may come back by itself.
@@ -105,6 +107,25 @@ pub enum Event {
     /// The phone lost part of this PC's picture and needs a key frame.
     PresentKeyframe,
     Stats(Stats),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    BadPin,
+    /// Too many wrong PINs: none is taken for this long.
+    Locked(Duration),
+    /// The phone does not know this PC, or forgot it.
+    Unknown,
+    /// The phone's Lumen is from before viewers were encrypted.
+    PhoneOutdated,
+    /// This Lumen is too old for the phone's.
+    PcOutdated,
+    /// Someone else answers at the phone's address.
+    Impostor,
+    /// As many watch as can.
+    Busy,
+    /// Nothing is shared now, or something passing.
+    NotNow,
 }
 
 /// Why a session ended.
@@ -154,7 +175,7 @@ pub trait Media: Send + Sync {
 
 pub async fn run(
     route: Route,
-    credential: Credential,
+    visit: Visit,
     media: Arc<dyn Media>,
     events: impl Fn(Event) + Send + 'static,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -164,7 +185,7 @@ pub async fn run(
         Route::Here(address) => address.clone(),
         Route::Away(_) => "the phone away from here".into(),
     };
-    match session(route, credential, media, &events, &mut commands, &mut welcomed).await {
+    match session(route, visit, media, &events, &mut commands, &mut welcomed).await {
         Ok(end) => end,
         Err(error) => {
             log::info!("Connection to {place} ended: {error}");
@@ -177,7 +198,8 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 
 /// What the phone says and hears.
 enum Line {
-    Socket(Socket),
+    /// On this network, encrypted.
+    Socket(Box<Private<Socket>>),
     Link(ScreenLine),
 }
 
@@ -185,28 +207,28 @@ impl Line {
     /// What the phone said: `Ok(None)` for nothing to act on, an error once it is gone.
     async fn next(&mut self) -> Result<Option<Value>, String> {
         match self {
-            Line::Socket(ws) => read(ws.next().await),
+            Line::Socket(line) => line.hear().await,
             Line::Link(line) => line.next().await.map(Some).ok_or_else(|| "the remote link ended".into()),
         }
     }
 
     async fn send(&mut self, message: Value) -> Result<(), String> {
         match self {
-            Line::Socket(ws) => ws.send(Message::text(message.to_string())).await.map_err(|error| error.to_string()),
+            Line::Socket(line) => line.say(&message).await,
             Line::Link(line) => line.send(message).then_some(()).ok_or_else(|| "the remote link ended".into()),
         }
     }
 
     async fn close(&mut self) {
-        if let Line::Socket(ws) = self {
-            let _ = ws.close(None).await;
+        if let Line::Socket(line) = self {
+            line.close().await;
         }
     }
 }
 
 async fn session(
     route: Route,
-    credential: Credential,
+    visit: Visit,
     media: Arc<dyn Media>,
     events: &(impl Fn(Event) + Send),
     commands: &mut mpsc::UnboundedReceiver<Command>,
@@ -214,22 +236,28 @@ async fn session(
 ) -> Result<End, String> {
     let (mut line, hello, phone_ip) = match route {
         Route::Here(address) => {
-            let url = format!("ws://{address}/signal");
-            let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
+            let url = format!("ws://{address}{}", lumen_link::SCREEN_PATH);
+            let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url))
                 .await
                 .map_err(|_| "the phone did not answer".to_string())?
                 .map_err(|error| error.to_string())?;
             let phone_ip = ws_peer_ip(&ws);
-            let hello = match credential {
-                Credential::Key(key) => json!({ "type": "hello", "key": key }),
-                Credential::Pin { pin, remember: true, name, pc } => {
-                    json!({ "type": "hello", "pin": pin, "remember": true, "name": name, "pc": pc })
+            let greeting = tokio::time::timeout(CONNECT_TIMEOUT, introduce(&mut ws, Channel::Screen, &visit.phone_id, &visit.proof)).await;
+            let session = match greeting.map_err(|_| "the phone did not finish the handshake".to_string())? {
+                Ok(session) => session,
+                Err(Trouble::Broken(error)) => return Err(error),
+                Err(Trouble::Turned(error)) => {
+                    events(Event::Refused(refusal(&error)));
+                    return Ok(End::Refused);
                 }
-                Credential::Pin { pin, .. } => json!({ "type": "hello", "pin": pin }),
             };
-            (Line::Socket(ws), hello, phone_ip)
+            let hello = match visit.remember {
+                Some((name, pc)) => json!({ "type": "hello", "remember": true, "name": name, "pc": pc }),
+                None => json!({ "type": "hello" }),
+            };
+            (Line::Socket(Box::new(Private::new(ws, session))), hello, phone_ip)
         }
-        // The link has proven who this PC is. Its key to the screen never leaves the local network.
+        // The link has proven who this PC is.
         Route::Away(line) => (Line::Link(line), json!({ "type": "hello" }), None),
     };
     line.send(hello).await?;
@@ -256,7 +284,7 @@ async fn session(
             }
             Some("error") if message["code"] == "in_use" => return Ok(End::InUse),
             Some("error") => {
-                events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
+                events(Event::Refused(turned_away(&message)));
                 return Ok(End::Refused);
             }
             Some("bye") => return Ok(bye_end(&message)),
@@ -300,7 +328,7 @@ async fn session(
                     Some("bye") if matches!(line, Line::Link(_)) => return Ok(bye_end(&message)),
                     Some("bye") => stop_reason = Some(bye_end(&message)),
                     Some("error") => {
-                        events(Event::Refused { code: text(&message["code"]), retry_after: message["retryAfter"].as_u64() });
+                        events(Event::Refused(turned_away(&message)));
                         return Ok(End::Refused);
                     }
                     _ => {}
@@ -330,6 +358,27 @@ async fn session(
             }
         }
     }
+}
+
+/// What the handshake ended with.
+fn refusal(error: &LinkError) -> Refusal {
+    match error {
+        LinkError::Locked(wait) => Refusal::Locked(Duration::from_millis(*wait)),
+        LinkError::Outdated => Refusal::PhoneOutdated,
+        LinkError::Impostor => Refusal::Impostor,
+        LinkError::Refused(code) => match code.as_str() {
+            codes::BAD_PIN => Refusal::BadPin,
+            codes::UNKNOWN_PC | codes::BAD_PROOF => Refusal::Unknown,
+            codes::VERSION => Refusal::PcOutdated,
+            _ => Refusal::NotNow,
+        },
+        _ => Refusal::NotNow,
+    }
+}
+
+/// What the phone said in private, once it knew who this PC is.
+fn turned_away(message: &Value) -> Refusal {
+    if message["code"] == "busy" { Refusal::Busy } else { Refusal::NotNow }
 }
 
 /// Where the phone is.
@@ -735,16 +784,6 @@ fn ice(candidate: &Candidate, mid: &str) -> Value {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
-}
-
-/// A text frame as JSON. `Ok(None)` for frames to skip; an error when the socket closed.
-fn read(message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>) -> Result<Option<Value>, String> {
-    match message {
-        None | Some(Ok(Message::Close(_))) => Err("the phone closed the connection".into()),
-        Some(Err(error)) => Err(error.to_string()),
-        Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(text.as_str()).ok()),
-        Some(Ok(_)) => Ok(None),
-    }
 }
 
 fn ws_peer_ip(ws: &Socket) -> Option<IpAddr> {

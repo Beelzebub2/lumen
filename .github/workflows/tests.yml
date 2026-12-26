@@ -33,6 +33,11 @@ jobs:
           shared-key: tests-phone
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Runs the browser page's handshake against the phone's.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
       - name: Test the phone app, the link and the relay
         run: |
           cargo test --locked -p lumen-phone -p lumen-link -p lumen-relay

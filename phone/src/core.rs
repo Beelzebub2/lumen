@@ -298,7 +298,11 @@ impl Core {
 
     /// Changes the settings for the person, then tells whoever watches them.
     pub fn change_settings(&self, change: impl FnOnce(&mut crate::store::Settings)) {
+        let old_pin = self.store.get().pin;
         self.store.update(change);
+        if self.store.get().pin != old_pin {
+            self.guard.reset();
+        }
         self.settings_updated();
     }
 

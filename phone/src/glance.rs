@@ -122,7 +122,7 @@ mod tests {
     use crate::ui::Speaker;
 
     fn pc(name: &str, seen: u64) -> SavedPc {
-        SavedPc { id: name.into(), name: name.into(), key_hash: String::new(), added_at: 1, last_seen_at: seen }
+        SavedPc { id: name.into(), name: name.into(), added_at: 1, last_seen_at: seen, ..SavedPc::default() }
     }
 
     fn linked(name: &str, plays: bool) -> Linked {

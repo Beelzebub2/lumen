@@ -578,7 +578,7 @@ mod tests {
 
     fn view(saved: &[&str], linked: &[&str]) -> View {
         let mut view = View { url: Some("http://192.168.1.2:8080".into()), now_ms: 1, ..View::default() };
-        let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
+        let pc = |name: &&str| SavedPc { id: name.to_lowercase(), name: name.to_string(), ..SavedPc::default() };
         view.settings.pcs = saved.iter().map(pc).collect();
         view.linked = linked.iter().map(|name| Linked { id: name.to_lowercase(), name: name.to_string(), plays: true, away: false, remote: false, player: None }).collect();
         view

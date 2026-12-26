@@ -4,7 +4,7 @@
 //! phone are saved in the folder FAKE_PC_PICTURES names. With FAKE_PC_DISMISS set to a title, it dismisses each
 //! notification with that title. With FAKE_PC_SOUND set to a file of Opus packets (20 ms each, every one after its
 //! length as a little-endian u16), it makes the phone its speaker and plays the file over and over; FAKE_PC_CHANNELS
-//! says how many channels it has. With FAKE_PC_OLD set, it asks after the phone by the clock, as PCs did before
+//! says how many channels it has. With FAKE_PC_STRICT set, it takes no phone from before 1.12. With FAKE_PC_OLD set, it asks after the phone by the clock, as PCs did before
 //! `features::CALM`.
 //!
 //! cargo run -p lumen-link --example fake_pc -- <host:port> <phone id> <PC id> <saved key: 64 hex> [seconds] [clip text]
@@ -12,9 +12,10 @@
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use lumen_link::greet::{introduce, Proof};
 use lumen_link::message::{base64, features, Clip, Hello, Wants};
 use lumen_link::pulse::{Beat, Pulse};
-use lumen_link::{link_key, Hand, Message, PcHandshake};
+use lumen_link::{link_key, Channel, Message, Saved};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 #[tokio::main]
@@ -36,20 +37,9 @@ async fn main() {
 async fn run(address: &str, phone: &str, pc: &str, key: [u8; 32], seconds: u64, clip: Option<String>) -> Result<(), String> {
     let url = format!("ws://{address}{}", lumen_link::PATH);
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str()).await.map_err(|error| error.to_string())?;
-    let challenge: Hand = match ws.next().await {
-        Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|error| error.to_string())?,
-        other => return Err(format!("no challenge: {other:?}")),
-    };
-    if let Hand::Error { code, .. } = &challenge {
-        return Err(format!("refused: {code}"));
-    }
-    let (handshake, hello) = PcHandshake::answer(&challenge, phone, pc, key).map_err(|error| format!("{error:?}"))?;
-    ws.send(Frame::text(serde_json::to_string(&hello).unwrap())).await.map_err(|error| error.to_string())?;
-    let reply: Hand = match ws.next().await {
-        Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|error| error.to_string())?,
-        other => return Err(format!("no reply: {other:?}")),
-    };
-    let mut session = handshake.finish(&reply).map_err(|error| format!("{error:?}"))?;
+    let saved = Saved { pc: pc.into(), key, fresh: std::env::var_os("FAKE_PC_STRICT").is_some() };
+    let mut session = introduce(&mut ws, Channel::Link, phone, &Proof::Saved(saved)).await.map_err(|trouble| trouble.to_string())?;
+    println!("its keys are {}", if session.is_fresh() { "new" } else { "made of the saved one" });
     println!("linked to {phone}");
     let calm = std::env::var_os("FAKE_PC_OLD").is_none();
     let can = [features::SPEAKER, features::PICTURES].into_iter().chain(calm.then_some(features::CALM));

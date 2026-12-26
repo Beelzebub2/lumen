@@ -690,11 +690,8 @@ mod tests {
     async fn only_a_saved_pc_gets_in() {
         let pair = Pair::new("door").await;
         assert!(Data::open(&pair.door).await.is_ok());
-        for door in [
-            Door { key: [8; 32], ..pair.door.clone() },
-            Door { pc: "pc-2".into(), ..pair.door.clone() },
-            Door { phone: "phone-2".into(), ..pair.door.clone() },
-        ] {
+        let other_key = lumen_link::Saved { key: [8; 32], ..pair.door.saved.clone() };
+        for door in [Door { saved: other_key, ..pair.door.clone() }, Door { phone: "phone-2".into(), ..pair.door.clone() }] {
             assert!(matches!(Data::open(&door).await, Err(Trouble::Broken(_))));
         }
     }

@@ -5,13 +5,13 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use lumen_link::data::{Answer, Ask, Conversation, Entry, Part, Person, Photo, Place, Text, What, Why, CHUNK, IDLE};
-use lumen_link::{Channel, Hand, PhoneHandshake, Session};
+use lumen_link::greet::{welcome, Socket, Welcomer};
+use lumen_link::{Channel, Saved, Session, Who};
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::{Error, Message as Frame};
+use tokio_tungstenite::tungstenite::Message as Frame;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A PC that takes no more of a file for this long is gone.
 const STUCK: Duration = Duration::from_secs(30);
 /// How often the phone says how far a file is.
@@ -88,10 +88,6 @@ pub trait Phone: Send + Sync + 'static {
 /// What a connection ends with that is no fault.
 const CLOSED: &str = "closed";
 
-/// The WebSocket under a connection.
-pub trait Socket: Stream<Item = std::result::Result<Frame, Error>> + Sink<Frame, Error = Error> + Unpin + Send {}
-impl<S: Stream<Item = std::result::Result<Frame, Error>> + Sink<Frame, Error = Error> + Unpin + Send> Socket for S {}
-
 struct Connection<'a, S> {
     ws: &'a mut S,
     session: Session,
@@ -101,24 +97,12 @@ struct Connection<'a, S> {
 }
 
 /// Finds out which saved PC this is. `None` when it can't prove it is one, and was told so.
-pub async fn admit(ws: &mut impl Socket, phone_id: &str, key_for: impl FnOnce(&str) -> Option<[u8; 32]>) -> Option<(String, Session)> {
-    let (handshake, challenge) = PhoneHandshake::start_on(Channel::Data, phone_id);
-    hand(ws, &challenge).await?;
-    let hello = match tokio::time::timeout(HANDSHAKE_TIMEOUT, ws.next()).await {
-        Ok(Some(Ok(Frame::Text(text)))) => serde_json::from_str::<Hand>(text.as_str()).ok()?,
-        _ => return None,
-    };
-    match handshake.finish(&hello, key_for) {
-        Ok((pc, ok, session)) => hand(ws, &ok).await.map(|()| (pc, session)),
-        Err(refusal) => {
-            hand(ws, &refusal).await;
-            None
-        }
+pub async fn admit(ws: &mut impl Socket, phone_id: &str, saved: &[Saved]) -> Option<(String, Session)> {
+    let phone = Welcomer { phone_id, saved, pin: None };
+    match welcome(ws, Channel::Data, phone, |_| Ok(())).await {
+        Ok((Who::Saved(pc), session)) => Some((pc, session)),
+        _ => None,
     }
-}
-
-async fn hand(ws: &mut impl Socket, hand: &Hand) -> Option<()> {
-    ws.send(Frame::text(serde_json::to_string(hand).ok()?)).await.ok()
 }
 
 /// Answers what the PC called `pc` asks, until it closes the connection or asks nothing for a while.

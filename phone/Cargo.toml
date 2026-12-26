@@ -43,4 +43,4 @@ ndk-sys = { version = "0.6", features = ["audio"] }
 png = "0.18"
 # For the tests of `peer`, which otherwise runs only on the phone.
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "process"] }

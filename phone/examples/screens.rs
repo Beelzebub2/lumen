@@ -42,7 +42,7 @@ fn main() {
 /// Every picture: its name, the screens opened to get there, and what they show.
 fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let now = 1_700_000_000_000;
-    let pc = |id: &str, name: &str, ago: u64| SavedPc { id: id.into(), name: name.into(), key_hash: String::new(), added_at: 1, last_seen_at: now - ago };
+    let pc = |id: &str, name: &str, ago: u64| SavedPc { id: id.into(), name: name.into(), added_at: 1, last_seen_at: now - ago, ..SavedPc::default() };
     let look = Look { width: 1440, height: 3120, corner: Some(60), cutouts: vec![[665, 0, 775, 126]], colors: vec![0x6a7fb5, 0xc98a7a, 0x2b2440], wallpaper: None };
     let mut fresh = View { url: Some("http://192.168.1.42:8080".into()), look: Some(look), max_fps: 120, now_ms: now, ..View::default() };
     fresh.settings.pin = "482913".into();

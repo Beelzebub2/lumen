@@ -5,14 +5,13 @@ use std::time::Duration;
 
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use lumen_link::data::{Answer, Ask, Part, Place, What, Why, CHUNK, PATH};
-use lumen_link::{Channel, Hand, PcHandshake, Session};
+use lumen_link::greet::{introduce, Proof};
+use lumen_link::{Channel, Saved, Session};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-use super::link::read_hand;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long the phone may take over an answer: a full photo library takes a while the first time.
@@ -25,8 +24,7 @@ const STUCK: Duration = Duration::from_secs(20);
 pub struct Door {
     pub phone: String,
     pub address: String,
-    pub key: [u8; 32],
-    pub pc: String,
+    pub saved: Saved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,11 +81,7 @@ impl Data {
             let url = format!("ws://{}{PATH}", door.address);
             let config = WebSocketConfig::default().max_message_size(Some(lumen_link::MAX_MESSAGE + 1024)).max_frame_size(Some(lumen_link::MAX_MESSAGE + 1024));
             let (mut ws, _) = tokio_tungstenite::connect_async_with_config(&url, Some(config), true).await.map_err(broken)?;
-            let challenge: Hand = read_hand(ws.next().await).map_err(broken)?;
-            let (handshake, hello) = PcHandshake::answer_on(Channel::Data, &challenge, &door.phone, &door.pc, door.key).map_err(broken)?;
-            ws.send(Frame::text(serde_json::to_string(&hello).expect("hands serialise"))).await.map_err(broken)?;
-            let reply: Hand = read_hand(ws.next().await).map_err(broken)?;
-            let session = handshake.finish(&reply).map_err(broken)?;
+            let session = introduce(&mut ws, Channel::Data, &door.phone, &Proof::Saved(door.saved.clone())).await.map_err(broken)?;
             Ok(Data { ws, session })
         };
         tokio::time::timeout(CONNECT_TIMEOUT, connect).await.map_err(|_| broken("the phone did not answer"))?
@@ -211,14 +205,16 @@ pub async fn pretend_phone(root: &std::path::Path) -> (std::sync::Arc<lumen::pre
     use std::sync::Arc;
     let phone = lumen::pretend::Pretend::new(root);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let door = Door { phone: "phone-1".into(), address: listener.local_addr().unwrap().to_string(), key: [7; 32], pc: "pc-1".into() };
+    let saved = Saved { pc: "pc-1".into(), key: [7; 32], fresh: true };
+    let door = Door { phone: "phone-1".into(), address: listener.local_addr().unwrap().to_string(), saved: saved.clone() };
     let serving = Arc::clone(&phone);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let phone: Arc<dyn Phone> = Arc::clone(&serving) as Arc<dyn Phone>;
+            let saved = [saved.clone()];
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                let Some((pc, session)) = lumen::data::admit(&mut ws, "phone-1", |pc| (pc == "pc-1").then_some([7; 32])).await else { return };
+                let Some((pc, session)) = lumen::data::admit(&mut ws, "phone-1", &saved).await else { return };
                 let _ = lumen::data::serve(&mut ws, session, phone, &pc).await;
             });
         }

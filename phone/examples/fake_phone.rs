@@ -1,5 +1,5 @@
-//! A pretend Lumen phone with Link on, for testing the PC without a device. It answers `/info`, `/link` and `/data` the
-//! way the phone app does, with the phone's own code for the files, photos and texts, then plays a short script: hello,
+//! A pretend Lumen phone with Link on, for testing the PC and the browser page without a device. It answers `/info`,
+//! `/link` and `/data` and serves the page the way the phone app does, with the phone's own code for the files, photos and texts, then plays a short script: hello,
 //! battery, a chat notification with a reply box, a copied text, a sensitive notification, and removing the first
 //! notification. It plays a song that the PC can pause and skip, and takes the calls the PC starts. It prints what the
 //! PC sends, and counts the sound.
@@ -18,7 +18,7 @@
 //! that folder. With FAKE_PHONE_ART set to a folder, it plays another script, with every kind of notification: a chat with
 //! a photo, a call in an app, a download and more, and then someone calls the phone itself. It takes the pictures from
 //! there: chat.png, files.png and so on for the apps, and avatar.png, photo.jpg, caller.png and cover.png.
-//! FAKE_PHONE_ADDRESS is where it listens, 127.0.0.1 unless set. With FAKE_PHONE_OLD set, it asks after the PC
+//! FAKE_PHONE_PIN is its PIN, 123456 unless set, and FAKE_PHONE_ADDRESS is where it listens, 127.0.0.1 unless set. With FAKE_PHONE_OLD set, it asks after the PC
 //! by the clock, as phones did before `features::CALM`. With FAKE_PHONE_ASLEEP set, it never asks by itself, like a phone in
 //! a pocket.
 //!
@@ -30,13 +30,16 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen::data;
+use lumen::page;
 use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
 use lumen_kit::sound::{Encoder, Layout};
+use lumen_link::greet::{welcome, Private, Welcomer};
 use lumen_link::message::{base64, features, Action, Call, CallAction, CallState, Clip, Hello, Kind, Media, MediaAction, Notification, Player, Progress, Role, Status};
 use lumen_link::pulse::{Beat, Pulse};
-use lumen_link::{link_key, Hand, Message, PhoneHandshake};
-use serde_json::json;
+use lumen_link::secure::{codes, Paired, Pairing};
+use lumen_link::{link_key, Channel, Hand, Message, Saved, Who};
+use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -50,8 +53,7 @@ async fn main() {
         eprintln!("usage: fake_phone <port> <phone id> <key: 64 hex> [name]");
         std::process::exit(2);
     };
-    // The phone keeps only the hash of the key it gave the PC, and that hash is what the link proves.
-    let key: [u8; 32] = link_key(key).expect("the key is 64 lowercase hex digits");
+    link_key(key).expect("the key is 64 lowercase hex digits");
     let name = rest.first().cloned().unwrap_or_else(|| "Fake phone".into());
     let folder = std::env::var_os("FAKE_PHONE_FOLDER").map_or_else(|| std::env::temp_dir().join(format!("lumen-fake-phone-{port}")), PathBuf::from);
     let phone = Pretend::new(&folder);
@@ -73,9 +75,9 @@ async fn main() {
     println!("fake phone {id} ({name}) on {address}:{port}");
     loop {
         let (stream, _) = listener.accept().await.expect("accept");
-        let (id, name, phone, song, typed) = (id.clone(), name.clone(), Arc::clone(&phone), Arc::clone(&song), typed.subscribe());
+        let (id, key, name, phone, song, typed) = (id.clone(), key.clone(), name.clone(), Arc::clone(&phone), Arc::clone(&song), typed.subscribe());
         tokio::spawn(async move {
-            if let Err(error) = serve(stream, &id, &name, key, phone, song, typed).await {
+            if let Err(error) = serve(stream, &id, &name, &key, phone, song, typed).await {
                 println!("connection ended: {error}");
             }
         });
@@ -121,10 +123,9 @@ impl Song {
 }
 
 /// Shares the pictures in the files, separated by commas, with a viewer.
-async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: &str) -> Result<(), String> {
-    let text = |error: tokio_tungstenite::tungstenite::Error| error.to_string();
-    let hello = ws.next().await.ok_or("the viewer left")?.map_err(text)?;
-    println!("a viewer: {}", hello.to_text().unwrap_or_default().split(',').next().unwrap_or_default());
+async fn share(mut line: Private<WebSocketStream<TcpStream>>, id: &str, name: &str, key: &str, files: &str) -> Result<(), String> {
+    let hello = line.hear::<Value>().await?.ok_or("the viewer said nothing")?;
+    println!("a viewer: {hello}");
     let mut pictures: Vec<Arc<[u8]>> = Vec::new();
     for file in files.split(',') {
         let data = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
@@ -132,11 +133,14 @@ async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: 
         starts.push(data.len());
         pictures.extend(starts.windows(2).map(|range| Arc::from(&data[range[0]..range[1]])));
     }
-    let welcome = json!({ "type": "welcome", "device": name, "id": id, "codec": "H.264", "sound": true, "saved": true });
-    ws.send(Frame::text(welcome.to_string())).await.map_err(text)?;
+    let mut welcome = json!({ "type": "welcome", "device": name, "id": id, "codec": "H.264", "sound": true, "saved": true });
+    if hello["remember"] == true {
+        welcome["key"] = json!(key);
+    }
+    line.say(&welcome).await?;
     let rates = Rates { min: 4_000_000, start: 20_000_000, max: 40_000_000 };
     let (mut peer, offer) = Peer::new(Place::Here(&[std::net::Ipv4Addr::LOCALHOST.into()]), true, rates).await?;
-    ws.send(Frame::text(offer.to_string())).await.map_err(text)?;
+    line.say(&offer).await?;
     let mut encoder = Encoder::new(Layout::Stereo, 128_000).ok_or("no Opus encoder")?;
     let (start, mut shown, mut heard) = (tokio::time::Instant::now(), 0u64, 0u64);
     while !peer.ended {
@@ -155,20 +159,15 @@ async fn share(mut ws: WebSocketStream<TcpStream>, id: &str, name: &str, files: 
         let sound_at = start + Duration::from_millis(heard * 20);
         tokio::select! {
             packet = peer.packets.recv() => peer.receive(packet.ok_or("no network")?),
-            message = ws.next() => match message {
-                Some(Ok(Frame::Text(message))) => {
-                    let message: serde_json::Value = serde_json::from_str(message.as_str()).map_err(|error| error.to_string())?;
-                    match message["type"].as_str() {
-                        Some("answer") => peer.accept_answer(&message)?,
-                        Some("ice") => peer.add_candidate(&message),
-                        Some("bye") => return Ok(()),
-                        _ => {}
-                    }
+            message = line.hear::<Value>() => {
+                let Some(message) = message? else { continue };
+                match message["type"].as_str() {
+                    Some("answer") => peer.accept_answer(&message)?,
+                    Some("ice") => peer.add_candidate(&message),
+                    Some("bye") => return Ok(()),
+                    _ => {}
                 }
-                Some(Ok(Frame::Close(_))) | None => return Ok(()),
-                Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(error.to_string()),
-            },
+            }
             _ = tokio::time::sleep_until(picture_at) => {
                 let data = Arc::clone(&pictures[shown as usize % pictures.len()]);
                 let keyframe = (0..data.len().saturating_sub(3)).any(|at| data[at..at + 3] == [0, 0, 1] && data[at + 3] & 0x1f == 5);
@@ -198,11 +197,14 @@ async fn serve(
     mut stream: TcpStream,
     id: &str,
     name: &str,
-    key: [u8; 32],
+    saved_key: &str,
     phone: Arc<Pretend>,
     song: Arc<Mutex<Song>>,
     mut typed: broadcast::Receiver<Message>,
 ) -> Result<(), String> {
+    // The phone keeps only the hash of the key it gave the PC, and that hash is what the handshake proves.
+    let saved = [Saved { pc: "pc".into(), key: link_key(saved_key).ok_or("no key")?, fresh: false }];
+    let pin = std::env::var("FAKE_PHONE_PIN").unwrap_or_else(|_| "123456".into());
     let mut head = [0u8; 64];
     let read = stream.peek(&mut head).await.map_err(|error| error.to_string())?;
     let line = String::from_utf8_lossy(&head[..read]).to_string();
@@ -210,40 +212,45 @@ async fn serve(
         let mut buffer = vec![0u8; 4096];
         let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buffer).await;
         let live = is_live();
-        let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":{live},"link":1}}"#);
+        let body = format!(r#"{{"app":"lumen","name":"{name}","id":"{id}","live":{live},"link":1,"pair":true}}"#);
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
         return Ok(());
     }
     if let (true, Ok(files)) = (line.starts_with("GET /signal"), std::env::var("FAKE_PHONE_SCREEN")) {
-        let ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
-        return share(ws, id, name, &files).await;
+        let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
+        let phone_side = Welcomer { phone_id: id, saved: &saved, pin: Some(&pin) };
+        let judge = |right: bool| right.then_some(()).ok_or_else(|| Hand::refusal(codes::BAD_PIN));
+        let (who, session) = welcome(&mut ws, Channel::Screen, phone_side, judge).await?;
+        println!("a viewer proved to be {who:?}");
+        return share(Private::new(ws, session), id, name, saved_key, &files).await;
     }
     if line.starts_with("GET /data") {
         let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
-        let (_, session) = data::admit(&mut ws, id, |_| Some(key)).await.ok_or("the PC's key is another one")?;
+        let (_, session) = data::admit(&mut ws, id, &saved).await.ok_or("the PC's key is another one")?;
         return data::serve(&mut ws, session, phone, "PC").await;
     }
     if !line.starts_with("GET /link") {
+        if let Some(file) = line.split(' ').nth(1).and_then(page::asset) {
+            let mut request = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await;
+            let answer = [page::head("200 OK", file.kind, file.body.len()).as_bytes(), file.body].concat();
+            return stream.write_all(&answer).await.map_err(|error| error.to_string());
+        }
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
         return Ok(());
     }
     let mut ws = tokio_tungstenite::accept_async(stream).await.map_err(|error| error.to_string())?;
-    let (handshake, challenge) = PhoneHandshake::start(id);
-    ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.map_err(|error| error.to_string())?;
-    let hello: Hand = match ws.next().await {
-        Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|error| error.to_string())?,
-        other => return Err(format!("no hello: {other:?}")),
-    };
-    let (pc, ok, mut session) = match handshake.finish(&hello, |_| Some(key)) {
-        Ok(done) => done,
-        Err(refusal) => {
-            ws.send(Frame::text(serde_json::to_string(&refusal).unwrap())).await.ok();
-            return Err(format!("refused: {refusal:?}"));
-        }
-    };
-    ws.send(Frame::text(serde_json::to_string(&ok).unwrap())).await.map_err(|error| error.to_string())?;
-    println!("linked PC {pc}");
+    let phone_side = Welcomer { phone_id: id, saved: &saved, pin: Some(&pin) };
+    let judge = |right: bool| right.then_some(()).ok_or_else(|| Hand::refusal(codes::BAD_PIN));
+    let (who, mut session) = welcome(&mut ws, Channel::Link, phone_side, judge).await?;
+    if who == Who::Guest {
+        let mut line = Private::new(ws, session);
+        let pairing = line.hear::<Pairing>().await?.ok_or("no word who to save")?;
+        println!("paired with {pairing:?}");
+        return line.say(&Paired { key: saved_key.into() }).await;
+    }
+    println!("linked: {who:?}");
 
     let chat = Notification {
         key: "0|com.example.chat|7|null|10001".into(),

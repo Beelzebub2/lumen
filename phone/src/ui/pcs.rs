@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn busy_pcs_come_first() {
         let mut view = View { now_ms: 1, ..View::default() };
-        let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), key_hash: String::new(), added_at: 0, last_seen_at: 0 };
+        let pc = |name: &str| SavedPc { id: name.to_lowercase(), name: name.into(), ..SavedPc::default() };
         view.settings.pcs = ["A", "B", "C", "D", "E"].map(pc).into();
         view.linked = vec![Linked { id: "d".into(), name: "D".into(), plays: true, away: false, remote: true, player: None }];
         view.presenting = Some("Guest".into());

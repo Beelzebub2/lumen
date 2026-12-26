@@ -12,6 +12,7 @@ pub mod gate;
 pub mod glance;
 pub mod meter;
 pub mod net;
+pub mod page;
 pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;
@@ -36,6 +37,8 @@ mod control;
 pub mod core;
 #[cfg(target_os = "android")]
 mod encoder;
+#[cfg(target_os = "android")]
+mod greet;
 #[cfg(target_os = "android")]
 mod jvm;
 #[cfg(target_os = "android")]

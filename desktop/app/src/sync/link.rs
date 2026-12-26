@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen_link::door::Door;
+use lumen_link::greet::{introduce, Private, Proof, Trouble};
 use lumen_link::message::{features, Command};
 use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::relay::Role;
 use lumen_link::remote::{Device, Socket};
 use lumen_link::secure::v2::Transport;
-use lumen_link::secure::PairError as WirePairError;
-use lumen_link::{Hand, Hello, LinkError, Message, Notification, PcHandshake, Status};
+use lumen_link::secure::{codes, Paired, Pairing};
+use lumen_link::{Channel, Hello, LinkError, Message, Notification, Status};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{broadcast, Notify};
@@ -66,7 +67,8 @@ pub enum PairError {
     BadPin,
     Locked(u64),
     Off,
-    Unsupported,
+    /// The phone's Lumen is from before the PIN was kept to itself.
+    Outdated,
     Failed(String),
 }
 
@@ -79,7 +81,7 @@ impl std::fmt::Display for PairError {
                 write!(f, "Too many wrong PINs. Try again in {secs} s.")
             }
             PairError::Off => write!(f, "Link is turned off on the phone."),
-            PairError::Unsupported => write!(f, "Update Lumen on the phone to pair without sharing."),
+            PairError::Outdated => write!(f, "Update Lumen on the phone first. The one there can't pair safely."),
             PairError::Failed(reason) => write!(f, "{reason}"),
         }
     }
@@ -546,21 +548,16 @@ impl Links {
             .map_err(|_| "the phone did not answer".to_string())?
             .map_err(|error| format!("could not connect: {error}"))?;
 
-        let session = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-            let challenge: Hand = read_hand(ws.next().await)?;
-            let (handshake, hello) = PcHandshake::answer(&challenge, phone, &self.pc_id, key).map_err(|error| error.to_string())?;
-            ws.send(Frame::text(serde_json::to_string(&hello).expect("hands serialise"))).await.map_err(|error| error.to_string())?;
-            let reply: Hand = read_hand(ws.next().await)?;
-            match handshake.finish(&reply) {
-                Ok(session) => Ok(session),
-                Err(LinkError::Refused(code)) if code == lumen_link::secure::codes::UNKNOWN_PC || code == lumen_link::secure::codes::BAD_PROOF => {
-                    Err(REFUSED.to_string())
-                }
-                Err(error) => Err(error.to_string()),
-            }
-        })
-        .await
-        .map_err(|_| "the phone did not finish the handshake".to_string())??;
+        let saved = self.store.pair(phone).filter(|saved| saved.key == key);
+        let proof = Proof::Saved(saved.unwrap_or(lumen_link::Saved { pc: self.pc_id.clone(), key, fresh: false }));
+        let greeting = tokio::time::timeout(HANDSHAKE_TIMEOUT, introduce(&mut ws, Channel::Link, phone, &proof)).await;
+        let session = greeting.map_err(|_| "the phone did not finish the handshake".to_string())?.map_err(|trouble| match trouble {
+            Trouble::Turned(LinkError::Refused(code)) if code == codes::UNKNOWN_PC || code == codes::BAD_PROOF => REFUSED.to_string(),
+            trouble => trouble.to_string(),
+        })?;
+        if session.is_fresh() {
+            self.store.is_fresh(phone, key);
+        }
 
         self.store.remember_address(phone, address);
         log::info!("Phone {phone} answered at {address}");
@@ -947,7 +944,7 @@ impl Links {
     pub fn door(&self, phone: &str) -> Option<data::Door> {
         let slots = self.slots.lock().unwrap();
         let slot = slots.get(phone).filter(|slot| slot.link.state == State::Linked && !slot.link.remote)?;
-        Some(data::Door { phone: phone.into(), address: slot.address.clone()?, key: lumen_link::link_key(&slot.key)?, pc: self.pc_id.clone() })
+        Some(data::Door { phone: phone.into(), address: slot.address.clone()?, saved: self.store.pair(phone)? })
     }
 
     pub fn get(&self, phone: &str) -> Option<PhoneLink> {
@@ -1019,15 +1016,6 @@ async fn ask(
     Ok(())
 }
 
-pub(super) fn read_hand(frame: Option<Result<Frame, tokio_tungstenite::tungstenite::Error>>) -> Result<Hand, String> {
-    match frame {
-        Some(Ok(Frame::Text(text))) => serde_json::from_str(text.as_str()).map_err(|_| "the phone sent an unreadable handshake".to_string()),
-        Some(Ok(_)) => Err("the phone sent an unexpected handshake frame".into()),
-        Some(Err(error)) => Err(error.to_string()),
-        None => Err("the phone closed the link".into()),
-    }
-}
-
 async fn pair_with(phone_id: &str, address: &str, pin: &str, pc_id: &str, pc_name: &str) -> Result<String, PairError> {
     let url = format!("ws://{address}{}", lumen_link::PATH);
     let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, None, true))
@@ -1036,75 +1024,79 @@ async fn pair_with(phone_id: &str, address: &str, pin: &str, pc_id: &str, pc_nam
         .map_err(|error| PairError::Failed(format!("Could not connect: {error}")))?;
 
     let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let challenge: Hand = read_hand(ws.next().await).map_err(PairError::Failed)?;
-        if let Hand::Error { code, retry_after } = &challenge {
-            return Err(map_pair_refusal(code, *retry_after));
-        }
-        let request = PcHandshake::pair_request(&challenge, phone_id, pin, pc_id, pc_name).map_err(|error| PairError::Failed(error.to_string()))?;
-        ws.send(Frame::text(serde_json::to_string(&request).expect("hands serialise")))
-            .await
-            .map_err(|error| PairError::Failed(error.to_string()))?;
-        let reply: Hand = read_hand(ws.next().await).map_err(PairError::Failed)?;
-        PcHandshake::finish_pair(&reply).map_err(|error| match error {
-            WirePairError::Refused { code, retry_after } => map_pair_refusal(&code, retry_after),
-            WirePairError::Protocol(reason) => PairError::Failed(format!("Unexpected response: {reason}")),
-        })
-    })
-    .await
-    .map_err(|_| PairError::Failed("The phone did not finish pairing.".into()))?;
-    let _ = ws.close(None).await;
-    result
+        let session = introduce(&mut ws, Channel::Link, phone_id, &Proof::Pin(pin.into())).await.map_err(pair_trouble)?;
+        be_saved(Private::new(ws, session), pc_id, pc_name).await.map_err(PairError::Failed)
+    });
+    result.await.map_err(|_| PairError::Failed("The phone did not finish pairing.".into()))?
 }
 
-fn map_pair_refusal(code: &str, retry_after: Option<u64>) -> PairError {
-    match code {
-        lumen_link::secure::codes::BAD_PIN => PairError::BadPin,
-        lumen_link::secure::codes::LOCKED => PairError::Locked(retry_after.unwrap_or(60_000)),
-        lumen_link::secure::codes::OFF => PairError::Off,
-        lumen_link::secure::codes::VERSION => PairError::Unsupported,
-        other => PairError::Failed(format!("The phone refused pairing ({other}).")),
+/// Tells the phone who to save, over the connection that the PIN opened, and gets this PC's key.
+async fn be_saved(mut line: Private<Socket>, pc: &str, name: &str) -> Result<String, String> {
+    line.say(&Pairing { pc: pc.into(), name: name.into() }).await?;
+    let paired = line.hear::<Paired>().await?;
+    line.close().await;
+    paired.map(|paired| paired.key).filter(|key| lumen_link::link_key(key).is_some()).ok_or_else(|| "The phone gave no usable key.".into())
+}
+
+fn pair_trouble(trouble: Trouble) -> PairError {
+    match trouble {
+        Trouble::Turned(LinkError::Locked(wait)) => PairError::Locked(wait),
+        Trouble::Turned(LinkError::Outdated) => PairError::Outdated,
+        Trouble::Turned(LinkError::Refused(code)) => match code.as_str() {
+            codes::BAD_PIN => PairError::BadPin,
+            codes::OFF => PairError::Off,
+            codes::VERSION => PairError::Failed("Update Lumen on this PC first.".into()),
+            other => PairError::Failed(format!("The phone refused pairing ({other}).")),
+        },
+        Trouble::Turned(LinkError::Impostor) => PairError::Failed("What answers there doesn't know the PIN, so it isn't your phone.".into()),
+        trouble => PairError::Failed(format!("Pairing failed: {trouble}.")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen_link::PhoneHandshake;
+    use lumen_link::greet::{welcome, Welcomer};
+    use lumen_link::{Hand, Saved, Who};
     use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn pair_with_handles_success_and_refusals() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
-        let expected_key = "ab".repeat(32);
-        let server_key = expected_key.clone();
         let server = tokio::spawn(async move {
-            for mode in ["ok", "bad-pin", "locked", "off"] {
+            for mode in ["ok", "bad-pin", "locked", "off", "old"] {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                if mode == "off" {
-                    let err = Hand::Error { code: lumen_link::secure::codes::OFF.into(), retry_after: None };
-                    ws.send(Frame::text(serde_json::to_string(&err).unwrap())).await.unwrap();
-                    let _ = ws.next().await;
+                let first = match mode {
+                    "off" => Some(Hand::refusal(codes::OFF)),
+                    "old" => Some(Hand::Challenge { v: 1, phone: "phone-1".into(), nonce: "00".repeat(32), fresh: None }),
+                    _ => None,
+                };
+                if let Some(first) = first {
+                    ws.send(Frame::text(serde_json::to_string(&first).unwrap())).await.unwrap();
+                    let said = ws.next().await;
+                    assert!(!matches!(said, Some(Ok(Frame::Text(_)))), "{mode}: the PC says no more: {said:?}");
                     continue;
                 }
-                let (_, challenge) = PhoneHandshake::start("phone-1");
-                ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
-                let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("expected pair request") };
-                let Hand::Pair { .. } = serde_json::from_str::<Hand>(text.as_str()).unwrap() else { panic!("expected Hand::Pair") };
-                let reply = match mode {
-                    "ok" => Hand::Paired { key: server_key.clone() },
-                    "bad-pin" => Hand::Error { code: lumen_link::secure::codes::BAD_PIN.into(), retry_after: None },
-                    "locked" => Hand::Error { code: lumen_link::secure::codes::LOCKED.into(), retry_after: Some(15_000) },
-                    _ => unreachable!(),
-                };
-                ws.send(Frame::text(serde_json::to_string(&reply).unwrap())).await.unwrap();
+                let phone = Welcomer { phone_id: "phone-1", saved: &[], pin: Some("123456") };
+                let greeting = welcome(&mut ws, Channel::Link, phone, |right| match mode {
+                    "locked" => Err(Hand::Error { code: codes::LOCKED.into(), retry_after: Some(15_000) }),
+                    _ => right.then_some(()).ok_or_else(|| Hand::refusal(codes::BAD_PIN)),
+                });
+                let greeting = greeting.await;
+                assert_eq!(greeting.is_ok(), mode == "ok");
+                let Ok((Who::Guest, mut session)) = greeting else { continue };
+                let Some(Ok(Frame::Binary(frame))) = ws.next().await else { panic!("expected who to save") };
+                assert_eq!(session.open_json(&frame), Ok(Pairing { pc: "pc-1".into(), name: "Desk".into() }));
+                ws.send(Frame::binary(session.seal_json(&Paired { key: "ab".repeat(32) }))).await.unwrap();
             }
         });
-        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Ok(expected_key));
+        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Ok("ab".repeat(32)));
         assert_eq!(pair_with("phone-1", &addr, "000000", "pc-1", "Desk").await, Err(PairError::BadPin));
-        assert_eq!(pair_with("phone-1", &addr, "000000", "pc-1", "Desk").await, Err(PairError::Locked(15_000)));
+        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Err(PairError::Locked(15_000)));
         assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Err(PairError::Off));
+        assert_eq!(pair_with("phone-1", &addr, "123456", "pc-1", "Desk").await, Err(PairError::Outdated));
         server.await.unwrap();
     }
 
@@ -1114,12 +1106,10 @@ mod tests {
     async fn accept(listener: TcpListener, key: [u8; 32]) -> (WebSocketStream<TcpStream>, lumen_link::Session) {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let (hs, challenge) = PhoneHandshake::start("phone-1");
-        ws.send(Frame::text(serde_json::to_string(&challenge).unwrap())).await.unwrap();
-        let Some(Ok(Frame::Text(text))) = ws.next().await else { panic!("no hello") };
-        let hello: Hand = serde_json::from_str(text.as_str()).unwrap();
-        let (_, ok, session) = hs.finish(&hello, |_| Some(key)).unwrap();
-        ws.send(Frame::text(serde_json::to_string(&ok).unwrap())).await.unwrap();
+        let saved = [Saved { pc: "pc-1234567890123456".into(), key, fresh: false }];
+        let phone = Welcomer { phone_id: "phone-1", saved: &saved, pin: None };
+        let (who, session) = welcome(&mut ws, Channel::Link, phone, |_| Ok(())).await.unwrap();
+        assert_eq!(who, Who::Saved(saved[0].pc.clone()));
         (ws, session)
     }
 
