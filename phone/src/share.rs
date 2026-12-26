@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jboolean;
 use jni::JNIEnv;
+use lumen_link::rate::{Rates, AWAY as AWAY_RATES};
 
 use crate::core::{self, Core};
 use crate::encoder::Encoder;
 use crate::jvm;
-use crate::rate::Rates;
 use crate::sizing;
 
 /// What the encoder was set up with, kept to adapt the bitrate later.
@@ -52,14 +52,6 @@ const STILL: Duration = Duration::from_millis(150);
 static AWAY: AtomicBool = AtomicBool::new(false);
 const AWAY_SHORT_SIDE: u32 = 720;
 const AWAY_FPS: u32 = 30;
-const AWAY_RATES: Rates = Rates { min: 400_000, start: 2_000_000, max: 8_000_000 };
-/// A little less than the relay lets through, which leaves room for sound and for packets sent again.
-const RELAYED_MAX: u32 = 3_400_000;
-
-/// The rates for a viewer away from this network, whose packets go through the relay or directly.
-pub fn away_rates(relayed: bool) -> Rates {
-    Rates { max: if relayed { RELAYED_MAX } else { AWAY_RATES.max }, ..AWAY_RATES }
-}
 
 /// Sets the encoder up for who watches now: small and slow only while nobody watches on this network.
 pub fn viewers_changed(core: &Core) {

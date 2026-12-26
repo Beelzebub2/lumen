@@ -8,6 +8,7 @@ pub mod door;
 pub mod greet;
 pub mod message;
 pub mod pulse;
+pub mod rate;
 pub mod secure;
 pub mod relay;
 pub mod remote;

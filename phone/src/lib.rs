@@ -7,6 +7,7 @@
 
 pub mod command;
 pub mod data;
+pub mod desk;
 pub mod folders;
 pub mod gate;
 pub mod glance;
@@ -17,7 +18,6 @@ pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;
 pub mod privacy;
-pub mod rate;
 pub mod releases;
 pub mod shape;
 pub mod sizing;
@@ -35,6 +35,8 @@ mod audio_out;
 mod control;
 #[cfg(target_os = "android")]
 pub mod core;
+#[cfg(target_os = "android")]
+mod decoder;
 #[cfg(target_os = "android")]
 mod encoder;
 #[cfg(target_os = "android")]

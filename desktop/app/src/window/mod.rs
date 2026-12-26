@@ -106,6 +106,10 @@ pub enum Request {
     Dial(String, String),
     /// The phone may move the pointer and type here from now on, or no more.
     Remote(bool),
+    /// Phones may see this PC's screen too, or no more.
+    RemoteScreen(bool),
+    /// The phone that sees this PC's screen shall not any more.
+    StopDesk,
 }
 
 /// What the window shows that lives elsewhere.

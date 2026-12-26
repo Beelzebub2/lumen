@@ -6,6 +6,7 @@ use std::time::Duration;
 use egui::{pos2, vec2, Color32, Id, Rect, Sense, Ui};
 
 use super::{feed, parts, Request, View, APART, GAP};
+use crate::present::screens;
 use crate::shared::Shared;
 use crate::start::Status;
 use crate::store::{self, Corner, SavedCommand, Settings};
@@ -28,11 +29,13 @@ pub struct Pages {
     problem: Option<String>,
     /// A command that is being added: its name, and what it runs.
     command: Option<(String, String)>,
+    /// This PC can show phones its screen, once that was looked up.
+    shows: Option<bool>,
 }
 
 impl Pages {
     pub fn new(shared: Arc<Shared>) -> Pages {
-        Pages { shared, confirm_forget: false, options: false, problem: None, command: None }
+        Pages { shared, confirm_forget: false, options: false, problem: None, command: None, shows: None }
     }
 
     /// Another page opens: a question left unanswered here is taken back.
@@ -345,12 +348,13 @@ impl Pages {
     fn remote(&mut self, ui: &mut Ui, page: &Page, settings: &Settings, requests: &mut Vec<Request>) {
         page.subheading(ui, "Phone remote");
         let mut card = Card::begin(ui, page);
-        let detail = "Linked phones can move the pointer, click, type and run the commands below. Turn it on only for phones you trust with this PC.";
+        let detail = "Linked phones can move the pointer, click, type, open this PC's screen and run the commands below. Turn it on only for phones you trust with this PC.";
         if let Some(on) = card.icon(&icons::POINTER, false).switch(ui, "remote", "Let your phones control this PC", detail, settings.remote, settings.link) {
             requests.push(Request::Remote(on));
         }
         let on = settings.link && settings.remote;
         if on {
+            self.remote_reach(ui, &mut card, settings, requests);
             let mut gone = None;
             for command in &settings.commands {
                 if card.button(ui, &format!("command-{}", command.id), &command.name, &command.run, "Remove", true) {
@@ -372,6 +376,23 @@ impl Pages {
         card.end(ui);
         if let Some(trouble) = self.shared.remote.trouble().filter(|_| on) {
             page.note(ui, &trouble, DANGER);
+        }
+    }
+
+    /// How far that goes: whether phones see the screen, and whether they can do it from elsewhere.
+    fn remote_reach(&mut self, ui: &mut Ui, card: &mut Card, settings: &Settings, requests: &mut Vec<Request>) {
+        let supported = *self.shows.get_or_insert_with(screens::supported);
+        let detail = match (supported, system::asks_for_control()) {
+            (false, _) => system::NO_SCREEN,
+            (true, true) => "They open it from Lumen on the phone and touch what is on it. Your desktop asks which screens; let it remember, or it asks each time.",
+            (true, false) => "They open it from Lumen on the phone and touch what is on it. This PC says when a phone looks.",
+        };
+        if let Some(on) = card.icon(&icons::PRESENT, false).switch(ui, "remote-screen", "Show them this PC's screen", detail, settings.remote_screen && supported, supported) {
+            requests.push(Request::RemoteScreen(on));
+        }
+        let detail = "Through Remote Link, for phones that have it on. The server can't see or change anything, but whoever holds the unlocked phone can use this PC from anywhere.";
+        if let Some(on) = card.icon(&icons::GLOBE, false).switch(ui, "remote-away", "Also when they are away from home", detail, settings.remote_away, true) {
+            self.change(requests, |settings| settings.remote_away = on);
         }
     }
 
@@ -480,7 +501,12 @@ impl Pages {
         card.icon(&icons::LINK, false).text(
             ui,
             "Encrypted between your devices",
-            "Everything between linked phones and this PC travels encrypted with a key only the two hold (ChaCha20-Poly1305).",
+            "Everything between linked phones and this PC travels encrypted, with new keys for every connection that only the two know. The PIN itself is never sent.",
+        );
+        card.icon(&icons::INFO, false).text(
+            ui,
+            "No analytics",
+            "Lumen counts nothing and reports nothing about you or this PC. By itself it only asks GitHub for new versions.",
         );
         card.icon(&icons::CLIPBOARD, false).text(
             ui,

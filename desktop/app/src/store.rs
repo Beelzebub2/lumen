@@ -159,11 +159,18 @@ pub struct Settings {
 
     /// Phones may be this PC's mouse and keyboard.
     pub remote: bool,
+    /// They may see its screen and touch it, too.
+    pub remote_screen: bool,
+    /// They may do all that from other networks, through Remote Link.
+    pub remote_away: bool,
     /// What phones may run here besides that.
     pub commands: Vec<SavedCommand>,
     /// What the desktop gave Lumen to move the pointer again without asking (Linux with Wayland).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_token: Option<String>,
+    /// The same, for the permission that shows phones the screens as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_token: Option<String>,
 }
 
 /// Something a phone can have this PC do. The phone only learns its name.
@@ -219,8 +226,11 @@ impl Default for Settings {
             calls: true,
             texts: true,
             remote: false,
+            remote_screen: false,
+            remote_away: false,
             commands: Vec::new(),
             remote_token: None,
+            screen_token: None,
         }
     }
 }

@@ -1,10 +1,11 @@
-//! Moves the pointer and presses keys for a phone. X11 lets any program do it (XTEST); on Wayland the desktop asks the
-//! person first (the RemoteDesktop portal), and remembers the answer.
+//! Moves the pointer and presses keys for a phone, and knows the screens it may see. X11 lets any program do it (XTEST);
+//! on Wayland the desktop asks the person first (the RemoteDesktop portal), and remembers the answer.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
 use ashpd::desktop::remote_desktop::{Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
+use ashpd::desktop::screencast::{CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
 use lumen_link::message::Button;
 use x11rb::connection::{Connection, RequestConnection};
@@ -12,6 +13,9 @@ use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, BUTTON_PRESS_EVENT
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
+use crate::desk::Screen;
+use crate::present::capture::{Item, Source};
+use crate::present::screens;
 use crate::sync::remote::Input;
 
 pub enum Hands {
@@ -20,11 +24,11 @@ pub enum Hands {
 }
 
 impl Hands {
-    /// Gets ready, and asks the person when the desktop wants that. Comes with what to give the next time, so they are
-    /// not asked again.
-    pub fn open(token: Option<&str>) -> Result<(Hands, Option<String>), String> {
+    /// Gets ready, for the phone to see the screens too if it `sees`, and asks the person when the desktop wants that.
+    /// Comes with what to give the next time, so they are not asked again.
+    pub fn open(token: Option<&str>, sees: bool) -> Result<(Hands, Option<String>), String> {
         if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) {
-            let (portal, token) = zbus::block_on(Portal::open(token)).map_err(|error| match error {
+            let (portal, token) = zbus::block_on(Portal::open(token, sees)).map_err(|error| match error {
                 ashpd::Error::Response(_) => "You did not allow it. Turn it on again to be asked again.".to_string(),
                 error => format!("This desktop has no way for it: {error}"),
             })?;
@@ -41,6 +45,13 @@ impl Input for Hands {
         match self {
             Hands::X11(x11) => x11.move_by(dx, dy).map_err(text_of),
             Hands::Portal(portal) => portal.move_by(dx, dy).map_err(text_of),
+        }
+    }
+
+    fn point_at(&mut self, x: f32, y: f32) -> Result<(), String> {
+        match self {
+            Hands::X11(x11) => x11.point_at(x, y).map_err(text_of),
+            Hands::Portal(portal) => portal.point_at(x, y).map_err(text_of),
         }
     }
 
@@ -72,6 +83,33 @@ impl Input for Hands {
 }
 
 impl Hands {
+    /// This PC's screens, the main one first. On Wayland those the person picked.
+    pub fn screens(&self) -> Result<Vec<Screen>, String> {
+        match self {
+            Hands::X11(x11) => screens::of_x11(&x11.x11, x11.root).map_err(text_of),
+            Hands::Portal(portal) => Ok(portal.screens.clone()),
+        }
+    }
+
+    /// From now on, pointing at something means on this screen. Returns it, to be captured.
+    pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
+        match self {
+            Hands::X11(x11) => {
+                x11.on = Some(screen.clone());
+                let from = (screen.left.max(0) as u32, screen.top.max(0) as u32);
+                Ok(Item::screen(Source::X11 { from, to: (from.0 + screen.width - 1, from.1 + screen.height - 1) }))
+            }
+            Hands::Portal(portal) => {
+                let node = screen.id.parse().map_err(|_| "no such screen")?;
+                portal.on = Some((node, screen.width, screen.height));
+                let remote = zbus::block_on(async {
+                    Screencast::new().await?.open_pipe_wire_remote(&portal.session, OpenPipeWireRemoteOptions::default()).await
+                });
+                Ok(Item::screen(Source::PipeWire { remote: remote.map_err(text_of)?, node }))
+            }
+        }
+    }
+
     fn press(&mut self, sym: u32, with: &[&str]) -> Result<(), String> {
         let with: Vec<u32> = with.iter().filter_map(|held| held_sym(held)).collect();
         match self {
@@ -169,6 +207,8 @@ pub struct X11 {
     /// Keys that type nothing by themselves, and what Lumen put on them, the oldest first.
     spare: VecDeque<(u8, Option<u32>)>,
     notches: Notches,
+    /// The screen a phone shows.
+    on: Option<Screen>,
 }
 
 impl X11 {
@@ -180,7 +220,7 @@ impl X11 {
         let _ = x11.xtest_get_version(2, 2)?.reply()?;
         let setup = x11.setup();
         let (root, first) = (setup.roots[screen].root, setup.min_keycode);
-        let mut x11 = X11 { x11, root, first, per_key: 1, keymap: Vec::new(), spare: VecDeque::new(), notches: Notches::default() };
+        let mut x11 = X11 { x11, root, first, per_key: 1, keymap: Vec::new(), spare: VecDeque::new(), notches: Notches::default(), on: None };
         x11.read_keymap()?;
         let empty = x11.keymap.chunks(x11.per_key).enumerate().filter(|(_, syms)| syms.iter().all(|sym| *sym == 0));
         x11.spare = empty.map(|(index, _)| (first + index as u8, None)).rev().take(SPARE).collect();
@@ -201,8 +241,14 @@ impl X11 {
 
     fn move_by(&mut self, dx: i32, dy: i32) -> X11Result<()> {
         // 1 says that it is by, not to.
-        let short = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
         self.fake(MOTION_NOTIFY_EVENT, 1, short(dx), short(dy))?;
+        Ok(self.x11.flush()?)
+    }
+
+    fn point_at(&mut self, x: f32, y: f32) -> X11Result<()> {
+        let Some(screen) = &self.on else { return Ok(()) };
+        let (x, y) = screen.point(x, y);
+        self.fake(MOTION_NOTIFY_EVENT, 0, short(x), short(y))?;
         Ok(self.x11.flush()?)
     }
 
@@ -276,6 +322,10 @@ impl X11 {
     }
 }
 
+fn short(value: i32) -> i16 {
+    value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
 impl Drop for X11 {
     /// The spare keys are given back empty.
     fn drop(&mut self) {
@@ -322,10 +372,13 @@ pub struct Portal {
     portal: RemoteDesktop,
     session: Session<RemoteDesktop>,
     notches: Notches,
+    screens: Vec<Screen>,
+    /// The screen a phone shows: its stream, and how large the desktop counts it.
+    on: Option<(u32, u32, u32)>,
 }
 
 impl Portal {
-    async fn open(token: Option<&str>) -> ashpd::Result<(Portal, Option<String>)> {
+    async fn open(token: Option<&str>, sees: bool) -> ashpd::Result<(Portal, Option<String>)> {
         let portal = RemoteDesktop::new().await?;
         let session = portal.create_session(Default::default()).await?;
         let options = SelectDevicesOptions::default()
@@ -333,9 +386,26 @@ impl Portal {
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
             .set_restore_token(token);
         portal.select_devices(&session, options).await?;
+        if sees {
+            let cast = Screencast::new().await?;
+            // Not every desktop can draw the pointer into the picture.
+            let cursor = match cast.available_cursor_modes().await {
+                Ok(modes) if modes.contains(CursorMode::Embedded) => CursorMode::Embedded,
+                _ => CursorMode::Hidden,
+            };
+            let sources = SelectSourcesOptions::default().set_cursor_mode(cursor).set_sources(Some(SourceType::Monitor.into())).set_multiple(true);
+            cast.select_sources(&session, sources).await?.response()?;
+        }
         let given = portal.start(&session, None, Default::default()).await?.response()?;
         let token = given.restore_token().map(String::from);
-        Ok((Portal { portal, session, notches: Notches::default() }, token))
+        let screens = screens::of_streams(given.streams());
+        Ok((Portal { portal, session, notches: Notches::default(), screens, on: None }, token))
+    }
+
+    fn point_at(&mut self, x: f32, y: f32) -> ashpd::Result<()> {
+        let Some((node, width, height)) = self.on else { return Ok(()) };
+        let on = |part: f32, all: u32| f64::from(part.clamp(0.0, 1.0)) * f64::from(all.saturating_sub(1));
+        zbus::block_on(self.portal.notify_pointer_motion_absolute(&self.session, node, on(x, width), on(y, height), Default::default()))
     }
 
     fn move_by(&mut self, dx: i32, dy: i32) -> ashpd::Result<()> {
@@ -428,7 +498,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("lumen-typed-{}", std::process::id()));
         let mut terminal = std::process::Command::new("xterm").env("LC_ALL", "C.UTF-8").args(["-u8", "-e", "sh", "-c", &format!("cat > {}", file.display())]).spawn().unwrap();
         std::thread::sleep(Duration::from_secs(2));
-        let (mut hands, _) = Hands::open(None).unwrap();
+        let (mut hands, _) = Hands::open(None, false).unwrap();
         hands.move_by(-5000, -5000).unwrap();
         hands.move_by(60, 60).unwrap();
         hands.button(Button::Left, true).unwrap();
@@ -445,5 +515,12 @@ mod tests {
         assert_eq!(typed, text);
         let place = std::process::Command::new("xdotool").arg("getmouselocation").output().unwrap();
         assert!(String::from_utf8_lossy(&place.stdout).starts_with("x:60 y:60"), "{place:?}");
+
+        let screen = hands.screens().unwrap().remove(0);
+        hands.turn_to(&screen).unwrap();
+        hands.point_at(0.5, 1.0).unwrap();
+        let place = std::process::Command::new("xdotool").arg("getmouselocation").output().unwrap();
+        let (x, y) = (screen.left + screen.width as i32 / 2, screen.top + screen.height as i32 - 1);
+        assert!(String::from_utf8_lossy(&place.stdout).starts_with(&format!("x:{x} y:{y}")), "{place:?} on {screen:?}");
     }
 }

@@ -12,6 +12,7 @@ import android.widget.Toast;
 import dev.lumen.screencast.control.ControlAccess;
 import dev.lumen.screencast.control.ControlService;
 import dev.lumen.screencast.remote.RemoteActivity;
+import dev.lumen.screencast.remote.ScreenActivity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -123,6 +124,11 @@ public class LumenActivity extends NativeActivity {
     static void openRemote(String pc) {
         LumenActivity activity = shown;
         if (activity != null) activity.runOnUiThread(() -> activity.startActivity(RemoteActivity.open(activity, pc)));
+    }
+
+    static void openDesk(String pc) {
+        LumenActivity activity = shown;
+        if (activity != null) activity.runOnUiThread(() -> activity.startActivity(ScreenActivity.open(activity, pc)));
     }
 
     /** Asks Android for what a PC may see: "photos", "storage", "texts", "calls" or "wallpaper". */

@@ -565,7 +565,7 @@ fn about(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
     card.icon(&icons::PRESENT, false).text(ui, "Your phone on your PC", detail);
-    let detail = "No account required. Link works directly over Wi-Fi and supports an optional relay with end-to-end encryption.";
+    let detail = "No account and no analytics. This phone and your PCs talk to each other directly over Wi-Fi, encrypted. A server only comes in if you turn on Remote Link, and can't read what passes.";
     card.icon(&icons::SHIELD, false).text(ui, "Private by design", detail);
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
     card.end(ui);

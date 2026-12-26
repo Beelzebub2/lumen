@@ -251,8 +251,15 @@ fn start(command: &mut std::process::Command) -> Result<(), String> {
     Ok(())
 }
 
+/// Why phones can't be shown this PC's screen.
+pub const NO_SCREEN: &str = "Lumen needs GStreamer's plugins for this, one that encodes H.264 among them. Install them, then start Lumen again.";
 /// What the field for a command shows while it is empty.
 pub const COMMAND_HINT: &str = "Command, such as loginctl lock-session";
+
+/// Whether the desktop asks the person before a phone controls this PC.
+pub fn asks_for_control() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+}
 
 /// Whether files can be dropped on Lumen's windows. The window library takes them only on X11.
 pub fn drops_files() -> bool {

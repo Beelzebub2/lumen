@@ -23,6 +23,7 @@ use crate::media::h264;
 use crate::media::recorder::{Recorded, Recorder};
 use crate::media::sound::{Output, Player};
 use crate::net::session::{self, AudioPacket, Command, End, Event, Media, Path, Refusal, Route, Stats, VideoFrame, Visit, Welcome};
+use crate::present::limits::HOME;
 use crate::present::{capture, Presenter};
 use crate::scene;
 use crate::shared::Shared;
@@ -613,6 +614,8 @@ impl State {
                     }
                 }
             }
+            // Only `crate::desk` asks for those.
+            Event::PresentRate(_) | Event::Remote(_) => {}
             Event::PresentReady => self.present_ready = true,
             Event::PresentStopped => self.stop_presenting(false),
             Event::PresentKeyframe => {
@@ -829,7 +832,8 @@ impl State {
         let wake = move || {
             let _ = proxy.send_event(UserEvent::Wake(window_id));
         };
-        match Presenter::start(&self.shared.gpu, item, commands, wake) {
+        let send = move |data, rtp_time| commands.send(Command::PresentFrame { data, rtp_time }).is_ok();
+        match Presenter::start(&self.shared.gpu, item, HOME, send, wake) {
             Ok(presenter) => {
                 self.presenter = Some(presenter);
                 let source = system::computer_name().unwrap_or_else(|| "This PC".to_string());

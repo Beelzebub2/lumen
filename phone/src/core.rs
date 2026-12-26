@@ -123,6 +123,10 @@ pub struct LinkedPc {
     pub links: bool,
     /// It lets this phone be its mouse and keyboard.
     pub remote: bool,
+    /// It shows this phone its screen.
+    pub screen: bool,
+    /// The way for video to it through the server, with the server's name.
+    pub door: Option<(String, lumen_link::door::Door)>,
     /// What the person set up there for this phone to run.
     pub commands: Vec<Command>,
     /// What plays there.

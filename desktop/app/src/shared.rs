@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use winit::event_loop::EventLoopProxy;
 
+use crate::desk::Desk;
 use crate::discovery::Discovery;
 use crate::gfx::Gpu;
 use crate::store::Store;
@@ -23,6 +24,7 @@ pub struct Shared {
     pub files: Arc<Files>,
     pub shelf: Arc<Shelf>,
     pub remote: Arc<Remote>,
+    pub desk: Arc<Desk>,
     pub runtime: tokio::runtime::Handle,
     pub proxy: EventLoopProxy<UserEvent>,
     /// How phones list this PC once it is saved there.

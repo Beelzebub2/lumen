@@ -52,7 +52,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     home.settings.pcs = vec![pc("a", "Desk PC", 0), pc("b", "Living room", 7_200_000), pc("c", "Work laptop with a rather long name", 260_000_000)];
     home.settings.notification_apps = [("a", "Calendar"), ("b", "Mail"), ("c", "Messages"), ("d", "My Bank")].map(|(app, name)| (app.to_string(), name.to_string())).into();
     home.settings.muted_apps = [("d".to_string(), "My Bank".to_string())].into();
-    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, away: false, remote: true, player: None }];
+    home.linked = vec![Linked { id: "a".into(), name: "Desk PC".into(), plays: true, away: false, remote: true, screen: true, player: None }];
 
     let mut live = View { sharing: true, viewers: vec!["Desk PC".into()], ..home.clone() };
     for second in 0..60 {
@@ -89,7 +89,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     let updating = View { update: Some(Update::Downloading { version: "1.6.0".into(), percent: 42 }), ..home.clone() };
 
     let mut both = home.clone();
-    both.linked.push(Linked { id: "b".into(), name: "Living room".into(), plays: true, away: false, remote: false, player: None });
+    both.linked.push(Linked { id: "b".into(), name: "Living room".into(), plays: true, away: false, remote: false, screen: false, player: None });
     let mut few = home.clone();
     few.settings.notifications = false;
     few.settings.clipboard = false;

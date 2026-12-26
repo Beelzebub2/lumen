@@ -47,16 +47,21 @@ pub mod features {
     pub const DIAL: &str = "dial";
     /// The PC lets the phone be its mouse and keyboard.
     pub const REMOTE: &str = "remote";
+    /// The PC shows its screen to the phone, which touches it.
+    pub const DESKTOP: &str = "desktop";
     /// This side asks seldom whether the other is there, and proves at once what it sends (see `crate::pulse`). Between
     /// two that can, the phone also says on the link whether it is `live`, so the PC need not look.
     pub const CALM: &str = "calm";
 
     /// Whether `feature` also goes through a server, when the two are on different networks. What uses the data
-    /// connection does not, and a PC takes a mouse and keyboard only from its own network. A calm link would be dropped by
-    /// the server.
+    /// connection does not. A calm link would be dropped by the server. A PC's mouse, keyboard and screen do if the person
+    /// allows it there: see [`CONTROLS`].
     pub fn goes_far(feature: &str) -> bool {
-        ![FILES, PHOTOS, STORAGE, TEXTS, REMOTE, CALM].contains(&feature)
+        ![FILES, PHOTOS, STORAGE, TEXTS, CALM].contains(&feature) && !CONTROLS.contains(&feature)
     }
+
+    /// What lets a phone control a PC. A PC offers these through a server only when that is allowed there too.
+    pub const CONTROLS: [&str; 2] = [REMOTE, DESKTOP];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -131,6 +136,9 @@ pub enum Message {
     Dial { number: String },
     /// From the phone, as the PC's mouse and keyboard.
     Remote(Remote),
+    /// Either way: what the two say to each other to show the PC's screen on the phone (hello, welcome, offer, answer,
+    /// ice, screen, bye). The picture and the fingers on it go over a connection of their own.
+    Desktop { data: serde_json::Value },
     /// From the PC: the commands the person set up for the phone to run, by name.
     Commands { commands: Vec<Command> },
     /// From the phone: run one of them.
@@ -450,6 +458,8 @@ pub enum CallAction {
 pub enum Remote {
     /// Move the pointer by this many points.
     Move { dx: f32, dy: f32 },
+    /// Move the pointer here on the PC's screen the phone shows: 0 to 1 from its left and from its top.
+    At { x: f32, y: f32 },
     /// Turn the wheel by this many notches; down and right are positive.
     Scroll { dx: f32, dy: f32 },
     Button { button: Button, down: bool },
@@ -593,6 +603,14 @@ mod tests {
     }
 
     #[test]
+    fn nothing_that_controls_a_pc_goes_through_a_server_by_itself() {
+        for control in features::CONTROLS {
+            assert!(!features::goes_far(control), "{control}");
+        }
+        assert!(features::goes_far(features::NOTIFICATIONS) && features::goes_far(features::MEDIA));
+    }
+
+    #[test]
     fn what_is_new_reads_as_documented() {
         let there_and_back = |message: Message, json: &str| {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
@@ -605,6 +623,9 @@ mod tests {
         there_and_back(Message::CallDo { action: CallAction::End }, r#"{"type":"call-do","action":"end"}"#);
         there_and_back(Message::Remote(Remote::Move { dx: 1.5, dy: -2.0 }), r#"{"type":"remote","do":"move","dx":1.5,"dy":-2.0}"#);
         there_and_back(Message::Remote(Remote::Key { key: "c".into(), with: vec!["ctrl".into()] }), r#"{"type":"remote","do":"key","key":"c","with":["ctrl"]}"#);
+        there_and_back(Message::Remote(Remote::At { x: 0.5, y: 1.0 }), r#"{"type":"remote","do":"at","x":0.5,"y":1.0}"#);
+        let look = serde_json::json!({ "type": "look", "screen": "2" });
+        there_and_back(Message::Desktop { data: look }, r#"{"type":"desktop","data":{"screen":"2","type":"look"}}"#);
         there_and_back(Message::TextsChanged, r#"{"type":"texts-changed"}"#);
         there_and_back(Message::Live { on: false }, r#"{"type":"live","on":false}"#);
     }

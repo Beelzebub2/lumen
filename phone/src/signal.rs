@@ -30,7 +30,7 @@ use crate::core::{Core, Out, ToViewer, Viewer, MAX_VIEWERS};
 use crate::gate;
 use crate::greet;
 use crate::meter::Sent;
-use crate::peer::{Happening, Peer, Place};
+use crate::peer::{Happening, Peer, Place, Rates};
 use crate::present;
 use crate::server::Socket;
 use crate::share;
@@ -199,7 +199,7 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
     let Some(plan) = share::plan() else { return };
     let addresses: Vec<IpAddr> = core.addresses().into_iter().map(IpAddr::V4).collect();
     let (place, rates) = match relay {
-        Some((relay, door)) => (Place::Away(relay, door), share::away_rates(false)),
+        Some((relay, door)) => (Place::Away(relay, door), Rates::away(false)),
         None => (Place::Here(&addresses), plan),
     };
     let (mut peer, offer) = match Peer::new(place, crate::sound::on(), rates).await {
@@ -338,7 +338,7 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
                         let _ = line.send(json!({ "type": "bye", "reason": "in_use" })).await;
                         break;
                     }
-                    peer.set_rates(share::away_rates(peer.relayed));
+                    peer.set_rates(Rates::away(peer.relayed));
                 } else if let Some(plan) = share::plan() {
                     peer.set_rates(plan);
                 }

@@ -186,6 +186,14 @@ impl ScreenLine {
     }
 }
 
+/// Where a linked phone is.
+pub enum Reach {
+    /// On this network, at this address.
+    Here(Option<std::net::IpAddr>),
+    /// On another one: the server's name and this PC's key to its way for video.
+    Away((String, Door)),
+}
+
 struct Slot {
     link: PhoneLink,
     key: String,
@@ -237,13 +245,16 @@ pub struct Links {
 struct Offers {
     hello: Hello,
     commands: Vec<Command>,
+    /// Phones may control this PC from other networks too.
+    far_controls: bool,
 }
 
 impl Offers {
     /// What to tell a phone; `far` when it is on another network, where some of it doesn't work.
     fn messages(&self, far: bool) -> Vec<Message> {
         let mut hello = self.hello.clone();
-        hello.features.retain(|feature| !far || features::goes_far(feature));
+        let controls = |feature: &str| self.far_controls && features::CONTROLS.contains(&feature);
+        hello.features.retain(|feature| !far || features::goes_far(feature) || controls(feature));
         let takes_commands = hello.can(features::REMOTE);
         let mut messages = vec![Message::Hello(hello)];
         if takes_commands {
@@ -292,7 +303,7 @@ impl Links {
             pc_id: store.get().pc_id,
             store,
             discovery: Some(Arc::clone(&discovery)),
-            offers: Mutex::new(Offers { hello, commands: Vec::new() }),
+            offers: Mutex::new(Offers { hello, commands: Vec::new(), far_controls: false }),
             sound: PcSound::new(),
         });
         let supervisor = Arc::clone(&links);
@@ -772,8 +783,8 @@ impl Links {
                                     let _ = screen.send(data);
                                 }
                             }
-                            // This PC never offers that so far away.
-                            Ok(Message::Remote(_) | Message::Run { .. }) if remote => {
+                            // Not offered that far away, unless the person allows it.
+                            Ok(Message::Remote(_) | Message::Run { .. } | Message::Desktop { .. }) if remote && !self.store.get().remote_away => {
                                 log::warn!("Phone {phone} asked to control this PC through a server; ignored");
                             }
                             Ok(Message::Status(status)) => self.update(phone, |link| link.status = Some(status)),
@@ -914,11 +925,11 @@ impl Links {
     }
 
     /// Tells every phone what this PC can do for it besides the usual, and what the phone may run here, when that
-    /// changed.
-    pub fn set_offers(&self, features: &[&str], commands: Vec<Command>) {
+    /// changed. `far_controls` when phones may also control it through a server.
+    pub fn set_offers(&self, features: &[&str], commands: Vec<Command>, far_controls: bool) {
         let mut current = self.offers.lock().unwrap();
         let features = ALWAYS.iter().chain(features).map(|feature| feature.to_string()).collect();
-        let offers = Offers { hello: Hello { features, ..current.hello.clone() }, commands };
+        let offers = Offers { hello: Hello { features, ..current.hello.clone() }, commands, far_controls };
         if *current != offers {
             *current = offers.clone();
             drop(current);
@@ -938,6 +949,16 @@ impl Links {
             drop(current);
             self.broadcast(&Message::Wants(wants));
         }
+    }
+
+    /// The way to `phone` for a WebRTC connection, while it is linked and there is one.
+    pub fn reach(&self, phone: &str) -> Option<Reach> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.get(phone).filter(|slot| slot.link.state == State::Linked)?;
+        if slot.link.remote {
+            return slot.door.clone().map(Reach::Away);
+        }
+        Some(Reach::Here(slot.address.as_deref().and_then(|address| address.parse::<std::net::SocketAddr>().ok()).map(|address| address.ip())))
     }
 
     /// How to open a data connection to `phone`, while it is linked on this network.
@@ -1125,7 +1146,7 @@ mod tests {
             stirred: Notify::new(),
             events,
             pc_id: "pc-1234567890123456".into(),
-            offers: Mutex::new(Offers { hello: Hello::default(), commands: Vec::new() }),
+            offers: Mutex::new(Offers { hello: Hello::default(), commands: Vec::new(), far_controls: false }),
             sound: PcSound::new(),
         })
     }
@@ -1191,6 +1212,63 @@ mod tests {
         let ((phone, phone_hello), (pc, pc_hello)) = (v2::Hello::start(Role::Phone), v2::Hello::start(Role::Pc));
         let ((phone, phone_proof), (pc, pc_proof)) = (phone.exchange(&secret, &pc_hello).unwrap(), pc.exchange(&secret, &phone_hello).unwrap());
         (Transport::Remote(phone.finish(&pc_proof).unwrap()), Transport::Remote(pc.finish(&phone_proof).unwrap()))
+    }
+
+    #[test]
+    fn a_pc_offers_its_controls_through_a_server_only_when_that_is_on() {
+        let offers = |far_controls| Offers {
+            hello: Hello { features: [features::MEDIA, features::FILES, features::REMOTE, features::DESKTOP].map(String::from).into(), ..Hello::default() },
+            commands: vec![Command { id: "1".into(), name: "Lock".into() }],
+            far_controls,
+        };
+        let said = |far_controls, far| {
+            let messages = offers(far_controls).messages(far);
+            let Message::Hello(hello) = &messages[0] else { panic!("a hello comes first") };
+            (hello.features.clone(), messages.len() > 1)
+        };
+        assert_eq!(said(false, false), (vec!["media".into(), "files".into(), "remote".into(), "desktop".into()], true), "at home");
+        assert_eq!(said(false, true), (vec!["media".into()], false), "no commands either");
+        assert_eq!(said(true, true), (vec!["media".into(), "remote".into(), "desktop".into()], true));
+    }
+
+    /// What the PC passes on when a phone sends all that controls it through a server, and then a sign that it is done.
+    async fn control_from_afar(allowed: bool) -> Vec<Message> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (mut phone, pc) = far();
+        let (_tx, mut rx) = unbounded_channel();
+        let (came, mut heard) = unbounded_channel();
+        let links = links(Arc::new(move |event| {
+            if let LinkEvent::Message { message, .. } = event {
+                let _ = came.send(message);
+            }
+        }));
+        links.store.update(|settings| settings.remote_away = allowed);
+        let task = tokio::spawn(async move {
+            let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            links.exchange("phone-1", (ws, pc), &mut rx, &Notify::new()).await
+        });
+        let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        let look = Message::Desktop { data: serde_json::json!({ "type": "look" }) };
+        let touch = Message::Remote(lumen_link::message::Remote::At { x: 0.5, y: 0.5 });
+        for message in [Message::Hello(Hello::default()), touch, Message::Run { id: "1".into() }, look, Message::TextsChanged] {
+            ws.send(Frame::binary(phone.seal(&message).unwrap())).await.unwrap();
+        }
+        let mut passed = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap() {
+                Message::TextsChanged => break,
+                message => passed.push(message),
+            }
+        }
+        task.abort();
+        passed
+    }
+
+    #[tokio::test]
+    async fn a_phone_controls_the_pc_through_a_server_only_when_that_is_on() {
+        assert_eq!(control_from_afar(false).await, []);
+        assert!(matches!(&control_from_afar(true).await[..], [Message::Remote(_), Message::Run { .. }, Message::Desktop { .. }]));
     }
 
     #[tokio::test]

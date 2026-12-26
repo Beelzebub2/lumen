@@ -8,6 +8,10 @@
 //! `{"type":"remote","do":"move","dx":40,"dy":0}`, or `{"type":"offer","files":[{"id":"a.txt","name":"a.txt"}]}` for a
 //! file in its Download folder.
 //!
+//! It opens the PC's screen at `{"type":"desktop","data":{"type":"look"}}`, with a `screen` for another than the main one,
+//! and leaves it at `{"type":"desktop","data":{"type":"leave"}}`. Meanwhile `{"type":"remote","do":"at","x":0.5,"y":0.5}` and
+//! the like go to that screen. The pictures go into the file FAKE_PHONE_SEES, as raw H.264.
+//!
 //! With FAKE_PHONE_SPEAKER set, it asks for the PC's sound after two seconds. With FAKE_PHONE_LIVE set, it says it shares
 //! its screen, though there is no picture to open. With FAKE_PHONE_SCREEN set to H.264 files, it shares those, one after
 //! the other and again, at 30 pictures a second and with a tone. Give them a delimiter before each picture:
@@ -30,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use lumen::data;
+use lumen::desk::{self, Ask, News, Where};
 use lumen::page;
 use lumen::peer::{Frame as Encoded, Happening, Peer, Place, Rates};
 use lumen::pretend::Pretend;
@@ -337,6 +342,8 @@ async fn serve(
     let mut script = script.into_iter().peekable();
     let (mut packets, mut size) = (0u32, 0usize);
     let mut pulse = Pulse::new(Instant::now());
+    let (say, mut said) = tokio::sync::mpsc::unbounded_channel::<Message>();
+    let mut looking: Option<Looking> = None;
     loop {
         let next_at = script.peek().map(|(at, _)| start + Duration::from_secs(*at)).unwrap_or(start + Duration::from_secs(86_400));
         tokio::select! {
@@ -365,6 +372,12 @@ async fn serve(
                         println!("from PC: a picture, {} bytes", file.len());
                         if let Some(path) = &picture {
                             std::fs::write(format!("{path}.from-pc"), file).map_err(|error| error.to_string())?;
+                        }
+                    }
+                    Ok(Message::Desktop { data }) => {
+                        println!("from PC: {}", data["type"]);
+                        if let Some(looking) = looking.as_ref().filter(|looking| data["session"] == looking.session) {
+                            let _ = looking.pc.send(data);
                         }
                     }
                     Ok(message) => {
@@ -402,7 +415,21 @@ async fn serve(
                 pulse.sent(Instant::now(), true);
             }
             Ok(message) = typed.recv() => {
-                println!("to PC: {message:?}");
+                match (&message, &looking) {
+                    (Message::Desktop { data }, _) => {
+                        looking = (data["type"] == "look").then(|| Looking::open(data["screen"].as_str().map(str::to_string), say.clone()));
+                        continue;
+                    }
+                    (Message::Remote(what), Some(looking)) => {
+                        let _ = looking.asks.send(Ask::Touch(what.clone()));
+                        continue;
+                    }
+                    _ => println!("to PC: {message:?}"),
+                }
+                ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
+                pulse.sent(Instant::now(), true);
+            }
+            Some(message) = said.recv() => {
                 ws.send(Frame::binary(session.seal(&message))).await.map_err(|error| error.to_string())?;
                 pulse.sent(Instant::now(), true);
             }
@@ -415,6 +442,52 @@ async fn serve(
                 None => {}
             }
         }
+    }
+}
+
+/// The PC's screen, open on this pretend phone.
+struct Looking {
+    session: u64,
+    pc: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    asks: tokio::sync::mpsc::UnboundedSender<Ask>,
+}
+
+impl Looking {
+    fn open(screen: Option<String>, say: tokio::sync::mpsc::UnboundedSender<Message>) -> Looking {
+        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let session = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ((pc, said), (asks, asked)) = (tokio::sync::mpsc::unbounded_channel(), tokio::sync::mpsc::unbounded_channel());
+        // Not one that keeps the session going.
+        let keyframe = asks.downgrade();
+        tokio::spawn(async move {
+            let say = move |mut data: serde_json::Value| {
+                data["session"] = session.into();
+                let _ = say.send(Message::Desktop { data });
+            };
+            let mut file = std::env::var("FAKE_PHONE_SEES").ok().and_then(|path| std::fs::File::create(path).ok());
+            let (mut pictures, mut bytes, since) = (0u32, 0usize, Instant::now());
+            let tell = |news| match news {
+                News::Waits => println!("screen: the PC asks its person"),
+                News::Welcome(screens) => println!("screen: {screens:?}"),
+                News::Shows(id) => println!("screen: shows {id}"),
+                News::Live => println!("screen: live"),
+                News::Picture(data, whole) => {
+                    (pictures, bytes) = (pictures + 1, bytes + data.len());
+                    if let Some(asks) = keyframe.upgrade().filter(|_| !whole) {
+                        let _ = asks.send(Ask::Keyframe);
+                    }
+                    if let Some(file) = &mut file {
+                        let _ = std::io::Write::write_all(file, &data);
+                    }
+                    if pictures % 30 == 1 {
+                        println!("screen: {pictures} pictures, {bytes} bytes after {:?}", since.elapsed());
+                    }
+                }
+            };
+            let place = Where::Here(vec![[127, 0, 0, 1].into()]);
+            println!("screen: over, {}", desk::look(place, screen, say, said, asked, || true, tell).await);
+        });
+        Looking { session, pc, asks }
     }
 }
 

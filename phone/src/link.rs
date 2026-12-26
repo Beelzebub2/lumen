@@ -155,7 +155,7 @@ pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String,
             old_id
         })
     };
-    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), away: remote, ..LinkedPc::default() };
+    let linked = LinkedPc { link: id, pc: pc_id.clone(), name: name.clone(), away: remote, door: door.clone(), ..LinkedPc::default() };
     core.change(|state| {
         if let Some(old_id) = old_id {
             state.linked.retain(|existing| existing.link != old_id);
@@ -539,6 +539,7 @@ impl Link<'_> {
                     linked.files = hello.can(features::FILES);
                     linked.links = hello.can(features::LINKS);
                     linked.remote = hello.can(features::REMOTE);
+                    linked.screen = hello.can(features::DESKTOP);
                     if !linked.remote {
                         linked.commands.clear();
                     }
@@ -623,6 +624,7 @@ impl Link<'_> {
                     let _ = screen.try_send(data);
                 }
             }
+            Message::Desktop { data } => crate::desk::hear(&self.pc, data),
             Message::Ping => self.send(&Message::Pong).await?,
             Message::Pong => {
                 self.pulse.answered();
@@ -661,6 +663,7 @@ impl Link<'_> {
         match message {
             Message::Speaker { .. } => self.send(&message).await,
             Message::Screen { .. } if self.door.is_some() => self.send(&message).await,
+            Message::Desktop { .. } => self.send(&message).await,
             Message::Notification(notification) if settings.notifications => {
                 let key = notification.key.clone();
                 let Some(mut notification) = privacy::fit(notification, &self.wants) else {
