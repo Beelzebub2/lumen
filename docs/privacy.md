@@ -4,7 +4,7 @@ Lumen has no analytics. The apps and the website count nothing, report no crashe
 
 ## What Lumen sends by itself
 
-- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address and the app's version, for example `Lumen-Desktop/1.11.0`.
+- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address and the app's version, for example `Lumen-Desktop/1.12.0`.
 - **On your own network, so that your devices find each other.** A phone with **Link** on or a shared screen announces its name and a random ID there. The PC only asks who is there.
 
 Nothing else leaves your devices unless you turn on Remote Link.

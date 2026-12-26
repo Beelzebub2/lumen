@@ -1,6 +1,6 @@
 [package]
 name = "lumen-phone"
-version = "1.11.0"
+version = "1.12.0"
 description = "Lumen for Android: shares the phone's screen and sound, and keeps it linked to saved PCs"
 license = "GPL-3.0-only"
 edition = "2021"

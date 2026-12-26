@@ -4,13 +4,15 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-26
+
 **Update Lumen on the phone and on the PC.** Until both have this version, a new PC can't be saved and the phone's screen doesn't open on the PC; Lumen says which of the two needs the update. Saved pairs stay linked in the meantime. Reload the phone's page if you have it open in a browser.
 
 ### Added
 
 - Control the PC from your phone: open its screen on the phone and touch it. Tap to click, swipe to scroll, rest a finger for a right click or to drag, zoom with two fingers, and type with the phone's keyboard. Tap **PC screen** on the phone's home screen. It comes with **Let your phones control this PC** under **Settings** in the desktop app, which starts off. If you had that on already, turn on **Show them this PC's screen** below it. The PC says when a phone looks, and can stop it.
 - The PC's screen, the phone as a remote and commands work away from home too, through Remote Link. A switch of its own on the PC allows it, **Also when they are away from home**, and starts off.
-- [Privacy and encryption](docs/privacy.md): what Lumen stores, sends and encrypts, and what the server for Remote Link knows. Lumen has no analytics, and now says so under **Settings > Privacy** on the PC and **Settings > About** on the phone.
+- [Privacy and encryption](https://github.com/Beelzebub2/lumen/blob/main/docs/privacy.md): what Lumen stores, sends and encrypts, and what the server for Remote Link knows. Lumen has no analytics, and now says so under **Settings > Privacy** on the PC and **Settings > About** on the phone.
 
 ### Security
 
@@ -237,7 +239,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/Beelzebub2/lumen/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/Beelzebub2/lumen/compare/v1.8.0...v1.9.0
