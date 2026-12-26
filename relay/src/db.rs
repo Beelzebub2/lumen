@@ -40,6 +40,10 @@ fn account_key(path: &Path) -> io::Result<[u8; 32]> {
     }
 }
 
+/// A forgotten pair may not connect again, and nothing says any more whose it was or when it was last used. Its random
+/// keys stay, so that nobody takes them over and a phone that asks twice hears that it is done.
+const FORGET: &str = "UPDATE devices SET revoked=1,account=NULL,seen=0";
+
 impl Store {
     pub fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         #[cfg(unix)]
@@ -152,7 +156,7 @@ impl Store {
             let Some(unused) = unused.filter(|_| others == pairs) else {
                 return Ok(Err(SignInFailure::TooManyPairs));
             };
-            tx.execute("UPDATE devices SET revoked=1 WHERE mailbox=? AND account=?", params![unused, account])?;
+            tx.execute(&format!("{FORGET} WHERE mailbox=? AND account=?"), params![unused, account])?;
         }
         if !add(&tx, &req.public, "github", req.role, &req.mailbox, Some(account))? {
             return Ok(Err(SignInFailure::Denied));
@@ -200,7 +204,7 @@ impl Store {
         };
         // A retry after a lost acknowledgment must never revoke a later enrollment.
         if !revoked {
-            tx.execute("UPDATE devices SET revoked=1 WHERE mailbox=?", [&a.mailbox])?;
+            tx.execute(&format!("{FORGET} WHERE mailbox=?"), [&a.mailbox])?;
         }
         tx.commit()?;
         Ok(true)
@@ -325,6 +329,25 @@ mod tests {
         assert!(!allowed(&db, &p));
         a.role = Role::Pc;
         assert!(!allowed(&db, &a));
+    }
+
+    #[test]
+    fn a_forgotten_pair_is_nobodys() {
+        let mut db = Store::open(":memory:").unwrap();
+        let me = db.account(1);
+        let room = mailbox(&random());
+        let (pc, phone) = (auth(Role::Pc, &room, false), auth(Role::Phone, &room, true));
+        let code = db.sign_in(&sign_in(&pc), &me, 4).unwrap();
+        assert!(db.enroll(&enrollment(&phone, code)).unwrap());
+        db.seen(&pc).unwrap();
+        let known = |db: &Store| -> u32 {
+            db.db.query_row("SELECT COUNT(*) FROM devices WHERE account IS NOT NULL OR seen<>0", [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(known(&db), 2);
+        assert!(db.forget(&phone).unwrap());
+        assert_eq!(known(&db), 0);
+        assert!(!allowed(&db, &pc) && !allowed(&db, &phone));
+        assert!(db.forget(&phone).unwrap(), "a phone that did not hear the answer asks again");
     }
 
     #[test]
