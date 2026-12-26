@@ -6,7 +6,7 @@ both, the phone's battery at a glance, a way to ring a lost phone, and the PC's 
 companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
 phone unless the person turned it on, and what reaches the PC is encrypted end to end.
 
-The handshake below describes direct Link v1. [Remote Link](remote-link.md) uses a separate v2 handshake for paired devices on different networks, and is off by default.
+This page describes the link on the local network. [Remote Link](remote-link.md) carries the same messages between paired devices on different networks, and is off by default. [privacy.md](privacy.md) says in plain words what Lumen stores, sends and encrypts.
 
 ## What it does
 
@@ -27,6 +27,7 @@ The handshake below describes direct Link v1. [Remote Link](remote-link.md) uses
 | Calls | Says who calls; answers, declines, silences and starts calls. The sound stays on the phone | A card with buttons, and the call on the phone's page and in the menu |
 | Music and videos | Says what plays, and plays, pauses, skips and seeks when asked | The same, for the phone to control; shows the phone's players on its page and in the menu; pauses its own while the phone is in a call |
 | Remote | A touchpad, keyboard, slide and media buttons, and the PC's commands | Moves the pointer, presses keys and runs the commands set up on it |
+| The PC's screen | Opens it, and sends taps, swipes and typing to it | Shows the screen the phone asks for, says so while it does, and clicks where the phone is touched |
 | Screen | Unchanged at home: Go live, Show this PC, control. On another network, a saved PC watches over the remote link, with a smaller picture | Opens a phone that is away from its page, and follows it when it comes home; can record what it shows |
 
 The protocol keeps unknown messages harmless so either side can add features first.
@@ -75,6 +76,10 @@ Decided by the person, enforced where the data starts, and again where it ends:
   they go to the first saved one that links within 30 seconds.
 - The PC takes orders from a phone (pointer, keys, commands) only while its own switch is on, which starts off. A command
   is something the person typed on the PC; the phone gets its name and an id, never what it runs.
+- A phone sees the PC's screen only while a second switch is on too, one phone at a time, and the PC says so with a button
+  that ends it. Turning a switch off or forgetting the phone ends it at once, and so does the end of the link. Nothing is recorded. The
+  phone keeps the picture out of its list of recent apps from Android 13 on.
+- All of that stops at a server unless a third switch, which starts off, lets phones do it from away.
 - Only `http` and `https` pages are opened, checked on both sides.
 
 - The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
@@ -91,30 +96,49 @@ Decided by the person, enforced where the data starts, and again where it ends:
 The PC connects to the phone, not the other way round: Windows asks the person to allow a program that listens
 for connections, and a phone has no firewall to pass. Only PCs the phone saved can link. A PC can be saved either
 after entering the PIN during screen sharing, or straight from **Add phone** on the PC without sharing the
-screen. The list of phones on the PC shows saved ones only, keeping other devices on the network inside **Add phone**. The link's secret is SHA-256 of the 256-bit key the phone gave the PC then (its 64 hex digits, as text):
-the phone keeps only that hash, never the key, so its stored list can't open the screen-sharing side, and only the
-phone and that PC know the hash. "key" below means that hash.
+screen. The list of phones on the PC shows saved ones only, keeping other devices on the network inside **Add phone**. When
+it saves a PC, the phone gives it a random 256-bit key. The phone keeps only the SHA-256 of that key (of its 64 hex
+digits, as text), and both sides use that hash as the pair's secret: "key" below means the hash. It never crosses the
+network again, nor does the PIN.
 
-1. While Link or screen sharing is on, the phone announces `_lumen._tcp` over mDNS and answers the single-packet
-   LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. `/info` reports
-   `"live": true|false`, `"link": 1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
-   addresses and sends the UDP probe immediately on startup, wake, unlock, and network changes, falling back to a
-   `/24` TCP sweep only when a phone is still missing.
-2. To pair without sharing the screen, the PC opens `ws://<phone>/link`, receives `challenge`, and sends
-   `{"type":"pair","v":1,"pin":<6 digits>,"pc":<pc id>,"name":<pc name>}`. The phone checks the PIN with the same
-   rate limiter as screen sharing and answers `{"type":"paired","key":<64 hex bytes>}` or `error` (`bad-pin`,
-   `locked` with `retry_after`, `off`, or `version`).
-3. To link, the PC opens `ws://<phone>/link`. The phone sends
-   `{"type":"challenge","v":1,"phone":<phone id>,"nonce":<32 hex bytes>}`.
-4. The PC answers `{"type":"hello","v":1,"pc":<pc id>,"nonce":<32 hex bytes>,"proof":<hex>}` where `proof` is
-   HMAC-SHA256(key, `"lumen link 1 pc" || phone nonce || pc nonce`).
-5. The phone checks the proof and answers `{"type":"ok","proof":<hex>}` with the same HMAC over
-   `"lumen link 1 phone" || …`, so the PC knows it reached the real phone. An unknown PC gets
-   `{"type":"error","code":"unknown-pc"}`: the phone forgot it, and the PC stops trying until it is saved again.
-6. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 over the JSON message, with a key
-   per direction from HKDF-SHA256(key, salt = phone nonce || pc nonce, info = `"lumen link 1 pc>phone"` or
-   `"lumen link 1 phone>pc"`), and the 96-bit nonce holding a counter that starts at 0 and grows by one per frame.
-   A frame that does not open, or comes out of order, ends the connection.
+While Link or screen sharing is on, the phone announces `_lumen._tcp` over mDNS and answers the single-packet
+LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. `/info` reports
+`"live": true|false`, `"link": 1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
+addresses and sends the UDP probe immediately on startup, wake, unlock, and network changes, falling back to a
+`/24` TCP sweep only when a phone is still missing.
+
+### The handshake
+
+It is the same for the link (`/link`), for files (`/data`) and for watching the phone's screen (`/signal`), but each of
+them mixes its own name into every proof and key, so nothing said on one counts on another. `link/src/secure/handshake.rs`
+has it, and the browser page's `secure.js` has the same.
+
+1. The PC connects, and the phone speaks first:
+   `{"type":"challenge","v":1,"phone":<phone id>,"nonce":<32 bytes>,"fresh":{"share":<X25519 public key and nonce>,"pin":<SPAKE2 message>}}`.
+   All bytes are hex. `pin` is there only while the phone takes a PIN.
+2. The PC answers `{"type":"open","v":2,"share":<its own>,"by":...,"proof":...}`. `by` says what it proves itself with:
+   - `key`: the PC is saved. It names itself by an HMAC of the phone's nonce, which is another one each time and says
+     nothing to someone who listens.
+   - `pin`: the PC isn't saved. It sends its own SPAKE2 message (the method of RFC 9382, on the Ed25519 group). Only the
+     same PIN gives both sides the same secret. Whoever poses as one of the two can test one guess, and the phone counts
+     it.
+3. Both derive the connection's keys with HKDF-SHA256 from that secret and the one-time X25519 keys, over everything said
+   so far. The phone checks the PC's proof and answers `{"type":"ok","proof":...}`, which the PC checks in turn.
+   Otherwise it says `{"type":"error","code":...}`: `unknown-pc`, `bad-proof`, `bad-pin`, `locked` with `retry_after`,
+   `off`, or `version`.
+4. From then on every message is one binary WebSocket frame: ChaCha20-Poly1305 with a key per direction, and the 96-bit
+   nonce holding a counter that starts at 0 and grows by one per frame. A frame that does not open, or comes out of order,
+   ends the connection.
+
+To save a PC without sharing the screen, the PC goes through this with the PIN on `/link`, then sends its ID and name in the
+first encrypted frame, and gets the new key in the answer.
+
+The one-time keys are thrown away with the connection, so a saved key that leaks later opens nothing recorded before. A
+phone or PC from before 1.12 knows nothing of `fresh`. A saved pair still links with it, with keys made from the saved key
+and two nonces, until both have used the new way once; `SavedPc::fresh` and its counterpart on the PC remember that, and
+neither accepts less from then on. The older ways to pair and to watch sent the PIN or the key in the clear, and are refused.
+
+### Messages
 
 Messages are JSON objects tagged by `type`; the full list is in `link/src/message.rs`. Either side ignores a type
 it does not know. Network changes, wake, and unlock events trigger an immediate `ping` probe with a 2-second deadline, and
@@ -153,8 +177,7 @@ one there.
 
 Files, photos, folders and texts go over a second connection, so that a large file never holds up a notification or the
 sound. The PC opens `ws://<phone>/data` when it needs it and the phone closes it after two idle minutes. It starts with
-the same handshake as the link, but its proofs and keys are made with `"lumen data 1 …"` in place of `"lumen link 1 …"`,
-so nothing recorded on one connection counts on the other.
+the same handshake as the link.
 
 The PC asks and the phone answers, one thing at a time; for two files at once it connects twice. The first byte in each
 sealed frame tells a JSON message from a piece of a file (256 KB at most). `link/src/data.rs` lists them:
@@ -265,8 +288,9 @@ A phone that can show its screen from another network lists `screen`. `{"type":"
 viewer and the phone otherwise say on `/signal`: the PC starts with `{"type":"hello"}`, without PIN or key, because the
 link has proven who it is. [remote-link.md](remote-link.md) describes the way the picture takes.
 
-Over a server, neither side lists what needs the data connection (`files`, `photos`, `storage`, `texts`) or `remote`, and a PC
-ignores what a phone sends as its mouse and keyboard. The wallpaper needs that connection too: the PC keeps the one it has
+Over a server, neither side lists what needs the data connection (`files`, `photos`, `storage`, `texts`). The PC lists
+`remote` and `desktop` there only while **Also when they are away from home** is on, and otherwise ignores the `remote`,
+`run` and `desktop` messages that come through a server. The wallpaper needs that connection too: the PC keeps the one it has
 and asks for a new one when the phone is back on its network.
 A server takes messages of up to 256 KB. A notification that is larger goes without the picture it shows.
 
@@ -281,12 +305,38 @@ A phone may use the remote when the PC lists `remote` in `hello`. Pointer moves 
 draws nothing of its own: it presses the keys through `SendInput` on Windows, XTEST on X11, and the RemoteDesktop portal
 on Wayland, where the desktop asks the person once. Everything held down is let go when the phone leaves.
 
+### The PC's screen on the phone
+
+A PC that shows its screen lists `desktop` in `hello`. `{"type":"desktop","data":{...}}` then carries what the two say to
+each other, each with the `session` number the phone chose:
+
+1. The phone says `hello`, with the `screen` it wants if it saw the list before.
+2. The PC answers `wait` while the desktop may ask the person there (Wayland), then `welcome` with its `screens` (`id`,
+   `width`, `height`) and the one it shows. Or `bye` with a reason: `off`, `busy`, `refused`, `unsupported`, `stopped`,
+   `gone`, `error`.
+3. The phone sends a WebRTC `offer`, the PC its `answer`, both `ice`. The certificates' fingerprints are in those, so the
+   picture's encryption stands on the link's.
+4. The PC sends H.264, at most 1440p at 60 frames a second at home and 900p at 30 from away, and less while the connection
+   can't take it.
+5. Touches come over the data channel `control` as `remote` messages, so they never wait behind a copied picture. `at` puts
+   the pointer on a point of the screen, from 0 to 1 each way; the rest are those of the remote.
+6. `screen` with an `id` turns to another screen. `bye` ends it, and so does the end of the link.
+
+On the phone, a tap clicks, and a second one at nearly the same place makes a double click there. A finger that rests is a
+right click, and drags when it moves after that. A swipe turns the wheel, over the place where it began. Two fingers zoom
+and move the picture on the phone alone (`TouchGestures.java`, `Zoom.java`).
+
 ### Known limits
 
 - A live wallpaper has no picture that an app can read, so the PC draws that phone in the wallpaper's colours. Android 13
   doesn't tell apps that a wallpaper is live; there Lumen compares the picture's main colour with the one on the screen.
-- Pairing still sends the key in the clear once, when the PIN is entered on a trusted network. A later version
-  should derive it from the PIN with a PAKE (SPAKE2) so even that moment reveals nothing.
+- The page a browser opens comes from the phone over plain HTTP, as no authority certifies a phone on a home network. What the
+  page exchanges is encrypted, but someone who can change traffic on that network could change the page. The apps don't have
+  this gap.
+- Windows shows its lock screen and its questions for an administrator's consent on a desktop of their own, which no app
+  like Lumen can show or touch. Windows of programs that run as administrator show, but take no clicks from Lumen.
+- On Wayland the desktop asks at the PC which screens a phone may see and touch, unless it remembers the answer. GNOME and KDE
+  can do both; desktops without the RemoteDesktop portal, such as Sway and Hyprland, can't.
 - A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
   Before Android 13, and on Samsung's phones, the system shows no panel of its own, so this happens more often there.
 - Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
@@ -305,12 +355,12 @@ Home shows this phone as it looks (the same `look` a PC gets) with the PC it is 
 picture on that PC while it watches. Under it are Go live, or what sharing sends with a button that stops it, and a tile
 for each thing the two share: notifications, the clipboard, the PC's sound, control from the PC, files and photos, and
 texts and calls. A tile's switch turns it on and off; the tile opens its settings. Above the tiles is what plays on a
-linked PC, with buttons to pause and skip it, and the remote for a PC that allows one. Until a PC is saved, Home shows
+linked PC, with buttons to pause and skip it, and the screen and the remote of a PC that allows them. Until a PC is saved, Home shows
 the address and PIN for a new one. Once a PC is saved it offers clipboard sync until copies go both ways, then
 notification access, each with "Not now" to hide the offer, and says so when Link is off.
 
 PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, buttons that play its sound
-here, open the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
+here, open its screen and the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
 for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, ends its link at once.
 
 Every switch in Settings takes effect at once:
@@ -360,14 +410,15 @@ Everything but a phone's screen is in one window. Its side lists the saved phone
 - Screen and sound: control by default, statistics, the phone's sound and its volume; control what plays, and pause it
   during a call.
 - Settings: link saved phones at all, and open their screens when they go live; start Lumen when you sign in, keep it
-  running in the notification area when its window is closed; the phone as a remote and its commands; the version and
+  running in the notification area when its window is closed; the phone as a remote, whether it sees this PC's screen and does so from away, and its commands; the version and
   licences, what is stored and where, and a button that forgets every phone and setting.
 
 A phone's screen opens in a window of its own, shaped like the phone, so it can stay on top or fill the screen.
 
 ## Code
 
-- `link/`: the protocol both apps use: messages, the handshake and the encrypted frames. No platform code, so the
+- `link/`: the protocol both apps use: messages, the handshake, the encrypted frames, and how a picture follows the
+  connection (`rate.rs`). No platform code, so the
   Android app (Rust) and the desktop app share it.
 - `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
   feeding the clipboard and notifications modules.
@@ -375,6 +426,9 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   `face.rs` which draws one for both, and `art.rs` for their pictures.
 - `desktop/app/src/sync/files.rs` moves files, `shelf.rs` keeps what the phone's lists say, `remote.rs` and `hands.rs` are
   the phone's hand on the PC, and `playing.rs` its players.
+- `desktop/app/src/desk/`: this PC's screen on a phone. `mod.rs` agrees with the phone, `stage.rs` shows and clicks,
+  `desktop/app/src/present/` captures and encodes, and `desktop/app/src/net/peer.rs` is the WebRTC connection.
+  `phone/src/desk/` and `phone/src/decoder.rs` are the phone's side, drawn by `ScreenActivity.java`.
 - `desktop/app/src/media/recorder.rs`: records a phone's screen; `mp4.rs` writes the file.
 - `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
   the window that receives clipboard and session messages.
@@ -394,6 +448,8 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
 - `link/src/remote.rs`: a device's place on a server, and signing in. `link/src/door.rs`: the way through a server for
   video. `relay/`: the server.
 - `phone/examples/fake_phone.rs`: a pretend phone for testing the PC without a device, with files, photos and texts of its
-  own, and a screen to share. With `FAKE_PHONE_ART` it sends every kind of notification. `LUMEN_PAGE=menu` opens the menu
+  own, and a screen to share. Typing `{"type":"desktop","data":{"type":"look"}}` into it opens the PC's screen, lines such as
+  `{"type":"remote","do":"at","x":0.5,"y":0.5}` touch it, `{"type":"desktop","data":{"type":"leave"}}` closes it, and
+  `FAKE_PHONE_SEES=<file>` saves the picture as H.264. With `FAKE_PHONE_ART` it sends every kind of notification. `LUMEN_PAGE=menu` opens the menu
   when a debug build of the desktop app starts.
 - `link/examples/fake_pc.rs`: a pretend PC for testing the phone without the desktop app.

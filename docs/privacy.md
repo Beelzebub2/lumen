@@ -1,0 +1,72 @@
+# Privacy and encryption
+
+Lumen has no analytics. The apps and the website count nothing, report no crashes, and hold no code of an analytics, advertising or crash-reporting service. If that ever changes, it will be a switch that starts off, and this page will say what it sends.
+
+## What Lumen sends by itself
+
+- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address and the app's version, for example `Lumen-Desktop/1.11.0`.
+- **On your own network, so that your devices find each other.** A phone with **Link** on or a shared screen announces its name and a random ID there. The PC only asks who is there.
+
+Nothing else leaves your devices unless you turn on Remote Link.
+
+## What is encrypted
+
+Everything between the phone and the PC is, at home too.
+
+| What | How |
+| --- | --- |
+| Pairing with the PIN | SPAKE2. The PIN never crosses the network. Whoever records or answers a connection gets one guess at it and can't try PINs afterwards. |
+| Every later connection | Both prove that they hold the pair's saved key without sending it, and agree on new keys with X25519. Who gets the saved key later can't read what was recorded before. |
+| Notifications, clipboard, texts, files, photos, mouse and keyboard | ChaCha20-Poly1305 with those keys. |
+| The phone's screen, the PC's screen and their sound | DTLS 1.2 and SRTP, as in WebRTC. The two compare certificates over the encrypted connection above. |
+| Remote Link | The same, inside TLS to the server. The server has no key for what passes. |
+| Updates | HTTPS. Each app compares the file's SHA-256 with GitHub's, and Android checks that the same key signed it. |
+
+**With an older Lumen.** Version 1.11 and older sent the PIN, and once the new key, for anyone on the same network to read. Now a phone or PC refuses that and says which of the two needs an update. A pair you saved before still links while only one of them is updated, encrypted with the saved key but without new keys each time. Once both are, neither accepts less again. If you saved a pair on a network you don't trust, such as a hotel's, forget it and save it anew.
+
+**The page in the browser** is the exception. The phone serves it without HTTPS, because no authority gives a phone on your Wi-Fi a certificate. What it exchanges is encrypted the same way, but someone who can change traffic on your network could change the page itself. On a network you don't trust, use the desktop app.
+
+## What stays on your devices
+
+On the phone:
+
+- Your settings, the PIN, and the saved PCs with their keys, in one file that a key in Android's Keystore protects. Android's backups leave it out.
+- The last four pictures that PCs copied to it, in the cache, because Android's clipboard holds only their address.
+- Files you send to it, in its Downloads.
+
+On the PC:
+
+- `settings.json` with your settings, commands, and the saved phones with their keys. On Windows only your account can open it (DPAPI). On Linux only your account may read the file.
+- The icons of apps that sent notifications.
+- What you save yourself: files, photos and recordings.
+
+Notifications, texts, copied text and small pictures of your photos are in memory only, and gone when Lumen quits. Neither app writes a log file. What they log goes to Android's log or the terminal, with the names and addresses of your own devices in it, and the address of a file that could not be opened, but no PIN, key, message or copied text.
+
+**Forget** on a phone or a PC deletes the key and what Lumen kept about the other one. **Forget everything** in the desktop app's settings deletes the lot.
+
+## What the Remote Link server knows
+
+Remote Link is off until you turn it on for a pair. [What a server sees](remote-link.md#what-a-server-sees) lists all of it. In short, for each pair, the server keeps two random public keys, a random mailbox number, a keyed hash of the GitHub account's number, how much data that account used this month and the two before, and the day the pair was last used. It has no names, no email addresses, no messages and no list of when you were connected.
+
+- For its limits, it also knows how many phones and PCs are connected right now and how much data all of them used this month. Those numbers name nobody.
+- IP addresses are in its memory while you are connected and a while after, to slow down attackers. It writes one to its log only when someone shows a wrong key or code. The log holds at most 6 MB and then drops its oldest lines.
+- When you forget a pair, the server also forgets which account it belonged to and when it was last used.
+- When GitHub signs you in, the server reads your account's number and age, then throws GitHub's answer and access away. GitHub knows that you allowed Lumen, and lists it in your settings there.
+
+You can [run your own server](remote-link.md#run-your-own).
+
+## A phone that controls the PC
+
+- It starts off. **Settings > Phone remote** on the PC has three switches: mouse and keyboard, the PC's screen, and both from away from home. The last one is off even when you turn on the first.
+- The PC says so while a phone sees its screen, and **Stop** there ends it. One phone at a time can see it.
+- The phone sends which part of the screen you touch and what you type. Its keyboard is asked not to learn from that. The PC keeps none of it.
+- The picture goes only to that phone, and only while it is open there. Neither side records it.
+- Whoever holds your unlocked phone holds the PC too. If you lose it, press **Forget** beside it in the desktop app.
+
+## The website
+
+`lumen.rrmtools.uk` sets no cookies, and loads nothing from others but the list of releases, which your browser gets from GitHub. Its own server keeps no access log. Cloudflare carries it, and sees your IP address as any host does.
+
+## Tell us about a mistake
+
+If something here doesn't match what Lumen does, or you found a hole, please report it under [Issues](https://github.com/Beelzebub2/lumen/issues). Leave out PINs, keys and anything personal.

@@ -4,6 +4,22 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+**Update Lumen on the phone and on the PC.** Until both have this version, a new PC can't be saved and the phone's screen doesn't open on the PC; Lumen says which of the two needs the update. Saved pairs stay linked in the meantime. Reload the phone's page if you have it open in a browser.
+
+### Added
+
+- Control the PC from your phone: open its screen on the phone and touch it. Tap to click, swipe to scroll, rest a finger for a right click or to drag, zoom with two fingers, and type with the phone's keyboard. Tap **PC screen** on the phone's home screen. It comes with **Let your phones control this PC** under **Settings** in the desktop app, which starts off. If you had that on already, turn on **Show them this PC's screen** below it. The PC says when a phone looks, and can stop it.
+- The PC's screen, the phone as a remote and commands work away from home too, through Remote Link. A switch of its own on the PC allows it, **Also when they are away from home**, and starts off.
+- [Privacy and encryption](docs/privacy.md): what Lumen stores, sends and encrypts, and what the server for Remote Link knows. Lumen has no analytics, and now says so under **Settings > Privacy** on the PC and **Settings > About** on the phone.
+
+### Security
+
+- Nobody on your network can read the PIN or the key of a saved PC any more, neither when you save a PC nor when it opens the phone's screen. Both sides prove that they know the PIN without sending it (SPAKE2), and a new PC gets its key encrypted. Before, someone who recorded the traffic could read both.
+- Every connection at home gets new keys, as Remote Link already had. A key that leaks later no longer opens what was recorded before.
+- What the desktop app and the browser page say to the phone to open its screen is encrypted too.
+- If you saved a PC on a network you don't trust, forget it and save it again.
+- Remote Link's server forgets which account a pair belonged to, and when it was last used, once you forget the pair.
+
 ## [1.11.0] - 2026-12-25
 
 ### Added

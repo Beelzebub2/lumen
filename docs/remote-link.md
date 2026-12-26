@@ -4,7 +4,7 @@ Remote Link keeps a phone and a saved PC linked when they are on different netwo
 
 ## Turn it on
 
-Save the PC first, on a network you trust: the first connection carries the key the two then share.
+Save the PC first, with the phone's PIN. That works at home only.
 
 1. With both on the same network, open the phone's page in the desktop app and press **Turn on** beside **Remote Link** in its options. Or do it on the phone: open **PCs** and then the options of the PC.
 2. Lumen shows a short code. Press **Copy and open GitHub**, sign in there and type the code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.
@@ -19,9 +19,9 @@ Turn the switch off to pause it. **Forget this PC** on the phone ends the pairin
 - Lumen looks for the local network first and keeps looking while the link goes through the server. Once both devices are on the same network, the link and an open screen move there by themselves, and the limits below end.
 - The phone's screen opens from the PC while the phone shares it. The two try to reach each other directly, and use the server only when that fails. The picture is at most 720p at 30 frames a second, with up to 8 Mbps directly and 4 Mbps through the server. **Statistics** in the viewer shows which way it takes.
 - One PC can watch from away, and only while nobody watches on the phone's own network. The phone makes one picture for everyone, so a slow connection far away would spoil it for those at home.
-- Showing the PC's screen on the phone works on the local network only.
+- The PC's screen opens on the phone too, once you allow it on the PC: turn on **Settings > Phone remote > Also when they are away from home** there. The same switch lets the phone be the PC's mouse and keyboard and run its commands from away. It starts off, because whoever holds the unlocked phone can then use the PC from anywhere. The picture is at most 900p at 30 frames a second, and adapts to the connection.
+- **Show on phone** in the desktop app, for one window or a screen that the PC picks, works on the local network only.
 - So do files, photos, folders and text messages, which need a direct connection for all they carry.
-- The phone can be the PC's mouse and keyboard on the local network only: Lumen takes neither from a server.
 - Pairing with the PIN works on the local network only.
 - The PC's sound on the phone arrives a little later than at home, because more of it is kept back against uneven connections.
 - A copied picture that is too large for the server stays on the device it was copied on.
@@ -44,7 +44,7 @@ When the server is full, the apps say so and try again later. When a month's dat
 
 ## What a server sees
 
-Everything between the two devices is encrypted from one to the other, video included. A server sees when they are connected, how much they send and what kind of traffic it is, their IP addresses and their public keys. For GitHub sign-in it reads the account's number and age once, and keeps only a keyed hash of the number, to count an account's pairs. It keeps no messages for later.
+Everything between the two devices is encrypted from one to the other, video included. A server sees when they are connected, how much they send and what kind of traffic it is, their IP addresses and their public keys. For GitHub sign-in it reads the account's number and age once, and keeps only a keyed hash of the number, to count an account's pairs. It keeps no messages for later. When you forget a pair, it also forgets whose it was and when it was last used. [privacy.md](privacy.md) has the whole picture.
 
 ## Run your own
 
@@ -101,4 +101,4 @@ Each device has an Ed25519 key for one pairing and one server, and proves it at 
 
 ## Check the implementation
 
-`cargo test --locked -p lumen-link -p lumen-relay -p lumen-phone` includes the server with a pretend GitHub, sign-in, every limit and the forwarded video. Build the relay with `cargo build --locked -p lumen-relay`, set `LUMEN_TEST_RELAY` to its absolute path and run `cargo test --locked -p lumen-link --test relay -- --ignored` for a network change with a half-open connection and both ways to revoke a device.
+`cargo test --locked -p lumen-link -p lumen-relay -p lumen-phone` includes the server with a pretend GitHub, sign-in, every limit and the forwarded video. Build the relay with `cargo build --locked -p lumen-relay`, set `LUMEN_TEST_RELAY` to its absolute path and run `cargo test --locked -p lumen-link --test relay -- --ignored` for a network change with a half-open connection and both ways to revoke a device. `phone/examples/away_phone.rs` is a pretend phone on another network that opens the PC's screen through such a relay and touches it; its first lines say how to run it.
