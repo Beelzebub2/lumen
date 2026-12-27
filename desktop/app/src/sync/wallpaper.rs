@@ -3,6 +3,9 @@
 //! to the primary monitor, Wallpaper Engine's `config.json` preview fallback, standard Windows
 //! wallpapers / Spotlight / slideshow via `IDesktopWallpaper`, and solid-color backgrounds.
 
+#[cfg(any(windows, test))]
+mod live_surface;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -193,6 +196,16 @@ fn wallpaper_engine_preview_path(selected: &Path) -> Option<PathBuf> {
     } else {
         selected.parent()?
     };
+    // A project may name its own preview, not an image elsewhere on this PC.
+    let project_dir = dir.canonicalize().ok()?;
+    let preview_file = |name: &str| {
+        let relative = Path::new(name);
+        if name.contains(':') || !is_image(relative) || !relative.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return None;
+        }
+        let file = project_dir.join(relative).canonicalize().ok()?;
+        (file.starts_with(&project_dir) && file.is_file()).then_some(file)
+    };
     let project = if selected.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("project.json")) {
         selected.to_path_buf()
     } else {
@@ -201,16 +214,14 @@ fn wallpaper_engine_preview_path(selected: &Path) -> Option<PathBuf> {
     if let Ok(text) = std::fs::read_to_string(&project) {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(preview) = json.get("preview").and_then(|value| value.as_str()).filter(|name| !name.trim().is_empty()) {
-                let candidate = dir.join(preview);
-                if candidate.is_file() {
+                if let Some(candidate) = preview_file(preview) {
                     return Some(candidate);
                 }
             }
         }
     }
     for name in ["preview.jpg", "preview.png", "preview.gif"] {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
+        if let Some(candidate) = preview_file(name) {
             return Some(candidate);
         }
     }
@@ -233,7 +244,7 @@ mod win {
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+        EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetParent, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
         SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
@@ -406,7 +417,7 @@ mod win {
         pid: u32,
         win_rect: RECT,
         crop: RECT,
-        known_engine: bool,
+        host: HWND,
         area: i64,
     }
 
@@ -425,10 +436,19 @@ mod win {
         ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
     }
 
-    fn is_known_engine(exe_lower: &str) -> bool {
-        matches!(exe_lower, "wallpaper32.exe" | "wallpaper64.exe" | "webwallpaper32.exe")
-            || exe_lower.starts_with("lively")
-            || exe_lower.starts_with("sucrose")
+    /// Recheck both the direct shell host and its child owner, including just before printing.
+    fn live_surface_owner(hwnd: HWND, host: HWND) -> Option<u32> {
+        if unsafe { GetParent(hwnd) }.ok()? != host || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return None;
+        }
+        let owner = |window| {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            Some((pid, process_exe_path(pid)?))
+        };
+        let (pid, renderer) = owner(hwnd)?;
+        let (_, shell) = owner(host)?;
+        live_surface::recognized(&window_class(host), shell.file_name()?.to_str()?, renderer.file_name()?.to_str()?).then_some(pid)
     }
 
     fn find_live_wallpaper(primary: RECT) -> Option<Candidate> {
@@ -456,6 +476,7 @@ mod win {
         let _ = unsafe { EnumWindows(Some(top_proc), LPARAM(&mut top_ctx as *mut _ as isize)) };
 
         struct ChildCtx {
+            host: HWND,
             primary: RECT,
             candidates: Vec<Candidate>,
         }
@@ -468,31 +489,23 @@ mod win {
             if matches!(cls.as_str(), "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32" | "SysHeader32") {
                 return BOOL(1);
             }
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            if pid == 0 {
-                return BOOL(1);
-            }
-            let Some(exe_path) = process_exe_path(pid) else { return BOOL(1) };
-            let exe_lower = exe_path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_ascii_lowercase();
-            if matches!(exe_lower.as_str(), "" | "explorer.exe" | "ui32.exe" | "ui64.exe") {
-                return BOOL(1);
-            }
+            let Some(pid) = live_surface_owner(hwnd, ctx.host) else { return BOOL(1) };
             let mut rect = RECT::default();
             if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
                 return BOOL(1);
             }
             if let Some(crop) = overlap(rect, ctx.primary) {
                 let area = i64::from(crop.right - crop.left) * i64::from(crop.bottom - crop.top);
-                ctx.candidates.push(Candidate { hwnd, pid, win_rect: rect, crop, known_engine: is_known_engine(&exe_lower), area });
+                ctx.candidates.push(Candidate { hwnd, pid, win_rect: rect, crop, host: ctx.host, area });
             }
             BOOL(1)
         }
-        let mut child_ctx = ChildCtx { primary, candidates: Vec::new() };
+        let mut child_ctx = ChildCtx { host: HWND::default(), primary, candidates: Vec::new() };
         for host in top_ctx.hosts {
+            child_ctx.host = host;
             let _ = unsafe { EnumChildWindows(Some(host), Some(child_proc), LPARAM(&mut child_ctx as *mut _ as isize)) };
         }
-        child_ctx.candidates.into_iter().max_by_key(|cand| (cand.known_engine, cand.area))
+        child_ctx.candidates.into_iter().max_by_key(|cand| cand.area)
     }
 
     fn capture_window_cropped(cand: &Candidate, _primary: RECT) -> Option<String> {
@@ -536,7 +549,8 @@ mod win {
         };
         let old = unsafe { SelectObject(mem_dc, dib.into()) };
         const PW_RENDERFULLCONTENT: u32 = 2;
-        let printed = unsafe { PrintWindow(cand.hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) }.as_bool();
+        let printed = live_surface_owner(cand.hwnd, cand.host) == Some(cand.pid)
+            && unsafe { PrintWindow(cand.hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) }.as_bool();
 
         let result = if printed && !bits.is_null() {
             let stride_px = dib_w as usize;
@@ -684,8 +698,13 @@ mod tests {
         assert_eq!(wallpaper_engine_selected_file(&json, Some("\\\\?\\display#abc")), Some(direct.clone()));
         assert_eq!(wallpaper_engine_selected_file(&json, Some("unknown")), Some(scene_dir.join("project.json")));
         assert_eq!(wallpaper_engine_preview_path(&direct), Some(direct));
-        assert_eq!(wallpaper_engine_preview_path(&scene_dir.join("project.json")), Some(scene_dir.join("thumb.jpg")));
-        assert_eq!(wallpaper_engine_preview_path(&fallback_dir), Some(fallback_dir.join("preview.png")));
+        assert_eq!(wallpaper_engine_preview_path(&scene_dir.join("project.json")), Some(scene_dir.join("thumb.jpg").canonicalize().unwrap()));
+        assert_eq!(wallpaper_engine_preview_path(&fallback_dir), Some(fallback_dir.join("preview.png").canonicalize().unwrap()));
+
+        std::fs::write(scene_dir.join("project.json"), r#"{"preview":"../direct.webp"}"#).unwrap();
+        assert_eq!(wallpaper_engine_preview_path(&scene_dir), None);
+        std::fs::write(scene_dir.join("project.json"), serde_json::json!({"preview": dir.join("direct.webp")}).to_string()).unwrap();
+        assert_eq!(wallpaper_engine_preview_path(&scene_dir), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

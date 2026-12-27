@@ -333,14 +333,15 @@ impl Core {
             state.unproven.retain(|one| one.may_wait(&settings));
         });
         self.settings_changed.send_modify(|count| *count += 1);
-        let saved_ids: Vec<String> = settings.pcs.iter().map(|pc| pc.id.clone()).collect();
         let removed = {
+            // Pair membership, the map and its files must agree even if an old link is still draining.
             let mut map = self.pc_wallpapers.lock().unwrap();
+            let saved_ids: Vec<String> = self.store.get().pcs.into_iter().map(|pc| pc.id).collect();
             let before = map.len();
             map.retain(|id, _| saved_ids.contains(id));
-            map.len() != before
+            prune_pc_wallpaper_files(&self.files_dir, &saved_ids) || map.len() != before
         };
-        if prune_pc_wallpaper_files(&self.files_dir, &saved_ids) || removed {
+        if removed {
             self.pc_wallpapers_epoch.send_modify(|count| *count += 1);
         }
         crate::control::refresh(self);
@@ -388,25 +389,10 @@ impl Core {
 
     /// Saves or clears a linked PC's desktop wallpaper in memory and on disk.
     pub fn set_pc_wallpaper(&self, pc_id: &str, bytes: Option<Vec<u8>>) {
-        if !safe_pc_id(pc_id) {
-            return;
-        }
-        let changed = match bytes {
-            Some(bytes) => {
-                let mut map = self.pc_wallpapers.lock().unwrap();
-                if map.get(pc_id).is_some_and(|(_, existing)| existing.as_slice() == bytes.as_slice()) {
-                    return;
-                }
-                let _ = save_pc_wallpaper_file(&self.files_dir, pc_id, &bytes);
-                let seq = self.pc_wallpaper_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                map.insert(pc_id.to_string(), (seq, Arc::new(bytes)));
-                true
-            }
-            None => {
-                let removed = self.pc_wallpapers.lock().unwrap().remove(pc_id).is_some();
-                let _ = std::fs::remove_file(pc_wallpapers_dir(&self.files_dir).join(format!("{pc_id}.img")));
-                removed
-            }
+        let changed = {
+            let mut map = self.pc_wallpapers.lock().unwrap();
+            let saved = self.store.get().pcs.iter().any(|pc| pc.id == pc_id);
+            update_saved_wallpaper(&mut map, &self.pc_wallpaper_seq, &self.files_dir, pc_id, saved, bytes)
         };
         if changed {
             self.pc_wallpapers_epoch.send_modify(|count| *count += 1);
@@ -488,6 +474,30 @@ impl Core {
     }
 }
 
+/// Called with the cache locked, after reading the current saved PCs under the same lock.
+fn update_saved_wallpaper(
+    map: &mut HashMap<String, (u64, Arc<Vec<u8>>)>, seq: &AtomicU64, files: &std::path::Path,
+    pc_id: &str, saved: bool, bytes: Option<Vec<u8>>,
+) -> bool {
+    if !saved || !safe_pc_id(pc_id) {
+        return false;
+    }
+    match bytes {
+        Some(bytes) => {
+            if map.get(pc_id).is_some_and(|(_, existing)| existing.as_slice() == bytes.as_slice()) {
+                return false;
+            }
+            let _ = save_pc_wallpaper_file(files, pc_id, &bytes);
+            map.insert(pc_id.to_owned(), (seq.fetch_add(1, Ordering::Relaxed) + 1, Arc::new(bytes)));
+            true
+        }
+        None => {
+            let _ = std::fs::remove_file(pc_wallpapers_dir(files).join(format!("{pc_id}.img")));
+            map.remove(pc_id).is_some()
+        }
+    }
+}
+
 fn safe_pc_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
@@ -529,7 +539,7 @@ fn prune_pc_wallpaper_files(files_dir: &std::path::Path, saved_ids: &[String]) -
     let mut pruned = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".img")) else { continue };
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".img").or_else(|| s.strip_suffix(".img.tmp"))) else { continue };
         if !saved_ids.iter().any(|saved| saved == id) {
             pruned |= std::fs::remove_file(entry.path()).is_ok();
         }
@@ -540,6 +550,22 @@ fn prune_pc_wallpaper_files(files_dir: &std::path::Path, saved_ids: &[String]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_wallpaper_after_forget_cannot_recreate_cache() {
+        let root = std::env::temp_dir().join(format!("lumen-forget-wallpaper-{}", std::process::id()));
+        let mut map = HashMap::new();
+        let seq = AtomicU64::new(0);
+        assert!(update_saved_wallpaper(&mut map, &seq, &root, "pc", true, Some(vec![1])));
+        let dir = pc_wallpapers_dir(&root);
+        std::fs::write(dir.join("pc.img.tmp"), b"unfinished").unwrap();
+        map.clear();
+        assert!(prune_pc_wallpaper_files(&root, &[]));
+        assert!(!update_saved_wallpaper(&mut map, &seq, &root, "pc", false, Some(vec![2])));
+        assert!(map.is_empty());
+        assert!(!dir.join("pc.img").exists() && !dir.join("pc.img.tmp").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn saves_loads_and_prunes_pc_wallpapers() {

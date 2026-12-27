@@ -87,7 +87,10 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. Android 13 and later let an app
   read it only with access to all files, so Lumen asks for that; PCs still see no files unless All files is on too.
 - A linked Windows PC sends its desktop wallpaper (resized to a small JPEG) to phones that list `wallpaper` in `hello`. The phone
-  keeps the last wallpaper of each saved PC on disk and removes it when that PC is forgotten.
+  keeps the last wallpaper of each saved PC on disk and removes it when that PC is forgotten. This also applies over Remote Link
+  when it is on for that pair. For a live wallpaper, only recognized renderer windows attached directly to the Windows desktop
+  are used. If none qualifies, Lumen uses the selected Wallpaper Engine project’s own preview, the Windows wallpaper file,
+  or the desktop background colour. It does not use a screenshot of the desktop or a widget window.
 - The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
   notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
   include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
