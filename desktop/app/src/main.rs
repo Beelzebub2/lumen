@@ -409,7 +409,7 @@ impl App {
         let contents = self.menu_contents();
         let says = |note: &notes::Note| if note.body.is_empty() { note.title.clone() } else { format!("{}: {}", note.title, note.body) };
         tray::Listed {
-            phones: contents.phones.into_iter().map(|(phone, _)| phone).filter(|phone| phone.here).collect(),
+            phones: contents.phones.into_iter().filter(|phone| phone.here).collect(),
             notes: contents.notes.iter().map(|note| (note.phone.clone(), note.key.clone(), says(note))).collect(),
             quiet: contents.notifications.then_some(contents.quiet),
         }
