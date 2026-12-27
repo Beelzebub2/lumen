@@ -164,6 +164,31 @@ unsafe impl Send for Border {}
 unsafe impl Sync for Border {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Brush(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(Brush, windows_core::IUnknown, windows_core::IInspectable);
+windows_core::imp::required_hierarchy!(Brush, DependencyObject);
+impl windows_core::RuntimeType for Brush {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IBrush>();
+}
+unsafe impl windows_core::Interface for Brush {
+    type Vtable = <IBrush as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IBrush as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for Brush {
+    type Target = IBrush;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for Brush {
+    const NAME: &'static str = "Windows.UI.Xaml.Media.Brush";
+}
+unsafe impl Send for Brush {}
+unsafe impl Sync for Brush {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ButtonBase(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     ButtonBase,
@@ -762,6 +787,28 @@ windows_core::imp::define_winrt_interface!(
     0x797c4539_45bd_4633_a044_bfb02ef5170f
 );
 impl IBorder {
+    pub fn Background(&self) -> windows_core::Result<Brush> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Background)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SetBackground<P0>(&self, value: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<Brush>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetBackground)(
+                windows_core::Interface::as_raw(self),
+                value.param().abi(),
+            )
+            .ok()
+        }
+    }
     pub fn Child(&self) -> windows_core::Result<UIElement> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -792,8 +839,14 @@ pub struct IBorder_Vtbl {
     SetBorderBrush: usize,
     BorderThickness: usize,
     SetBorderThickness: usize,
-    Background: usize,
-    SetBackground: usize,
+    pub Background: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetBackground: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     CornerRadius: usize,
     SetCornerRadius: usize,
     Padding: usize,
@@ -806,6 +859,15 @@ pub struct IBorder_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IBrush,
+    IBrush_Vtbl,
+    0x8806a321_1e06_422c_a1cc_01696559e021
+);
+#[repr(C)]
+pub struct IBrush_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
     IButtonBase,
@@ -1327,6 +1389,47 @@ pub struct IImage_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IImageBrush,
+    IImageBrush_Vtbl,
+    0x9fd11377_c12a_4493_bf7d_f3a8ad74b554
+);
+impl IImageBrush {
+    pub fn ImageSource(&self) -> windows_core::Result<ImageSource> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ImageSource)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SetImageSource<P0>(&self, value: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<ImageSource>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetImageSource)(
+                windows_core::Interface::as_raw(self),
+                value.param().abi(),
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+pub struct IImageBrush_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ImageSource: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetImageSource: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IImageSource,
     IImageSource_Vtbl,
     0x737ef309_ea41_4d96_a71c_98e98efcab07
@@ -1480,6 +1583,15 @@ pub struct ITextBlock_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITileBrush,
+    ITileBrush_Vtbl,
+    0xc201cf06_cd84_48a5_9607_664d7361cd61
+);
+#[repr(C)]
+pub struct ITileBrush_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
     IUIElement,
@@ -1780,6 +1892,35 @@ unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageBrush(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    ImageBrush,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(ImageBrush, TileBrush, Brush, DependencyObject);
+impl windows_core::RuntimeType for ImageBrush {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IImageBrush>();
+}
+unsafe impl windows_core::Interface for ImageBrush {
+    type Vtable = <IImageBrush as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IImageBrush as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for ImageBrush {
+    type Target = IImageBrush;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for ImageBrush {
+    const NAME: &'static str = "Windows.UI.Xaml.Media.ImageBrush";
+}
+unsafe impl Send for ImageBrush {}
+unsafe impl Sync for ImageBrush {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageSource(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     ImageSource,
@@ -1963,6 +2104,35 @@ impl windows_core::RuntimeName for TextBlock {
 }
 unsafe impl Send for TextBlock {}
 unsafe impl Sync for TextBlock {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TileBrush(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    TileBrush,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(TileBrush, Brush, DependencyObject);
+impl windows_core::RuntimeType for TileBrush {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ITileBrush>();
+}
+unsafe impl windows_core::Interface for TileBrush {
+    type Vtable = <ITileBrush as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ITileBrush as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for TileBrush {
+    type Target = ITileBrush;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for TileBrush {
+    const NAME: &'static str = "Windows.UI.Xaml.Media.TileBrush";
+}
+unsafe impl Send for TileBrush {}
+unsafe impl Sync for TileBrush {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UIElement(windows_core::IUnknown);

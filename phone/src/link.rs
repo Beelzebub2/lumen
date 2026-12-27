@@ -582,6 +582,12 @@ impl Link<'_> {
                 }
             }
             Message::Media(media) if self.can.contains(features::MEDIA) => self.know(core, |linked| linked.media = media),
+            Message::Wallpaper { picture } => {
+                let bytes = picture.as_deref().and_then(lumen_link::message::shown_file);
+                if picture.is_none() || bytes.is_some() {
+                    core.set_pc_wallpaper(&self.pc, bytes);
+                }
+            }
             Message::MediaDo { player, action, at } if settings.media => {
                 let action = match action {
                     MediaAction::Play => "play",

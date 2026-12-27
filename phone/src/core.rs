@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use lumen_link::message::{Call, Command, Media, Offered};
@@ -25,6 +26,7 @@ static CORE: OnceLock<Core> = OnceLock::new();
 
 pub struct Core {
     pub store: Store,
+    pub files_dir: PathBuf,
     pub guard: PinGuard,
     pub runtime: Runtime,
     /// How this phone calls itself: its Android device name.
@@ -56,6 +58,10 @@ pub struct Core {
     look_epoch: watch::Sender<u64>,
     /// Counts when the person opens Lumen, so links whose PC left without a word don't look alive.
     looked_at_epoch: watch::Sender<u64>,
+    /// Cached desktop wallpaper bytes for each saved PC: `pc_id -> (sequence, jpeg/png bytes)`.
+    pc_wallpapers: Mutex<HashMap<String, (u64, Arc<Vec<u8>>)>>,
+    pc_wallpaper_seq: AtomicU64,
+    pc_wallpapers_epoch: watch::Sender<u64>,
     listeners: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
     addresses: Mutex<(Option<Instant>, Vec<Ipv4Addr>)>,
 }
@@ -203,8 +209,11 @@ pub fn start(files: PathBuf, name: String) {
     };
     let store = Store::open(&files);
     store.import(|| crate::jvm::call_string("oldSettings", "()Ljava/lang/String;", &[]));
+    let saved_ids: Vec<String> = store.get().pcs.iter().map(|pc| pc.id.clone()).collect();
+    let (loaded_wallpapers, next_seq) = load_pc_wallpapers(&files, &saved_ids);
     let core = Core {
         store,
+        files_dir: files,
         guard: PinGuard::default(),
         runtime,
         name,
@@ -223,6 +232,9 @@ pub fn start(files: PathBuf, name: String) {
         network_epoch: watch::channel(0).0,
         look_epoch: watch::channel(0).0,
         looked_at_epoch: watch::channel(0).0,
+        pc_wallpapers: Mutex::new(loaded_wallpapers),
+        pc_wallpaper_seq: AtomicU64::new(next_seq),
+        pc_wallpapers_epoch: watch::channel(0).0,
         listeners: Mutex::new(Vec::new()),
         addresses: Mutex::new((None, Vec::new())),
     };
@@ -321,6 +333,17 @@ impl Core {
             state.unproven.retain(|one| one.may_wait(&settings));
         });
         self.settings_changed.send_modify(|count| *count += 1);
+        let removed = {
+            // Pair membership, the map and its files must agree even if an old link is still draining.
+            let mut map = self.pc_wallpapers.lock().unwrap();
+            let saved_ids: Vec<String> = self.store.get().pcs.into_iter().map(|pc| pc.id).collect();
+            let before = map.len();
+            map.retain(|id, _| saved_ids.contains(id));
+            prune_pc_wallpaper_files(&self.files_dir, &saved_ids) || map.len() != before
+        };
+        if removed {
+            self.pc_wallpapers_epoch.send_modify(|count| *count += 1);
+        }
         crate::control::refresh(self);
         crate::link::sync_service(self);
         crate::shelf::watch(&settings);
@@ -349,10 +372,32 @@ impl Core {
 
     pub fn look_changed(&self) {
         self.look_epoch.send_modify(|count| *count += 1);
+        self.notify();
     }
 
     pub fn watch_looked_at(&self) -> watch::Receiver<u64> {
         self.looked_at_epoch.subscribe()
+    }
+
+    pub fn watch_pc_wallpapers(&self) -> watch::Receiver<u64> {
+        self.pc_wallpapers_epoch.subscribe()
+    }
+
+    pub fn pc_wallpapers(&self) -> HashMap<String, (u64, Arc<Vec<u8>>)> {
+        self.pc_wallpapers.lock().unwrap().clone()
+    }
+
+    /// Saves or clears a linked PC's desktop wallpaper in memory and on disk.
+    pub fn set_pc_wallpaper(&self, pc_id: &str, bytes: Option<Vec<u8>>) {
+        let changed = {
+            let mut map = self.pc_wallpapers.lock().unwrap();
+            let saved = self.store.get().pcs.iter().any(|pc| pc.id == pc_id);
+            update_saved_wallpaper(&mut map, &self.pc_wallpaper_seq, &self.files_dir, pc_id, saved, bytes)
+        };
+        if changed {
+            self.pc_wallpapers_epoch.send_modify(|count| *count += 1);
+            self.notify();
+        }
     }
 
     /// The person looks at Lumen now.
@@ -426,5 +471,116 @@ impl Core {
             info["port"] = serde_json::json!(port);
         }
         info.to_string()
+    }
+}
+
+/// Called with the cache locked, after reading the current saved PCs under the same lock.
+fn update_saved_wallpaper(
+    map: &mut HashMap<String, (u64, Arc<Vec<u8>>)>, seq: &AtomicU64, files: &std::path::Path,
+    pc_id: &str, saved: bool, bytes: Option<Vec<u8>>,
+) -> bool {
+    if !saved || !safe_pc_id(pc_id) {
+        return false;
+    }
+    match bytes {
+        Some(bytes) => {
+            if map.get(pc_id).is_some_and(|(_, existing)| existing.as_slice() == bytes.as_slice()) {
+                return false;
+            }
+            let _ = save_pc_wallpaper_file(files, pc_id, &bytes);
+            map.insert(pc_id.to_owned(), (seq.fetch_add(1, Ordering::Relaxed) + 1, Arc::new(bytes)));
+            true
+        }
+        None => {
+            let _ = std::fs::remove_file(pc_wallpapers_dir(files).join(format!("{pc_id}.img")));
+            map.remove(pc_id).is_some()
+        }
+    }
+}
+
+fn safe_pc_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn pc_wallpapers_dir(files_dir: &std::path::Path) -> PathBuf {
+    files_dir.join("pc-wallpapers")
+}
+
+fn save_pc_wallpaper_file(files_dir: &std::path::Path, pc_id: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = pc_wallpapers_dir(files_dir);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{pc_id}.img"));
+    let tmp = dir.join(format!("{pc_id}.img.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)
+}
+
+fn load_pc_wallpapers(files_dir: &std::path::Path, saved_ids: &[String]) -> (HashMap<String, (u64, Arc<Vec<u8>>)>, u64) {
+    let dir = pc_wallpapers_dir(files_dir);
+    let mut map = HashMap::new();
+    let mut seq = 0u64;
+    for id in saved_ids {
+        if !safe_pc_id(id) {
+            continue;
+        }
+        let path = dir.join(format!("{id}.img"));
+        if let Ok(bytes) = std::fs::read(&path) {
+            if bytes.len() <= lumen_link::MAX_SHOWN && lumen_link::message::is_picture(&bytes) {
+                seq += 1;
+                map.insert(id.clone(), (seq, Arc::new(bytes)));
+            }
+        }
+    }
+    (map, seq)
+}
+
+fn prune_pc_wallpaper_files(files_dir: &std::path::Path, saved_ids: &[String]) -> bool {
+    let Ok(entries) = std::fs::read_dir(pc_wallpapers_dir(files_dir)) else { return false };
+    let mut pruned = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".img").or_else(|| s.strip_suffix(".img.tmp"))) else { continue };
+        if !saved_ids.iter().any(|saved| saved == id) {
+            pruned |= std::fs::remove_file(entry.path()).is_ok();
+        }
+    }
+    pruned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_wallpaper_after_forget_cannot_recreate_cache() {
+        let root = std::env::temp_dir().join(format!("lumen-forget-wallpaper-{}", std::process::id()));
+        let mut map = HashMap::new();
+        let seq = AtomicU64::new(0);
+        assert!(update_saved_wallpaper(&mut map, &seq, &root, "pc", true, Some(vec![1])));
+        let dir = pc_wallpapers_dir(&root);
+        std::fs::write(dir.join("pc.img.tmp"), b"unfinished").unwrap();
+        map.clear();
+        assert!(prune_pc_wallpaper_files(&root, &[]));
+        assert!(!update_saved_wallpaper(&mut map, &seq, &root, "pc", false, Some(vec![2])));
+        assert!(map.is_empty());
+        assert!(!dir.join("pc.img").exists() && !dir.join("pc.img.tmp").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saves_loads_and_prunes_pc_wallpapers() {
+        let root = std::env::temp_dir().join(format!("lumen-pc-wp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let jpeg = b"\xff\xd8\xff\xe0test-jpeg";
+        save_pc_wallpaper_file(&root, "pc-one", jpeg).unwrap();
+        save_pc_wallpaper_file(&root, "pc-two", jpeg).unwrap();
+        let (loaded, seq) = load_pc_wallpapers(&root, &["pc-one".into(), "pc-two".into()]);
+        assert_eq!(seq, 2);
+        assert_eq!(loaded["pc-one"].1.as_slice(), jpeg);
+        assert!(prune_pc_wallpaper_files(&root, &["pc-one".into()]));
+        let (after, _) = load_pc_wallpapers(&root, &["pc-one".into(), "pc-two".into()]);
+        assert!(after.contains_key("pc-one") && !after.contains_key("pc-two"));
+        assert!(!safe_pc_id("../escape"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

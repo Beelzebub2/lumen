@@ -1081,6 +1081,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2256,6 +2262,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gio-sys"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2924,6 +2940,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "moxcms",
  "num-traits",
  "png",
@@ -3318,7 +3336,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumen-desktop"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "arboard",
  "ashpd",
@@ -3366,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-kit"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -3383,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-link"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -3406,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-phone"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -3453,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-setup"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "brotli",
  "egui",
@@ -3469,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "lumen-start"
-version = "1.13.0"
+version = "1.14.0"
 dependencies = [
  "serde",
  "serde_json",

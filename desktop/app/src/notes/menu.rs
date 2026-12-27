@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, CornerRadius, CursorIcon, Id, Key, Pos2, Rect, Role, Sense, Stroke, Ui, WidgetInfo};
-use lumen_kit::ui::device::Device;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
@@ -18,12 +17,16 @@ use super::cards::{panel, EDGE, MARGIN};
 use super::face::{Draft, Face, Touch, ROW};
 use super::{place, Note};
 use crate::events::ToastEvent;
+use crate::scene::{looks, SMALL_WALLPAPER};
 use crate::shared::Shared;
 use crate::start::message::{Phone, Screen, Speaker};
+use crate::store::Settings;
+use crate::sync::link::State as LinkState;
 use crate::ui::icons::{self, Icon};
 use crate::ui::shell::{brand_mark, Shell};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, mix, IconLook, Kind, Look};
+use crate::window::parts::Textures;
 
 const WIDTH: f32 = 356.0;
 /// The tallest it gets, however large the screen is.
@@ -38,7 +41,7 @@ const OPEN: f32 = 0.18;
 #[derive(Default)]
 pub struct Contents {
     /// Saved phones, those that can be reached first.
-    pub phones: Vec<(Phone, Device)>,
+    pub phones: Vec<Phone>,
     /// What goes on on them now.
     pub live: Vec<Note>,
     pub notes: Vec<Note>,
@@ -72,6 +75,7 @@ impl Pick {
 pub struct Menu {
     shared: Arc<Shared>,
     shell: Option<Shell>,
+    wallpapers: Textures,
     contents: Contents,
     /// The notification that shows all of itself.
     unfolded: Option<(String, String)>,
@@ -89,9 +93,11 @@ pub struct Menu {
 
 impl Menu {
     pub fn new(shared: Arc<Shared>) -> Menu {
+        let wallpapers = Textures::new(Arc::clone(&shared));
         Menu {
             shared,
             shell: None,
+            wallpapers,
             contents: Contents::default(),
             unfolded: None,
             draft: None,
@@ -156,7 +162,11 @@ impl Menu {
     /// Something it shows has changed.
     pub fn set(&mut self, contents: Contents) {
         self.contents = contents;
-        if let Some(shell) = &self.shell {
+        self.redraw();
+    }
+
+    pub fn redraw(&self) {
+        if let Some(shell) = self.shell.as_ref().filter(|shell| !shell.hidden) {
             shell.redraw();
         }
     }
@@ -212,7 +222,8 @@ impl Menu {
 
     /// Draws it once. The second value says that it should close without anything having been picked.
     fn run(&mut self) -> (Option<Pick>, bool) {
-        let Menu { shell: Some(shell), contents, unfolded, draft, opened, below, height, room, .. } = self else { return (None, false) };
+        let Menu { shared, shell: Some(shell), wallpapers, contents, unfolded, draft, opened, below, height, room, .. } = self else { return (None, false) };
+        let settings = shared.store.get();
         let clear = shell.is_see_through();
         let margin = if clear { MARGIN } else { 0.0 };
         let (below, room, known) = (*below, *room, *height);
@@ -222,6 +233,7 @@ impl Menu {
         };
         let (mut pick, mut close, mut tall) = (None, false, known);
         shell.draw(None, |ui| {
+            wallpapers.begin(ui);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             // Follows its contents smoothly while it is open, and starts at the right height.
             let fresh = come < 1.0;
@@ -234,7 +246,7 @@ impl Menu {
             panel(ui, rect, clear);
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             inner.set_clip_rect(rect.shrink(1.0));
-            let mut drawing = Drawing { contents, unfolded, draft, pick: None };
+            let mut drawing = Drawing { shared, settings: &settings, wallpapers, contents, unfolded, draft, pick: None };
             tall = drawing.all(&mut inner, rect, room);
             pick = drawing.pick.or(pick.take());
             if fresh {
@@ -250,6 +262,9 @@ impl Menu {
 
 /// The menu while it is drawn.
 struct Drawing<'a> {
+    shared: &'a Shared,
+    settings: &'a Settings,
+    wallpapers: &'a mut Textures,
     contents: &'a Contents,
     unfolded: &'a mut Option<(String, String)>,
     draft: &'a mut Option<(String, String, Draft)>,
@@ -316,18 +331,22 @@ impl Drawing<'_> {
             ui.painter().text(pos2(row.min.x + 16.0, row.min.y + 42.0), Align2::LEFT_CENTER, "Open Lumen to add one.", theme::regular(12.5), FAINT);
             return;
         }
-        for (index, (phone, device)) in contents.phones.iter().enumerate() {
+        for (index, phone) in contents.phones.iter().enumerate() {
             if index > 0 {
                 separator(ui);
             }
-            self.phone(ui, phone, device);
+            self.phone(ui, phone);
         }
     }
 
-    fn phone(&mut self, ui: &mut Ui, phone: &Phone, device: &Device) {
+    fn phone(&mut self, ui: &mut Ui, phone: &Phone) {
         let row = room(ui, if phone.here { 72.0 } else { 54.0 });
         let slot = Rect::from_min_size(row.min + vec2(16.0, 9.0), vec2(28.0, row.height() - 18.0));
         // Lit while it is there, as in Lumen's window.
+        let saved = self.settings.phones.get(&phone.id);
+        let here = self.shared.links.get(&phone.id).is_some_and(|link| link.state == LinkState::Linked && !link.remote);
+        let wallpaper = saved.and_then(|saved| self.wallpapers.wallpaper(ui, &phone.id, saved, here, SMALL_WALLPAPER));
+        let device = looks(saved, &phone.name).with_picture(wallpaper);
         device.draw(ui.painter(), slot, if phone.here || phone.screen != Screen::Off { 1.0 } else { 0.0 });
         let left = slot.max.x + 14.0;
         let mut right = row.max.x - 16.0;

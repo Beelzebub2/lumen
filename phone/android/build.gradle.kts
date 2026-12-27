@@ -23,8 +23,8 @@ android {
         applicationId = "dev.lumen.screencast"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 16
-        versionName = "1.13.0"
+        versionCode = 17
+        versionName = "1.14.0"
     }
 
     signingConfigs {

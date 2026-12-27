@@ -4,7 +4,7 @@ Lumen has no analytics. The apps and the website count nothing, report no crashe
 
 ## What Lumen sends by itself
 
-- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address and the app's version, for example `Lumen-Desktop/1.13.0`.
+- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address and the app's version, for example `Lumen-Desktop/1.14.0`.
 - **On your own network, so that your devices find each other.** A phone with **Link** on or a shared screen announces its name and a random ID there. The PC only asks who is there.
 
 Nothing else leaves your devices unless you turn on Remote Link.
@@ -32,6 +32,7 @@ On the phone:
 
 - Your settings, the PIN, and the saved PCs with their keys, in one file that a key in Android's Keystore protects. Android's backups leave it out.
 - The last four pictures that PCs copied to it, in the cache, because Android's clipboard holds only their address.
+- The last desktop wallpaper of each saved PC, removed when you forget that PC.
 - Files you send to it, in its Downloads.
 
 On the PC:

@@ -27,6 +27,8 @@ pub fn draw(ui: &mut Ui, area: Rect, sideways: bool, nav: &mut Nav, view: &View,
     let page = column(area.min.x, area.width());
     let screen = ui.ctx().content_rect();
     let sky = view.look.as_ref().map_or_else(Sky::default, |look| Sky::of(&look.colors));
+    let picture = nav.wallpaper(ui, view);
+    let pc_picture = primary_pc(view).and_then(|id| nav.pc_wallpaper(ui, view, id));
 
     if sideways {
         // Held sideways there is room for the picture next to the tiles, not above them.
@@ -38,7 +40,7 @@ pub fn draw(ui: &mut Ui, area: Rect, sideways: bool, nav: &mut Nav, view: &View,
         let title = Page { left: half.min.x, width: half.width(), sizes: page.sizes };
         let words = headline(view).lay_out(ui, &title);
         let stage = Rect::from_min_max(pos2(half.min.x, half.min.y + BAR), pos2(half.max.x, half.max.y - 28.0 - words.height));
-        scene::draw(ui, fit(stage), &light(ui, 0.0), view);
+        scene::draw(ui, fit(stage), &light(ui, 0.0), view, picture, pc_picture);
         let at = pos2(half.min.x, half.max.y - 20.0 - words.height);
         words.paint(ui, at);
         let cards = Page { left: half.max.x + 32.0, width: (left + width - half.max.x - 32.0).min(super::COLUMN), sizes: page.sizes };
@@ -66,7 +68,7 @@ pub fn draw(ui: &mut Ui, area: Rect, sideways: bool, nav: &mut Nav, view: &View,
         let scrolled = egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), stage), Sense::hover());
-            scene::draw(ui, Rect::from_min_size(pos2(page.left, space.min.y), vec2(page.width, stage)), &light(ui, space.min.y), view);
+            scene::draw(ui, Rect::from_min_size(pos2(page.left, space.min.y), vec2(page.width, stage)), &light(ui, space.min.y), view, picture, pc_picture);
             ui.add_space(20.0);
             let words = headline(view).lay_out(ui, &page);
             let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), words.height), Sense::hover());
@@ -93,6 +95,26 @@ fn name(ui: &Ui, left: f32, top: f32) {
     brand::brand_mark(ui, mark);
     let text = theme::headline(ui.painter(), "Lumen", 19.0, theme::TEXT, 200.0);
     ui.painter().galley(pos2(mark.max.x + 10.0, mark.center().y - text.size().y / 2.0), text, theme::TEXT);
+}
+
+/// Which PC's wallpaper the monitor in the home scene shows.
+fn primary_pc(view: &View) -> Option<&str> {
+    if view.sharing {
+        for viewer in &view.viewers {
+            if let Some(pc) = view.linked.iter().find(|pc| pc.name == *viewer) {
+                return Some(&pc.id);
+            }
+            if let Some(pc) = view.settings.pcs.iter().find(|pc| pc.name == *viewer) {
+                return Some(&pc.id);
+            }
+        }
+    }
+    view.linked
+        .iter()
+        .find(|pc| view.pc_wallpapers.contains_key(&pc.id))
+        .or_else(|| view.linked.first())
+        .map(|pc| pc.id.as_str())
+        .or_else(|| view.settings.pcs.iter().max_by_key(|pc| pc.last_seen_at.max(pc.added_at)).map(|pc| pc.id.as_str()))
 }
 
 /// The middle of `stage`, no taller than the picture looks good.
@@ -665,5 +687,23 @@ mod tests {
         assert_eq!(clipboard_state(&view), "Text and pictures");
         view.settings.link = false;
         assert_eq!((notifications_state(&view).as_str(), clipboard_state(&view)), ("Off", "Off"));
+    }
+
+    #[test]
+    fn picks_primary_pc_for_monitor_wallpaper() {
+        let mut view = view(&["Old", "New"], &["Old"]);
+        view.settings.pcs[0].last_seen_at = 10;
+        view.settings.pcs[1].last_seen_at = 20;
+        assert_eq!(primary_pc(&view), Some("old"));
+        view.linked.push(Linked { id: "new".into(), name: "New".into(), plays: true, away: false, remote: false, screen: false, player: None });
+        let px = std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE));
+        view.pc_wallpapers.insert("new".into(), (1, px));
+        assert_eq!(primary_pc(&view), Some("new"));
+        view.sharing = true;
+        view.viewers = vec!["Old".into()];
+        assert_eq!(primary_pc(&view), Some("old"));
+        view.linked.clear();
+        view.sharing = false;
+        assert_eq!(primary_pc(&view), Some("new"));
     }
 }

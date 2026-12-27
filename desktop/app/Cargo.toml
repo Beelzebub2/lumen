@@ -1,6 +1,6 @@
 [package]
 name = "lumen-desktop"
-version = "1.13.0"
+version = "1.14.0"
 description = "Finds Lumen phones on your network and shows their screens in their own windows"
 license = "GPL-3.0-only"
 edition = "2021"
@@ -31,7 +31,7 @@ png = "0.18"
 # When something was, on this PC's clock.
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # Pictures in notifications, and the small ones of a phone's photos; on Linux, copied pictures too.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 
 # The phone's own side of the data connection, to test this side against.
 [dev-dependencies]
@@ -84,6 +84,8 @@ windows = { version = "0.62", features = [
   "Win32_System_RemoteDesktop",
   "Win32_System_StationsAndDesktops",
   "Win32_System_LibraryLoader",
+  "Win32_Storage_Xps",
+  "Win32_System_Diagnostics_ToolHelp",
   "UI_Notifications",
   "Data_Xml_Dom",
   "Foundation_Collections",

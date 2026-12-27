@@ -12,8 +12,9 @@ mod update;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use egui::{pos2, vec2, Align2, ColorImage, CornerRadius, Id, Rect, Role, Sense, TextureHandle, Ui, UiBuilder, WidgetInfo};
+use egui::{pos2, vec2, Align2, ColorImage, CornerRadius, Id, Rect, Role, Sense, TextureHandle, TextureOptions, Ui, UiBuilder, WidgetInfo};
 use lumen_kit::ui::ago;
+use lumen_kit::ui::device::Picture;
 use lumen_kit::ui::form::{Card, Page, Sizes};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::theme;
@@ -112,6 +113,10 @@ pub struct Nav {
     confirm_forget_all: bool,
     /// The app icons drawn so far on the page that lists apps, by package name.
     icons: HashMap<String, TextureHandle>,
+    /// This phone's own wallpaper texture, keyed by Android's wallpaper ID.
+    wallpaper: Option<(u32, TextureHandle)>,
+    /// Linked PCs' desktop wallpaper textures, keyed by PC ID and version.
+    pc_wallpapers: HashMap<String, (u64, TextureHandle)>,
     /// What shows of looking for a newer Lumen.
     update: Flow<News>,
 }
@@ -125,12 +130,44 @@ impl Default for Nav {
             opened_pc: None,
             confirm_forget_all: false,
             icons: HashMap::new(),
+            wallpaper: None,
+            pc_wallpapers: HashMap::new(),
             update: Flow::default(),
         }
     }
 }
 
 impl Nav {
+    pub(super) fn pc_wallpaper(&mut self, ui: &Ui, view: &View, pc: &str) -> Option<Picture> {
+        self.pc_wallpapers.retain(|id, (version, _)| view.pc_wallpapers.get(id).is_some_and(|(current, _)| current == version));
+        let (version, image) = view.pc_wallpapers.get(pc)?;
+        let entry = self.pc_wallpapers.entry(pc.to_string()).or_insert_with(|| {
+            let texture = ui.ctx().load_texture(format!("pc-wp-{pc}"), image.clone(), TextureOptions::LINEAR);
+            (*version, texture)
+        });
+        let shows = Id::unique(("pc-wallpaper", pc, *version));
+        let there = theme::ease(ui.ctx().animate_bool_with_time(shows, true, theme::motion(0.5)));
+        Some(Picture { texture: entry.1.id(), size: entry.1.resolution_vec2(), there })
+    }
+    pub(super) fn wallpaper(&mut self, ui: &Ui, view: &View) -> Option<Picture> {
+        let shown = view.look.as_ref().and_then(|look| look.wallpaper);
+        if self.wallpaper.as_ref().is_some_and(|(id, _)| Some(*id) != shown) {
+            self.wallpaper = None;
+        }
+        let id = shown?;
+        if self.wallpaper.is_none() {
+            if let Some((loaded, image)) = &view.wallpaper {
+                if *loaded == id {
+                    let texture = ui.ctx().load_texture("wallpaper", image.clone(), TextureOptions::LINEAR);
+                    self.wallpaper = Some((id, texture));
+                }
+            }
+        }
+        let texture = self.wallpaper.as_ref().map(|(_, texture)| texture);
+        let shows = Id::unique(("phone-wallpaper", id));
+        let there = theme::ease(ui.ctx().animate_bool_with_time(shows, texture.is_some(), theme::motion(0.5)));
+        texture.map(|texture| Picture { texture: texture.id(), size: texture.resolution_vec2(), there })
+    }
     pub fn screen(&self) -> Screen {
         *self.stack.last().unwrap_or(&Screen::Home)
     }
@@ -356,6 +393,10 @@ pub struct View {
     pub status: Option<Status>,
     /// What this phone looks like, for the picture of it.
     pub look: Option<Shape>,
+    /// This phone's own wallpaper pixels, keyed by Android's wallpaper ID.
+    pub wallpaper: Option<(u32, Arc<ColorImage>)>,
+    /// Linked PCs' desktop wallpaper pixels, keyed by PC ID and version.
+    pub pc_wallpapers: HashMap<String, (u64, Arc<ColorImage>)>,
     /// Whether Android lets Lumen read notifications.
     pub notification_access: bool,
     /// Read access to the chosen Screenshots folder.
@@ -568,7 +609,7 @@ type Choice<'a> = (Option<&'a Icon>, &'a str, Kind);
 /// A row that tells what is going on, with what the person can do about it in buttons under the text. Returns where
 /// the text is, and the button that was pressed.
 fn entry(ui: &mut Ui, card: &mut Card, id: &str, icon: (&'static Icon, bool), title: &str, detail: &str, buttons: &[Choice]) -> (Rect, Option<usize>) {
-    entry_beside(ui, card, id, icon, title, detail, buttons, 0.0)
+    entry_beside(ui, card, id, Some(icon), title, detail, buttons, 0.0)
 }
 
 /// An [`entry`] with `room` kept free on the right of its text.
@@ -577,7 +618,7 @@ fn entry_beside(
     ui: &mut Ui,
     card: &mut Card,
     id: &str,
-    (icon, lit): (&'static Icon, bool),
+    icon: Option<(&'static Icon, bool)>,
     title: &str,
     detail: &str,
     buttons: &[Choice],
@@ -585,7 +626,10 @@ fn entry_beside(
 ) -> (Rect, Option<usize>) {
     const TALL: f32 = 48.0;
     let sizes = Sizes::TOUCH;
-    card.icon(icon, lit);
+    match icon {
+        Some((icon, lit)) => card.icon(icon, lit),
+        None => card.space(),
+    };
     let (title, detail, height) = card.texts(ui, title, detail, room, true);
     let text = (height + sizes.above_below).max(76.0);
     let row = card.row(ui, if buttons.is_empty() { text } else { text + TALL + sizes.side - 4.0 });
@@ -622,9 +666,43 @@ fn spaced_pin(pin: &str) -> String {
     }
 }
 
+/// Decodes `width (be u32) | height (be u32) | premultiplied RGBA` bytes returned by Android.
+pub fn decode_rgba(bytes: &[u8]) -> Option<ColorImage> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let height = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    let expected = width.checked_mul(height)?.checked_mul(4)?;
+    if bytes.len() - 8 != expected {
+        return None;
+    }
+    Some(ColorImage::from_rgba_premultiplied([width, height], &bytes[8..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_wallpaper_rgba_and_rejects_bad_headers() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 10, 20, 30, 255]);
+        let image = decode_rgba(&bytes).expect("valid 2x2 RGBA");
+        assert_eq!(image.resolution(), [2, 2]);
+        assert_eq!(image.pixels()[0].to_array(), [255, 0, 0, 255]);
+        assert_eq!(image.pixels()[3].to_array(), [10, 20, 30, 255]);
+        assert!(decode_rgba(&bytes[..7]).is_none());
+        assert!(decode_rgba(&bytes[..bytes.len() - 1]).is_none());
+        assert!(decode_rgba(&[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]).is_none());
+        let huge = [0, 0, 16, 1, 0, 0, 0, 1]; // 4097 x 1
+        assert!(decode_rgba(&huge).is_none());
+    }
 
     #[test]
     fn back_goes_from_a_tab_to_home() {

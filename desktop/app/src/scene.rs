@@ -9,6 +9,10 @@ use crate::ui::pulse;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets;
 
+/// How tall the wallpaper is asked for, for large phone previews and small list/menu rows.
+pub const WALLPAPER: u32 = 640;
+pub const SMALL_WALLPAPER: u32 = 128;
+
 /// The phone as it said it looks when it last linked, or as its name suggests.
 pub fn looks(saved: Option<&SavedPhone>, name: &str) -> Device {
     let look = saved.and_then(|saved| saved.look.as_ref());

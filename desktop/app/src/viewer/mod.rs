@@ -25,7 +25,7 @@ use crate::media::sound::{Output, Player};
 use crate::net::session::{self, AudioPacket, Command, End, Event, Media, Path, Refusal, Route, Stats, VideoFrame, Visit, Welcome};
 use crate::present::limits::HOME;
 use crate::present::{capture, Presenter};
-use crate::scene;
+use crate::scene::{self, WALLPAPER};
 use crate::shared::Shared;
 use crate::store::is_hex;
 use crate::sync::link::State as LinkState;
@@ -34,6 +34,7 @@ use crate::ui::pulse;
 use crate::ui::shell::{self, Shell, TitleAction, TitleBar};
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, IconLook, Kind, Look};
+use crate::window::parts::Textures;
 use crate::{system, UserEvent};
 use control::{Outgoing, Pointer};
 use decode::{Counters, Picture};
@@ -142,6 +143,7 @@ pub struct Viewer {
 
 struct State {
     shared: Arc<Shared>,
+    wallpapers: Textures,
     window_id: winit::window::WindowId,
     phone_id: String,
     address: String,
@@ -242,9 +244,11 @@ impl Viewer {
         first_size(&shell.window);
         let settings = shared.store.get();
         let key = settings.phones.get(&phone.id).map(|saved| saved.key.clone()).filter(|key| is_hex(key, 64));
+        let wallpapers = Textures::new(Arc::clone(&shared));
         let mut state = State {
             window_id: shell.window.id(),
             shared,
+            wallpapers,
             phone_id: phone.id.clone(),
             address: phone.address.clone(),
             name: phone.name.clone(),
@@ -319,6 +323,10 @@ impl Viewer {
     /// This PC is shown on the phone through this window.
     pub fn is_presenting(&self) -> bool {
         self.state.presenter.is_some()
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self.state.view, View::Live)
     }
 
     pub fn phone_id(&self) -> &str {
@@ -1324,7 +1332,7 @@ impl State {
 
     /// What the window shows while it has no picture: the phone in its own light, and `content` under it, which rises in
     /// when its view starts. The phone calls out while Lumen `looks` for it.
-    fn scene(&self, ui: &mut Ui, full: Rect, id: &str, looks: bool, content: impl FnOnce(&mut Ui, f32)) {
+    fn scene(&mut self, ui: &mut Ui, full: Rect, id: &str, looks: bool, content: impl FnOnce(&mut Ui, f32)) {
         const TALLEST: f32 = 780.0;
         let margin = if full.width() < 420.0 { 24.0 } else { 32.0 };
         let width = (full.width() - 2.0 * margin).min(380.0);
@@ -1339,7 +1347,12 @@ impl State {
             ui.ctx().request_repaint();
         }
 
-        let device = scene::looks(self.shared.store.get().phones.get(&self.phone_id), &self.name);
+        self.wallpapers.begin(ui);
+        let settings = self.shared.store.get();
+        let saved = settings.phones.get(&self.phone_id);
+        let here = self.shared.links.get(&self.phone_id).is_some_and(|link| link.state == LinkState::Linked && !link.remote);
+        let wallpaper = saved.and_then(|saved| self.wallpapers.wallpaper(ui, &self.phone_id, saved, here, WALLPAPER));
+        let device = scene::looks(saved, &self.name).with_picture(wallpaper);
         let lit = theme::ease(ui.ctx().animate_bool_with_time(Id::unique("scene-lit"), looks, theme::motion(0.6)));
         device.sky().paint(ui.painter(), Rect::from_min_max(full.min, pos2(full.max.x, (top + 90.0).min(full.max.y))), 0.55 + 0.45 * lit);
         let room = Rect::from_min_max(stage.min + vec2(0.0, 10.0), pos2(stage.max.x, top - 30.0));

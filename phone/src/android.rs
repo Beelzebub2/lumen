@@ -30,6 +30,8 @@ use crate::{apps, jvm};
 /// How long what Android said is trusted. It changes only in Android's settings, so it is asked again whenever
 /// Lumen comes back to the front, and at most this often while drawing.
 const ANDROID_CHECK: Duration = Duration::from_secs(2);
+/// How tall this phone's own wallpaper preview is loaded on the home screen.
+const WALLPAPER_SIDE: i32 = 640;
 
 /// What Android says about itself and Lumen.
 #[derive(Clone, Copy)]
@@ -137,6 +139,10 @@ fn android_main(app: AndroidApp) {
     }
     // Android's "Remove animations" sets the animator scale to 0: transitions then finish at once.
     lumen_kit::ui::theme::set_animations_on(jvm::call_bool("animationsOn", "()Z", &[]).unwrap_or(true));
+    let (wallpaper_tx, wallpaper_rx) = std::sync::mpsc::channel();
+    let (pc_wallpaper_tx, pc_wallpaper_rx) = std::sync::mpsc::channel();
+    let look_watch = crate::core::get().map(Core::watch_look);
+    let pc_wallpapers_watch = crate::core::get().map(Core::watch_pc_wallpapers);
     let mut phone = Phone {
         gl: None,
         view: None,
@@ -144,6 +150,16 @@ fn android_main(app: AndroidApp) {
         nav: Nav::default(),
         said: None,
         look: None,
+        look_watch,
+        wallpaper_asked: None,
+        wallpaper: None,
+        wallpaper_tx,
+        wallpaper_rx,
+        pc_wallpapers_watch,
+        pc_wallpaper_asked: std::collections::HashMap::new(),
+        pc_wallpapers: std::collections::HashMap::new(),
+        pc_wallpaper_tx,
+        pc_wallpaper_rx,
         lists_apps: false,
         started: Instant::now(),
         events: Vec::new(),
@@ -179,6 +195,16 @@ struct Phone {
     said: Option<Said>,
     /// What this phone looks like, asked again each time the window opens: the wallpaper may have changed.
     look: Option<Look>,
+    look_watch: Option<tokio::sync::watch::Receiver<u64>>,
+    wallpaper_asked: Option<u32>,
+    wallpaper: Option<(u32, Arc<egui::ColorImage>)>,
+    wallpaper_tx: std::sync::mpsc::Sender<(u32, Option<Arc<egui::ColorImage>>)>,
+    wallpaper_rx: std::sync::mpsc::Receiver<(u32, Option<Arc<egui::ColorImage>>)>,
+    pc_wallpapers_watch: Option<tokio::sync::watch::Receiver<u64>>,
+    pc_wallpaper_asked: std::collections::HashMap<String, u64>,
+    pc_wallpapers: std::collections::HashMap<String, (u64, Arc<egui::ColorImage>)>,
+    pc_wallpaper_tx: std::sync::mpsc::Sender<(String, u64, Option<Arc<egui::ColorImage>>)>,
+    pc_wallpaper_rx: std::sync::mpsc::Receiver<(String, u64, Option<Arc<egui::ColorImage>>)>,
     /// The page that lists the phone's apps is open.
     lists_apps: bool,
     started: Instant,
@@ -233,6 +259,10 @@ impl Phone {
                 if let Err(error) = self.open_view(window) {
                     log::error!("Could not open the window: {error}");
                 }
+                if self.look.is_none() {
+                    self.refresh_look();
+                }
+                self.sync_pc_wallpapers();
                 if let Some(core) = crate::core::get() {
                     crate::updates::check(core);
                 }
@@ -242,7 +272,8 @@ impl Phone {
             // Coming back, perhaps from Android's settings.
             MainEvent::Resume { .. } => {
                 self.said = None;
-                self.look = crate::link::look();
+                self.refresh_look();
+                self.sync_pc_wallpapers();
                 if let Some(core) = crate::core::get() {
                     core.looked_at();
                 }
@@ -257,6 +288,54 @@ impl Phone {
             | MainEvent::ContentRectChanged { .. }
             | MainEvent::ConfigChanged { .. } => self.draw_soon(),
             _ => {}
+        }
+    }
+
+    fn refresh_look(&mut self) {
+        self.look = crate::link::look();
+        let wanted = self.look.as_ref().and_then(|look| look.wallpaper);
+        let Some(id) = wanted else {
+            self.wallpaper_asked = None;
+            self.wallpaper = None;
+            return;
+        };
+        if self.wallpaper_asked == Some(id) {
+            return;
+        }
+        self.wallpaper_asked = Some(id);
+        if self.wallpaper.as_ref().is_some_and(|(loaded, _)| *loaded != id) {
+            self.wallpaper = None;
+        }
+        let tx = self.wallpaper_tx.clone();
+        let spawned = std::thread::Builder::new().name("lumen-wallpaper".into()).spawn(move || {
+            let image = wallpaper_pixels(id, WALLPAPER_SIDE).map(Arc::new);
+            let _ = tx.send((id, image));
+            redraw();
+        });
+        if let Err(error) = spawned {
+            log::warn!("Can't load the wallpaper: {error}");
+        }
+    }
+
+    fn sync_pc_wallpapers(&mut self) {
+        let Some(core) = crate::core::get() else { return };
+        let current = core.pc_wallpapers();
+        self.pc_wallpaper_asked.retain(|id, _| current.contains_key(id));
+        self.pc_wallpapers.retain(|id, _| current.contains_key(id));
+        for (pc_id, (version, bytes)) in current {
+            if self.pc_wallpaper_asked.get(&pc_id) == Some(&version) {
+                continue;
+            }
+            self.pc_wallpaper_asked.insert(pc_id.clone(), version);
+            let tx = self.pc_wallpaper_tx.clone();
+            let spawned = std::thread::Builder::new().name("lumen-pc-wp".into()).spawn(move || {
+                let image = decode_picture_bytes(&bytes, WALLPAPER_SIDE).map(Arc::new);
+                let _ = tx.send((pc_id, version, image));
+                redraw();
+            });
+            if let Err(error) = spawned {
+                log::warn!("Can't decode PC wallpaper: {error}");
+            }
         }
     }
 
@@ -396,6 +475,46 @@ impl Phone {
     }
 
     fn draw(&mut self, scale: f32) {
+        if self.view.is_none() {
+            return;
+        }
+        let look_changed = self.look_watch.as_mut().is_some_and(|watch| {
+            let changed = watch.has_changed().unwrap_or(false);
+            if changed {
+                let _ = watch.borrow_and_update();
+            }
+            changed
+        });
+        if look_changed {
+            self.refresh_look();
+        }
+        while let Ok((id, image)) = self.wallpaper_rx.try_recv() {
+            if self.look.as_ref().and_then(|look| look.wallpaper) == Some(id) {
+                self.wallpaper = image.map(|image| (id, image));
+            }
+        }
+        let pc_wp_changed = self.pc_wallpapers_watch.as_mut().is_some_and(|watch| {
+            let changed = watch.has_changed().unwrap_or(false);
+            if changed {
+                let _ = watch.borrow_and_update();
+            }
+            changed
+        });
+        if pc_wp_changed {
+            self.sync_pc_wallpapers();
+        }
+        while let Ok((pc_id, version, image)) = self.pc_wallpaper_rx.try_recv() {
+            if self.pc_wallpaper_asked.get(&pc_id) == Some(&version) {
+                match image {
+                    Some(image) => {
+                        self.pc_wallpapers.insert(pc_id, (version, image));
+                    }
+                    None => {
+                        self.pc_wallpapers.remove(&pc_id);
+                    }
+                }
+            }
+        }
         let Some(view) = &self.view else { return };
         let Some(gl) = &mut self.gl else { return };
         let (Some(context), Some(painter)) = (&gl.context, &mut gl.painter) else { return };
@@ -417,7 +536,7 @@ impl Phone {
             Some(said) if said.at.elapsed() < ANDROID_CHECK => said,
             _ => *self.said.insert(Said::now()),
         };
-        let shown = View { look: self.look.clone(), ..screen_view(said) };
+        let shown = View { look: self.look.clone(), wallpaper: self.wallpaper.clone(), pc_wallpapers: self.pc_wallpapers.clone(), ..screen_view(said) };
         let nav = &mut self.nav;
         let mut action = None;
         let output = self.egui.run_ui(input, |ui| action = ui::draw(ui, insets, nav, &shown));
@@ -536,6 +655,36 @@ impl Phone {
             self.draw_at = Some(self.draw_at.map_or(at, |sooner| sooner.min(at)));
         }
     }
+}
+
+/// The phone's own wallpaper pixels as decoded RGBA, loaded on a background thread.
+fn wallpaper_pixels(id: u32, side: i32) -> Option<egui::ColorImage> {
+    let bytes = jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let number = env.new_string(id.to_string())?;
+        let args = [jni::objects::JValue::Object(&number), jni::objects::JValue::Int(side)];
+        let pixels = env.call_static_method(class, "wallpaperPixels", "(Ljava/lang/String;I)[B", &args)?.l()?;
+        if pixels.is_null() {
+            return Ok(None);
+        }
+        env.convert_byte_array(jni::objects::JByteArray::from(pixels)).map(Some)
+    })??;
+    ui::decode_rgba(&bytes)
+}
+
+/// Decodes a received PC wallpaper (JPEG/PNG) into RGBA pixels on a background thread.
+fn decode_picture_bytes(file: &[u8], side: i32) -> Option<egui::ColorImage> {
+    let bytes = jvm::with_env(|env| {
+        let class = jvm::bridge(env)?;
+        let input = env.byte_array_from_slice(file)?;
+        let args = [jni::objects::JValue::Object(&input), jni::objects::JValue::Int(side)];
+        let pixels = env.call_static_method(class, "decodePicture", "([BI)[B", &args)?.l()?;
+        if pixels.is_null() {
+            return Ok(None);
+        }
+        env.convert_byte_array(jni::objects::JByteArray::from(pixels)).map(Some)
+    })??;
+    ui::decode_rgba(&bytes)
 }
 
 /// How many pixels one of egui's points takes: Android's density, where 160 dots an inch is 1.
