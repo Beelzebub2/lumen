@@ -176,6 +176,8 @@ enum Lead {
     Icon(&'static icons::Icon, bool),
     /// A picture, such as an app's icon; until there is one, the letter it is known by.
     Picture(Option<TextureId>, char),
+    /// Reserves the leading tile slot for a custom drawing.
+    Space,
 }
 
 impl Card {
@@ -211,6 +213,12 @@ impl Card {
     /// Starts the next row with a square picture, or with `letter` in its place while there is none.
     pub fn picture(&mut self, picture: Option<TextureId>, letter: char) -> &mut Card {
         self.lead = Some(Lead::Picture(picture, letter));
+        self
+    }
+
+    /// Reserves the leading icon slot without drawing one, for a custom graphic.
+    pub fn space(&mut self) -> &mut Card {
+        self.lead = Some(Lead::Space);
         self
     }
 
@@ -265,7 +273,7 @@ impl Card {
                 ui.painter().rect_filled(tile, round, high());
                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, letter, theme::semibold(self.sizes.title), MUTED);
             }
-            None => {}
+            Some(Lead::Space) | None => {}
         }
         ui.painter().galley(pos2(left, top), title, TEXT);
         if !detail.text().is_empty() {

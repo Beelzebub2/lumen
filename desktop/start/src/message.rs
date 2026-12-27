@@ -89,6 +89,12 @@ pub struct Picture {
     pub cameras: Vec<[f32; 4]>,
     /// The screen's colours from top to bottom.
     pub colors: [u32; 3],
+    /// Whether the phone can be reached now (dimmed while away).
+    #[serde(default)]
+    pub lit: bool,
+    /// The phone's wallpaper as base64 JPEG, when it shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -118,6 +118,8 @@ struct App {
     floats: bool,
     /// The phone panel in the Start menu, where Windows has a place for it.
     start: Option<StartPanel>,
+    /// Cached base64 wallpaper JPEG per saved phone ID for the Start menu panel: `(wallpaper_id, jpeg_base64)`.
+    start_wallpapers: HashMap<String, (Option<u32>, Option<String>)>,
     /// Started at sign-in: Lumen's window waits in the notification area until asked for.
     background: bool,
     /// Files that are being dropped on a window. They come one by one.
@@ -166,30 +168,66 @@ impl App {
             let contents = self.menu_contents();
             self.menu.set(contents);
         }
-        let Some(start) = &self.start else { return };
+        self.refresh_start();
+    }
+
+    fn refresh_start(&mut self) {
+        if self.start.is_none() {
+            return;
+        }
         let settings = self.shared.store.get();
         if !settings.start_panel {
-            return start.show(None);
+            if let Some(start) = &self.start {
+                start.show(None);
+            }
+            return;
         }
-        start.show(Some(self.phones(&settings, |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default())));
+        let links = self.saved_links(&settings);
+        self.start_wallpapers(&settings, &links);
+        let facts = start::Facts { settings: &settings, links: &links, found: &self.shared.discovery.phones(), open: &self.open_ids() };
+        let state = start::state(
+            &facts,
+            |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default(),
+            |phone| self.start_wallpapers.get(phone).and_then(|(_, b64)| b64.clone()),
+        );
+        if let Some(start) = &self.start {
+            start.show(Some(state));
+        }
+    }
+
+    fn start_wallpapers(&mut self, settings: &Settings, links: &BTreeMap<String, PhoneLink>) {
+        self.start_wallpapers.retain(|id, _| settings.phones.contains_key(id));
+        for (id, saved) in &settings.phones {
+            let shown = saved.look.as_ref().and_then(|look| look.wallpaper);
+            let entry = self.start_wallpapers.entry(id.clone()).or_insert((None, None));
+            if entry.0 != shown {
+                *entry = (shown, None);
+                self.shared.shelf.renew_wallpaper(id);
+            }
+            if let Some(wp_id) = shown.filter(|_| entry.1.is_none()) {
+                let lan = links.get(id).is_some_and(|link| link.state == sync::link::State::Linked && !link.remote);
+                if lan {
+                    let what = lumen_link::data::What::Wallpaper { id: wp_id, side: scene::WALLPAPER };
+                    if let Some(bytes) = self.shared.shelf.file(id, &what) {
+                        entry.1 = Some(lumen_link::message::base64::encode(&bytes));
+                    }
+                }
+            }
+        }
     }
 
     /// The saved phones and what can be done with each now.
     fn phones(&self, settings: &Settings, recent: impl Fn(&str) -> Vec<start::message::Recent>) -> start::message::State {
         let facts = start::Facts { settings, links: &self.saved_links(settings), found: &self.shared.discovery.phones(), open: &self.open_ids() };
-        start::state(&facts, recent)
+        start::state(&facts, recent, |_| None)
     }
 
     fn menu_contents(&self) -> Contents {
         let settings = self.shared.store.get();
         let phones = self.phones(&settings, |_| Vec::new()).phones;
-        let phones = phones.into_iter().map(|phone| {
-            let looks = scene::looks(settings.phones.get(&phone.id), &phone.name);
-            (phone, looks)
-        });
         let (live, notes) = self.hub.as_ref().map(|hub| hub.notes(&settings)).unwrap_or_default();
         Contents {
-            phones: phones.collect(),
+            phones,
             live,
             notes,
             notifications: settings.link && settings.notifications,
@@ -683,7 +721,18 @@ impl ApplicationHandler<UserEvent> for App {
                     self.redraw_main();
                 }
             }
-            UserEvent::Draw => self.redraw_main(),
+            UserEvent::Draw => {
+                self.redraw_main();
+                if self.menu.is_open() {
+                    self.menu.redraw();
+                }
+                for viewer in self.viewers.values() {
+                    if !viewer.is_live() {
+                        viewer.shell.redraw();
+                    }
+                }
+                self.refresh_start();
+            }
             UserEvent::Desk => {
                 self.update_presenting();
                 if let Some(hub) = &mut self.hub {
@@ -981,7 +1030,20 @@ fn main() {
         pc_name,
     });
     let (cards, menu) = (Cards::new(Arc::clone(&shared)), Menu::new(Arc::clone(&shared)));
-    let mut app = App { shared, main: None, viewers: HashMap::new(), tray: None, hub: None, cards, menu, floats: false, start, background, dropped: None };
+    let mut app = App {
+        shared,
+        main: None,
+        viewers: HashMap::new(),
+        tray: None,
+        hub: None,
+        cards,
+        menu,
+        floats: false,
+        start,
+        start_wallpapers: HashMap::new(),
+        background,
+        dropped: None,
+    };
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("Window loop ended: {error}");
     }

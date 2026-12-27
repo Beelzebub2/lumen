@@ -6,7 +6,7 @@ mod away;
 mod feed;
 mod files;
 mod messages;
-mod parts;
+pub mod parts;
 mod phones;
 mod photos;
 mod playing;

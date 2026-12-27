@@ -2,8 +2,9 @@
 //! two do together shows on them: the phone's screen on the PC while it watches, a notification popping up there, and
 //! sound coming out of the phone while it is the PC's speaker.
 
-use egui::{pos2, vec2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui};
-use lumen_kit::ui::device::{Device, Seen};
+use egui::epaint::RectShape;
+use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui};
+use lumen_kit::ui::device::{covering, Device, Picture, Seen};
 use lumen_kit::ui::icons;
 use lumen_kit::ui::sky::Sky;
 use lumen_kit::ui::theme::{self, *};
@@ -17,15 +18,15 @@ const WIDE: f32 = 296.0;
 const PHONE: f32 = 176.0;
 
 /// This phone, drawn as it looks.
-pub fn device(view: &View) -> Device {
+pub fn device(view: &View, picture: Option<Picture>) -> Device {
     let seen = view.look.as_ref().map(|look| Seen { width: look.width, height: look.height, corner: look.corner, cutouts: &look.cutouts, colors: &look.colors });
-    Device::new(seen, "", "")
+    Device::new(seen, "", "").with_picture(picture)
 }
 
 /// Draws the picture into `stage`. `light` paints what may shine past the stage's edges.
-pub fn draw(ui: &Ui, stage: Rect, light: &Painter, view: &View) {
+pub fn draw(ui: &Ui, stage: Rect, light: &Painter, view: &View, picture: Option<Picture>, pc_picture: Option<Picture>) {
     let ctx = ui.ctx();
-    let slide = |id: &str, on: bool, seconds: f32| theme::ease(ctx.animate_bool_with_time(Id::unique(("scene", id)), on, theme::motion(seconds)));
+    let slide = |id: &str, on: bool, seconds: f32| theme::ease(ctx.animate_bool_with_time(egui::Id::unique(("scene", id)), on, theme::motion(seconds)));
     let watching = view.sharing && !view.viewers.is_empty();
     let linked = !view.linked.is_empty() || watching;
     let live = slide("live", view.sharing, 0.7);
@@ -35,7 +36,7 @@ pub fn draw(ui: &Ui, stage: Rect, light: &Painter, view: &View) {
     let notifies = slide("notifies", linked && !watching && view.settings.notifications && view.notification_access, 0.5);
     let plays = slide("plays", view.speaker.as_ref().is_some_and(|speaker| speaker.speaking == Speaking::Playing), 0.5);
 
-    let device = device(view);
+    let device = device(view, picture);
     let unit = (stage.height() / TALL).min(stage.width() / WIDE);
     let tall = PHONE * unit;
     let wide = (tall / device.aspect()).min(120.0 * unit);
@@ -58,7 +59,7 @@ pub fn draw(ui: &Ui, stage: Rect, light: &Painter, view: &View) {
         painter.multiply_opacity(paired);
         let right = stage.center().x + WIDE * unit / 2.0 + 24.0 * unit * (1.0 - paired);
         let screen = Rect::from_min_max(pos2(right - 232.0 * unit, foot - 172.0 * unit), pos2(right, foot - 27.0 * unit));
-        monitor(&painter, screen, unit, lit, foot, view);
+        monitor(&painter, screen, unit, lit, foot, view, pc_picture);
         if watched > 0.0 {
             let mut painter = painter.clone();
             painter.multiply_opacity(watched);
@@ -86,8 +87,8 @@ fn shadow(painter: &Painter, body: Rect, foot: f32, unit: f32) {
     painter.add(shadow.as_shape(ground, CornerRadius::same(3)));
 }
 
-/// A PC's screen on its stand; `lit` while it is linked. It shows the evening this phone's wallpaper does.
-fn monitor(painter: &Painter, screen: Rect, unit: f32, lit: f32, foot: f32, view: &View) {
+/// A PC's screen on its stand; `lit` while it is linked. Shows the PC's wallpaper when known, else the phone's sky.
+fn monitor(painter: &Painter, screen: Rect, unit: f32, lit: f32, foot: f32, view: &View, pc_picture: Option<Picture>) {
     let metal = mix(Color32::from_rgb(0x3a, 0x37, 0x31), Color32::from_rgb(0x8a, 0x84, 0x7b), 0.25 + 0.75 * lit);
     let middle = screen.center().x;
     let base = Rect::from_min_max(pos2(middle - 40.0 * unit, foot - 4.5 * unit), pos2(middle + 40.0 * unit, foot));
@@ -103,6 +104,27 @@ fn monitor(painter: &Painter, screen: Rect, unit: f32, lit: f32, foot: f32, view
     let sky = view.look.as_ref().map_or_else(Sky::default, |look| Sky::of(&look.colors));
     let dark = Color32::from_rgb(0x15, 0x14, 0x12);
     widgets::gradient_rounded(painter, glass, 6.0 * unit, |u, v| mix(dark, mix(sky.at(u, v * 0.5), Color32::WHITE, 0.07), lit));
+    if let Some(picture) = pc_picture {
+        let bright = Color32::from_gray((255.0 * (0.45 + 0.55 * lit.clamp(0.0, 1.0))) as u8);
+        let radius = CornerRadius::same((6.0 * unit).round() as u8);
+        painter.add(RectShape::filled(glass, radius, bright.gamma_multiply(picture.there)).with_texture(picture.texture, covering(picture.size, glass.size())));
+        painter.rect_stroke(glass, radius, Stroke::new(1.0, Color32::from_rgb(0x0a, 0x0a, 0x09)), StrokeKind::Middle);
+    }
+}
+
+/// A compact monitor preview for the PCs list row, filled with the PC's wallpaper.
+pub fn mini_monitor(painter: &Painter, tile: Rect, lit: bool, picture: Picture) {
+    let bezel = if lit { Color32::from_rgb(0x8a, 0x84, 0x7b) } else { Color32::from_rgb(0x4b, 0x47, 0x3f) };
+    let cx = tile.center().x;
+    let screen = Rect::from_min_max(pos2(tile.min.x + 1.0, tile.min.y + 6.0), pos2(tile.max.x - 1.0, tile.max.y - 11.0));
+    let foot = tile.max.y - 6.0;
+    painter.rect_filled(Rect::from_center_size(pos2(cx, (screen.max.y + foot) / 2.0), vec2(7.0, (foot - screen.max.y).max(2.0))), CornerRadius::same(0), mix(bezel, bg(), 0.55));
+    painter.rect_filled(Rect::from_center_size(pos2(cx, foot), vec2(18.0, 2.5)), CornerRadius::same(1), bezel);
+    painter.rect_filled(screen, CornerRadius::same(4), Color32::from_rgb(0x0a, 0x0a, 0x09));
+    let glass = screen.shrink(1.8);
+    let bright = Color32::from_gray((255.0 * if lit { 1.0 } else { 0.55 }) as u8);
+    painter.add(RectShape::filled(glass, CornerRadius::same(2), bright.gamma_multiply(picture.there)).with_texture(picture.texture, covering(picture.size, glass.size())));
+    painter.rect_stroke(screen, CornerRadius::same(4), Stroke::new(1.0, bezel), StrokeKind::Outside);
 }
 
 /// A phone's notification as it pops up on the PC, its lower right corner at `corner`.

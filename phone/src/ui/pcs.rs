@@ -7,7 +7,7 @@ use lumen_kit::ui::theme;
 use lumen_kit::ui::widgets::{self, IconLook, Kind};
 use lumen_link::message::{MediaAction, Player};
 
-use super::{ago, change, entry_beside, spaced_pin, Action, Nav, Remote, Speaker, Speaking, View, GAP};
+use super::{ago, change, entry_beside, scene, spaced_pin, Action, Nav, Remote, Speaker, Speaking, View, GAP};
 use crate::store;
 
 /// Between groups that have little to do with each other.
@@ -165,7 +165,13 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
     }
     let mut card = Card::begin(ui, page);
     let room = if pc.saved { 52.0 } else { 0.0 };
-    let (said, pressed) = entry_beside(ui, &mut card, pc.id, (&icons::DESKTOP, pc.active), pc.name, &pc.status, &buttons, room);
+    let pic = nav.pc_wallpaper(ui, view, pc.id);
+    let (said, pressed) = entry_beside(ui, &mut card, pc.id, pic.is_none().then_some((&icons::DESKTOP, pc.active)), pc.name, &pc.status, &buttons, room);
+    if let Some(pic) = pic {
+        let side = page.sizes.tile;
+        let tile = Rect::from_min_size(pos2(said.min.x + page.sizes.side - 2.0, said.center().y - side / 2.0), vec2(side, side));
+        scene::mini_monitor(ui.painter(), tile, pc.active, pic);
+    }
     if let Some(index) = pressed {
         *action = Some(picked.swap_remove(index));
     }

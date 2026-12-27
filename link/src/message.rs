@@ -52,6 +52,8 @@ pub mod features {
     /// This side asks seldom whether the other is there, and proves at once what it sends (see `crate::pulse`). Between
     /// two that can, the phone also says on the link whether it is `live`, so the PC need not look.
     pub const CALM: &str = "calm";
+    /// The phone shows a linked PC's desktop wallpaper in its PC previews.
+    pub const WALLPAPER: &str = "wallpaper";
 
     /// Whether `feature` also goes through a server, when the two are on different networks. What uses the data
     /// connection does not. A calm link would be dropped by the server. A PC's mouse, keyboard and screen do if the person
@@ -145,6 +147,11 @@ pub enum Message {
     Run { id: String },
     /// From a phone that can be `calm`: whether it shares its screen, first and when that changes.
     Live { on: bool },
+    /// From the PC: its desktop wallpaper as a small JPEG in base64 (or `None` when none), sent on link and when it changes.
+    Wallpaper {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<String>,
+    },
     Ping,
     Pong,
     /// A message this side does not know.
@@ -257,7 +264,7 @@ impl Clip {
 }
 
 /// Whether `file` starts like a PNG or a JPEG and is small enough to send.
-fn is_picture(file: &[u8]) -> bool {
+pub fn is_picture(file: &[u8]) -> bool {
     file.len() <= crate::MAX_PICTURE && (file.starts_with(b"\x89PNG\r\n\x1a\n") || file.starts_with(b"\xff\xd8\xff"))
 }
 
@@ -607,7 +614,7 @@ mod tests {
         for control in features::CONTROLS {
             assert!(!features::goes_far(control), "{control}");
         }
-        assert!(features::goes_far(features::NOTIFICATIONS) && features::goes_far(features::MEDIA));
+        assert!(features::goes_far(features::NOTIFICATIONS) && features::goes_far(features::MEDIA) && features::goes_far(features::WALLPAPER));
     }
 
     #[test]
@@ -628,6 +635,8 @@ mod tests {
         there_and_back(Message::Desktop { data: look }, r#"{"type":"desktop","data":{"screen":"2","type":"look"}}"#);
         there_and_back(Message::TextsChanged, r#"{"type":"texts-changed"}"#);
         there_and_back(Message::Live { on: false }, r#"{"type":"live","on":false}"#);
+        there_and_back(Message::Wallpaper { picture: Some("abc".into()) }, r#"{"type":"wallpaper","picture":"abc"}"#);
+        there_and_back(Message::Wallpaper { picture: None }, r#"{"type":"wallpaper"}"#);
     }
 
     #[test]

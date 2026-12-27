@@ -336,6 +336,16 @@ public final class Bridge {
         return pixels.array();
     }
 
+    /** The phone's own wallpaper for Lumen's home screen: big-endian width and height, then premultiplied RGBA bytes. */
+    static byte[] wallpaperPixels(String number, int side) {
+        return PhoneWallpaper.pixels(context, number, side);
+    }
+
+    /** Decodes a received PC wallpaper (JPEG/PNG) into big-endian width, height, and premultiplied RGBA bytes. */
+    static byte[] decodePicture(byte[] file, int side) {
+        return PhoneWallpaper.decodePicture(file, side);
+    }
+
     static Bitmap drawIcon(String app, int size) {
         try {
             Drawable drawable = context.getPackageManager().getApplicationIcon(app);
@@ -528,7 +538,11 @@ public final class Bridge {
         }
         JSONArray colors = new JSONArray();
         // The colours need no permission; the picture does.
-        WallpaperColors wallpaper = WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+        WallpaperManager manager = WallpaperManager.getInstance(context);
+        WallpaperColors wallpaper = manager.getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+        if (wallpaper == null) {
+            wallpaper = manager.getWallpaperColors(WallpaperManager.FLAG_LOCK);
+        }
         if (wallpaper != null) {
             for (Color color : new Color[] {wallpaper.getPrimaryColor(), wallpaper.getSecondaryColor(), wallpaper.getTertiaryColor()}) {
                 if (color != null) {

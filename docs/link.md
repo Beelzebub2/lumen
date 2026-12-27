@@ -17,7 +17,7 @@ This page describes the link on the local network. [Remote Link](remote-link.md)
 | What goes on | Sends downloads, timers, directions and calls under way, and what changes about them | Lists them in the menu at its icon, with their buttons and progress; they never pop up |
 | Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
 | Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in Lumen's window and in the notification-area menu |
-| Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper; sends the wallpaper itself once the person turns that on | Draws the phone that way, also while it is away |
+| Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper; sends the wallpaper itself once the person turns that on, and draws it on its own home screen too | Draws the phone that way everywhere (main window, tray menu, connecting window, and Start menu panel), also while it is away; sends its own desktop wallpaper for the phone's PC previews |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's page, and in the notification-area menu |
 | Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Files | Keeps what a PC sends in `Download/Lumen`; "Send to PC" in the share sheet offers files to a PC | Sends files and folders, chosen or dropped on a window; fetches what a phone offers into a `Lumen` folder in the downloads |
@@ -86,6 +86,8 @@ Decided by the person, enforced where the data starts, and again where it ends:
   saved phone, and forgets it with the phone.
 - The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. Android 13 and later let an app
   read it only with access to all files, so Lumen asks for that; PCs still see no files unless All files is on too.
+- A linked Windows PC sends its desktop wallpaper (resized to a small JPEG) to phones that list `wallpaper` in `hello`. The phone
+  keeps the last wallpaper of each saved PC on disk and removes it when that PC is forgotten.
 - The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
   notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
   include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
@@ -186,7 +188,11 @@ sealed frame tells a JSON message from a piece of a file (256 KB at most). `link
 - `get` names an offered file, a photo, a thumbnail (made on the phone, 2048 pixels at most) or a path. The answer is
   `file` with its name and size, then its bytes, then `end`.
 - `get` also names the wallpaper, by the number in the phone's `look`. The number is there only while the phone shows its
-  wallpaper, and the phone says `hello` again when it changes. The answer is a JPEG cut to the shape of the screen.
+  wallpaper, and the phone says `hello` again when it changes. The answer is a JPEG cut to the shape of the screen. For system live
+  wallpapers that expose a pre-rendered image via `getWallpaperFile`, Lumen reads that file and falls back to `FLAG_LOCK` colours
+  when system colours are unavailable.
+- On the link itself, the PC sends `{"type":"wallpaper","picture":...}` (base64 JPEG up to 300 KB, or omitted when none) to phones
+  that advertise `wallpaper` in `hello`, initially on link and whenever the desktop wallpaper changes.
 - `put` names a file, its size and its place. The phone answers `ready`, takes the bytes and an `end`, and answers `saved`
   with the name it got. A file that doesn't arrive whole is deleted.
 - `text` sends a text message, answered with `sent`.

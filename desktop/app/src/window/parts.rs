@@ -195,10 +195,14 @@ impl Textures {
     /// come is asked for again when the phone is back here.
     pub fn wallpaper(&mut self, ui: &Ui, phone: &str, saved: &SavedPhone, here: bool, side: u32) -> Option<device::Picture> {
         let shown = saved.look.as_ref().and_then(|look| look.wallpaper);
+        let before = self.held.len();
         self.held.retain(|(of, what), (texture, _)| match what {
             What::Wallpaper { id, .. } if of == phone => Some(*id) == shown && (here || texture.is_some()),
             _ => true,
         });
+        if self.held.len() != before {
+            self.shared.shelf.renew_wallpaper(phone);
+        }
         let id = shown?;
         let what = What::Wallpaper { id, side };
         let texture = if here { self.get(ui, phone, what).flatten() } else { self.held(phone, what) };

@@ -9,7 +9,7 @@ use windows_time::TimeSpan;
 
 use crate::bindings::{
     AutomationProperties, Border, ButtonBase, Control, DependencyObject, DispatcherTimer, FontIcon,
-    FrameworkElement, Grid, IFrameworkElement7, Image, Panel, TextBlock, UIElement, Visibility, VisualTreeHelper, Window, XamlReader,
+    FrameworkElement, Grid, IFrameworkElement7, Image, ImageBrush, Panel, TextBlock, UIElement, Visibility, VisualTreeHelper, Window, XamlReader,
 };
 use crate::message::{Act, Phone, Picture, Recent, Screen, Speaker, State, RECENT};
 use crate::{guard, picture, pipe};
@@ -209,8 +209,17 @@ impl View {
 
     fn draw_picture(&mut self, picture: &Picture) -> Result<()> {
         if self.drawn.as_ref() != Some(picture) {
-            let drawing: UIElement = XamlReader::Load(&picture::markup(picture, PICTURE.0, PICTURE.1))?.cast()?;
-            self.part::<Border>("Picture")?.SetChild(&drawing)?;
+            let drawing: FrameworkElement = XamlReader::Load(&picture::markup(picture, PICTURE.0, PICTURE.1))?.cast()?;
+            if let Some(bytes) = picture.wallpaper.as_deref().and_then(picture::decode_base64) {
+                if let Ok(image) = picture::load_bytes(&bytes) {
+                    if let Ok(layer) = drawing.FindName("Wallpaper").and_then(|element| element.cast::<Border>()) {
+                        if let Ok(brush) = layer.Background().and_then(|background| background.cast::<ImageBrush>()) {
+                            let _ = brush.SetImageSource(&image);
+                        }
+                    }
+                }
+            }
+            self.part::<Border>("Picture")?.SetChild(&drawing.cast::<UIElement>()?)?;
             self.drawn = Some(picture.clone());
         }
         Ok(())

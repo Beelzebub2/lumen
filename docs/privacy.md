@@ -32,6 +32,7 @@ On the phone:
 
 - Your settings, the PIN, and the saved PCs with their keys, in one file that a key in Android's Keystore protects. Android's backups leave it out.
 - The last four pictures that PCs copied to it, in the cache, because Android's clipboard holds only their address.
+- The last desktop wallpaper of each saved PC, removed when you forget that PC.
 - Files you send to it, in its Downloads.
 
 On the PC:

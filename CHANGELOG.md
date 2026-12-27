@@ -4,6 +4,15 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Phone wallpaper previews now appear everywhere the phone is drawn: the phone app's home screen (including the mirrored preview while sharing), the desktop tray menu, the phone's connecting/PIN window, and the Windows 11 Start menu panel.
+- Linked Windows PCs send their desktop wallpaper (including live wallpaper engines such as Wallpaper Engine, Windows Spotlight, and solid-color backgrounds) to show inside the PC monitor on the phone's home screen and on each PC card in the PCs tab.
+
+### Fixed
+
+- Android devices using pre-rendered system live wallpapers now expose their wallpaper image via `getWallpaperFile`, fall back to lock-screen wallpaper colors when system colors are unavailable, and retry wallpaper fetches after settings or permission changes without reconnecting.
+
 ## [1.13.0] - 2026-12-26
 
 **Coming from 1.11.0 or older?** Update Lumen on the phone and on the PC, and see [what 1.12.0 changed](https://github.com/Beelzebub2/lumen/blob/main/CHANGELOG.md#1120---2026-12-26). Until both are updated, a new PC can't be saved and the phone's screen doesn't open on the PC.

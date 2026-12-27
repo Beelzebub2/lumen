@@ -326,6 +326,13 @@ impl Shelf {
         }
     }
 
+    /// Clears remembered wallpaper misses so a changed setting or permission retries without reconnecting.
+    pub fn renew_wallpaper(&self, phone: &str) {
+        if let Some(held) = self.phones.lock().unwrap().get_mut(phone) {
+            held.pictures.none.retain(|what| !matches!(what, What::Wallpaper { .. }));
+        }
+    }
+
     pub fn renew_folder(&self, phone: &str, path: &str) {
         if let Some(folder) = self.phones.lock().unwrap().get_mut(phone).and_then(|held| held.folders.get_mut(path)) {
             folder.stale = true;
@@ -348,19 +355,23 @@ impl Shelf {
             if pictures.none.contains(what) {
                 return Picture::None;
             }
-            match pictures.waiting.get_mut(what) {
-                Some((shown, _)) => *shown = frame,
-                None => {
-                    pictures.count += 1;
-                    let count = pictures.count;
-                    pictures.waiting.insert(what.clone(), (frame, count));
-                    if pictures.waiting.len() > PICTURES_WAITING {
-                        let oldest = pictures.waiting.iter().min_by_key(|(_, (shown, order))| (*shown, *order)).map(|(what, _)| what.clone());
-                        oldest.and_then(|oldest| pictures.waiting.remove(&oldest));
-                    }
-                }
-            }
+            enqueue(pictures, what, frame);
             Picture::Waiting
+        })
+    }
+
+    /// The raw bytes of a small picture once fetched; queues a fetch when not yet here.
+    pub fn file(self: &Arc<Self>, phone: &str, what: &What) -> Option<Arc<Vec<u8>>> {
+        let frame = self.frame.load(std::sync::atomic::Ordering::Relaxed);
+        self.with(phone, |held| {
+            let pictures = &mut held.pictures;
+            if let Some(file) = pictures.files.get(what) {
+                return Some(Arc::clone(file));
+            }
+            if !pictures.none.contains(what) {
+                enqueue(pictures, what, frame);
+            }
+            None
         })
     }
 
@@ -535,6 +546,21 @@ impl Shelf {
     }
 }
 
+fn enqueue(pictures: &mut Pictures, what: &What, frame: u64) {
+    match pictures.waiting.get_mut(what) {
+        Some((shown, _)) => *shown = frame,
+        None => {
+            pictures.count += 1;
+            let count = pictures.count;
+            pictures.waiting.insert(what.clone(), (frame, count));
+            if pictures.waiting.len() > PICTURES_WAITING {
+                let oldest = pictures.waiting.iter().min_by_key(|(_, (shown, order))| (*shown, *order)).map(|(what, _)| what.clone());
+                oldest.and_then(|oldest| pictures.waiting.remove(&oldest));
+            }
+        }
+    }
+}
+
 const ODD: &str = "The phone answered something else. Is Lumen up to date there?";
 
 /// Puts the answer to `job` where it belongs.
@@ -702,6 +728,36 @@ mod tests {
         let Picture::Ready(picture) = get(7).await else { panic!("no wallpaper") };
         assert_eq!(picture.resolution(), [45, 100]);
         assert!(matches!(get(8).await, Picture::None), "the phone has another one by now");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wallpaper_file_is_fetched_and_cached() {
+        let pair = pair("wallpaper-file").await;
+        let wp = What::Wallpaper { id: 7, side: 640 };
+        image::RgbImage::from_pixel(90, 200, image::Rgb([200, 80, 40])).save(pair.root.join("wallpaper-7.jpg")).unwrap();
+        assert!(pair.shelf.file("phone-1", &wp).is_none());
+        let first = until(|| pair.shelf.file("phone-1", &wp), Option::is_some).await.unwrap();
+        assert!(!first.is_empty());
+        let second = pair.shelf.file("phone-1", &wp).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wallpaper_is_asked_again_after_renew() {
+        let pair = pair("wallpaper-renew").await;
+        let wp = What::Wallpaper { id: 9, side: 100 };
+        let missing_thumb = What::Thumbnail { id: "missing".into(), side: 20 };
+        let get = |what: What| {
+            let shelf = Arc::clone(&pair.shelf);
+            async move { until(|| shelf.picture("phone-1", &what), |picture| !matches!(picture, Picture::Waiting)).await }
+        };
+        assert!(matches!(get(wp.clone()).await, Picture::None));
+        assert!(matches!(get(missing_thumb.clone()).await, Picture::None));
+        image::RgbImage::from_pixel(90, 200, image::Rgb([200, 80, 40])).save(pair.root.join("wallpaper-9.jpg")).unwrap();
+        pair.shelf.renew_wallpaper("phone-1");
+        let Picture::Ready(picture) = get(wp).await else { panic!("wallpaper did not retry after renew") };
+        assert_eq!(picture.resolution(), [45, 100]);
+        assert!(matches!(pair.shelf.picture("phone-1", &missing_thumb), Picture::None), "thumbnail miss stays cached");
     }
 
     #[test]

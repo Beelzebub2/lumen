@@ -15,7 +15,7 @@ use super::away::Away;
 use super::parts::Textures;
 use super::{feed, ground, Request, Tab, View, APART, GAP};
 use crate::discovery::{Phone, Via};
-use crate::scene::{looks, standing};
+use crate::scene::{looks, standing, SMALL_WALLPAPER, WALLPAPER};
 use crate::shared::Shared;
 use crate::store::Settings;
 use crate::sync::link::{PhoneLink, State as LinkState};
@@ -27,9 +27,6 @@ use crate::ui::widgets::{self, Corner, Pressed, Tile, QUIET};
 
 /// The height of the picture at the top of a phone's page.
 pub const HERO: f32 = 236.0;
-/// How tall the wallpaper is asked for, for the phone on its page and for the one in the list.
-const WALLPAPER: u32 = 640;
-const SMALL_WALLPAPER: u32 = 128;
 /// How many of a phone's notifications its page shows.
 const LATEST: usize = 3;
 /// How long the page says that a phone rings.

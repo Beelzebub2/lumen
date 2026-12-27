@@ -88,22 +88,23 @@ pub struct Facts<'a> {
     pub open: &'a HashSet<String>,
 }
 
-/// What the panel shows: every saved phone, those that can be reached first. `recent` gives a phone's notifications.
-pub fn state(facts: &Facts, recent: impl Fn(&str) -> Vec<Recent>) -> State {
+/// What the panel shows: every saved phone, those that can be reached first. `recent` gives a phone's notifications,
+/// and `wallpaper` its current wallpaper as base64 JPEG.
+pub fn state(facts: &Facts, recent: impl Fn(&str) -> Vec<Recent>, wallpaper: impl Fn(&str) -> Option<String>) -> State {
     let mut phones: Vec<(bool, Phone)> = facts
         .settings
         .phones
         .iter()
         .map(|(id, saved)| {
             let live = facts.found.iter().any(|phone| phone.id == *id && phone.live);
-            (live, phone(facts, id, saved, live, recent(id)))
+            (live, phone(facts, id, saved, live, recent(id), wallpaper(id)))
         })
         .collect();
     phones.sort_by_key(|(live, phone)| (!live, !phone.here));
     State { phones: phones.into_iter().map(|(_, phone)| phone).collect() }
 }
 
-fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Recent>) -> Phone {
+fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Recent>, wallpaper: Option<String>) -> Phone {
     let link = facts.links.get(id);
     let linked = link.filter(|link| link.state == LinkState::Linked);
     let here = live || linked.is_some();
@@ -127,7 +128,7 @@ fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Re
         here,
         battery: status.and_then(|status| status.battery),
         charging: status.is_some_and(|status| status.charging),
-        picture: picture(saved, name, here),
+        picture: picture(saved, name, here, wallpaper),
         screen,
         ring: linked.is_some_and(|link| link.can(features::RING)),
         speaker,
@@ -153,7 +154,7 @@ fn doing(settings: &Settings, saved: &SavedPhone, link: Option<&PhoneLink>, live
     }
 }
 
-fn picture(saved: &SavedPhone, name: &str, here: bool) -> Picture {
+fn picture(saved: &SavedPhone, name: &str, here: bool, wallpaper: Option<String>) -> Picture {
     let outline = looks(Some(saved), name).outline(if here { 1.0 } else { 0.0 });
     Picture {
         height: outline.height,
@@ -163,6 +164,8 @@ fn picture(saved: &SavedPhone, name: &str, here: bool) -> Picture {
         ends: outline.ends,
         cameras: outline.cameras.iter().map(|hole| [hole.min.x, hole.min.y, hole.width(), hole.height()]).collect(),
         colors: outline.colors.map(|color| u32::from_be_bytes([0, color.r(), color.g(), color.b()])),
+        lit: here,
+        wallpaper,
     }
 }
 
@@ -191,7 +194,7 @@ mod tests {
         let settings = settings(&["a", "b", "c"]);
         let links = BTreeMap::from([("b".to_string(), link(LinkState::Linked, &[features::RING], false))]);
         let (found, open) = ([shared("c", true), shared("a", false)], HashSet::new());
-        let state = state(&Facts { settings: &settings, links: &links, found: &found, open: &open }, |_| Vec::new());
+        let state = state(&Facts { settings: &settings, links: &links, found: &found, open: &open }, |_| Vec::new(), |_| None);
         let shown: Vec<_> = state.phones.iter().map(|phone| (phone.name.as_str(), phone.status.as_str(), phone.here)).collect();
         assert_eq!(shown, [("Phone c", "Sharing its screen", true), ("Rui's phone", "Linked", true), ("Phone a", "Not on this network", false)]);
     }
@@ -202,7 +205,7 @@ mod tests {
         let open = HashSet::from(["a".to_string()]);
         let of = |link: PhoneLink, found: &[discovery::Phone], open: &HashSet<String>| {
             let links = BTreeMap::from([("a".to_string(), link)]);
-            state(&Facts { settings: &settings, links: &links, found, open }, |_| Vec::new()).phones.remove(0)
+            state(&Facts { settings: &settings, links: &links, found, open }, |_| Vec::new(), |id| (id == "a").then(|| "/9j/".into())).phones.remove(0)
         };
         let ready = of(link(LinkState::Linked, &[features::RING, features::SPEAKER], false), &[shared("a", true)], &HashSet::new());
         assert_eq!((ready.screen, ready.ring, ready.speaker, ready.battery), (Screen::Ready, true, Speaker::Ready, Some(54)));
@@ -216,11 +219,14 @@ mod tests {
         let away = of(link(LinkState::Waiting, &[features::RING, features::SPEAKER], true), &[], &HashSet::new());
         assert_eq!((away.screen, away.ring, away.speaker, away.battery, away.here), (Screen::Off, false, Speaker::Unable, None, false));
         assert_ne!(ready.picture.colors, away.picture.colors);
+        assert!(ready.picture.lit && !away.picture.lit);
+        assert_eq!(ready.picture.wallpaper.as_deref(), Some("/9j/"));
     }
 
     #[test]
     fn both_sides_read_the_same_lines() {
-        let phone = Phone { id: "a".into(), recent: vec![Recent { key: "1".into(), title: "Ana \"A\"\n".into(), ..Recent::default() }], ..Phone::default() };
+        let picture = Picture { lit: true, wallpaper: Some("/9j/".into()), ..Picture::default() };
+        let phone = Phone { id: "a".into(), picture, recent: vec![Recent { key: "1".into(), title: "Ana \"A\"\n".into(), ..Recent::default() }], ..Phone::default() };
         let state = State { phones: vec![phone] };
         let line = serde_json::to_string(&state).unwrap();
         assert!(!line.contains('\n'));

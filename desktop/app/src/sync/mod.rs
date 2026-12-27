@@ -22,6 +22,8 @@ pub mod remote;
 pub mod shelf;
 #[cfg_attr(target_os = "linux", path = "../linux/toast.rs")]
 pub mod toast;
+#[cfg_attr(target_os = "linux", path = "../linux/wallpaper.rs")]
+pub mod wallpaper;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -317,6 +319,8 @@ pub enum HubEvent {
     Playing(Media),
     /// These players were paused because of a call.
     Paused(Vec<String>),
+    /// This PC's desktop wallpaper changed (base64 JPEG, or `None`).
+    Wallpaper(Option<String>),
 }
 
 type Events = Arc<dyn Fn(HubEvent) + Send + Sync>;
@@ -355,6 +359,11 @@ pub struct Hub {
     here: Media,
     /// What each phone was last told plays here.
     told: HashMap<String, Media>,
+    wallpaper: wallpaper::Watcher,
+    /// This PC's current desktop wallpaper (base64 JPEG).
+    pc_wallpaper: Option<String>,
+    /// What each phone was last told of this PC's wallpaper.
+    told_wallpaper: HashMap<String, Option<String>>,
     /// Players that were paused because of a call, to go on after it.
     paused: Option<Vec<String>>,
     /// The phone that sees this PC's screen, as the person was told.
@@ -399,6 +408,10 @@ impl Hub {
             let events = Arc::clone(&events);
             Playing::new(shared.runtime.clone(), Arc::new(move |media| events(HubEvent::Playing(media))))
         };
+        let wallpaper = {
+            let events = Arc::clone(&events);
+            wallpaper::Watcher::new(Arc::new(move |picture| events(HubEvent::Wallpaper(picture))))
+        };
         let mut hub = Hub {
             shared,
             links,
@@ -421,6 +434,9 @@ impl Hub {
             playing,
             here: Media::default(),
             told: HashMap::new(),
+            wallpaper,
+            pc_wallpaper: None,
+            told_wallpaper: HashMap::new(),
             paused: None,
             seen_by: None,
             file_toasts: VecDeque::new(),
@@ -541,6 +557,11 @@ impl Hub {
                 }
                 false
             }
+            HubEvent::Wallpaper(picture) => {
+                self.pc_wallpaper = picture;
+                self.tell_wallpaper(None);
+                false
+            }
         }
     }
 
@@ -550,6 +571,7 @@ impl Hub {
         let phones: Vec<String> = linked.iter().map(|(id, _)| id.clone()).collect();
         self.shared.shelf.linked(&phones);
         self.told.retain(|phone, _| phones.contains(phone));
+        self.told_wallpaper.retain(|phone, _| phones.contains(phone));
         self.shared.desk.linked(&phones);
         self.shared.remote.linked(phones);
         let can = |phone: &str, feature: &str| linked.iter().any(|(id, link)| id == phone && link.can(feature));
@@ -572,6 +594,9 @@ impl Hub {
         for (phone, _) in linked.iter().filter(|(_, link)| link.can(features::MEDIA)) {
             self.tell_playing(Some(phone));
         }
+        for (phone, _) in linked.iter().filter(|(_, link)| link.can(features::WALLPAPER)) {
+            self.tell_wallpaper(Some(phone));
+        }
     }
 
     /// Looks at what plays here while a phone shows it, and only then.
@@ -579,6 +604,22 @@ impl Hub {
         let settings = self.shared.store.get();
         let wanted = settings.link && settings.media && self.links.linked().iter().any(|(_, link)| link.can(features::MEDIA));
         self.playing.listen(wanted);
+        let wants_wallpaper = settings.link && self.links.linked().iter().any(|(_, link)| link.can(features::WALLPAPER));
+        self.wallpaper.listen(wants_wallpaper);
+    }
+
+    /// Tells one phone, or all of them, this PC's wallpaper.
+    fn tell_wallpaper(&mut self, only: Option<&str>) {
+        for (phone, link) in self.links.linked() {
+            let told = self.told_wallpaper.get(&phone) == Some(&self.pc_wallpaper);
+            let nothing = self.pc_wallpaper.is_none() && !self.told_wallpaper.contains_key(&phone);
+            if !link.can(features::WALLPAPER) || only.is_some_and(|only| only != phone) || told || nothing {
+                continue;
+            }
+            if self.links.send(&phone, Message::Wallpaper { picture: self.pc_wallpaper.clone() }) {
+                self.told_wallpaper.insert(phone, self.pc_wallpaper.clone());
+            }
+        }
     }
 
     /// Tells one phone, or all of them, what plays here.
@@ -1052,6 +1093,9 @@ impl Hub {
 
     pub fn on_locked(&mut self, locked: bool) {
         self.locked = locked;
+        if !locked {
+            self.wallpaper.look();
+        }
     }
 
     /// The person acted on one of Lumen's notifications. Returns the phone to show, when they clicked one.
