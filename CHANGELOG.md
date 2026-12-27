@@ -4,10 +4,14 @@ Notable changes to Lumen are listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-27
+
+**Coming from 1.11.0 or older?** Update Lumen on the phone and on the PC, and see [what 1.12.0 changed](https://github.com/Beelzebub2/lumen/blob/main/CHANGELOG.md#1120---2026-12-26). Until both are updated, a new PC can't be saved and the phone's screen doesn't open on the PC.
+
 ### Added
 
 - Phone wallpaper previews now appear everywhere the phone is drawn: the phone app's home screen (including the mirrored preview while sharing), the desktop tray menu, the phone's connecting/PIN window, and the Windows 11 Start menu panel.
-- Linked Windows PCs send their desktop wallpaper (including live wallpaper engines such as Wallpaper Engine, Windows Spotlight, and solid-color backgrounds) to show inside the PC monitor on the phone's home screen and on each PC card in the PCs tab.
+- Linked Windows PCs show their wallpaper on the phone’s home screen and PC cards, including over Remote Link when it is on for that pair. Only recognized live wallpaper renderers are captured. If no suitable renderer is found, Lumen uses the wallpaper project’s preview, the Windows wallpaper file, or the background colour instead.
 
 ### Fixed
 
@@ -260,7 +264,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/Beelzebub2/lumen/compare/v1.10.0...v1.11.0
