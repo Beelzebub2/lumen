@@ -1,6 +1,6 @@
-//! Updates on Windows: Lumen downloads the release's Lumen Setup over HTTPS and checks it against the SHA-256 GitHub
-//! recorded for the upload. Restarting runs the setup in update mode on the folder Lumen is installed in; the setup
-//! waits for Lumen to close, replaces it and opens it again.
+//! Updates on Windows: PhoneDeskSync downloads the release's PhoneDeskSync Setup over HTTPS and checks it against the SHA-256 GitHub
+//! recorded for the upload. Restarting runs the setup in update mode on the folder PhoneDeskSync is installed in; the setup
+//! waits for PhoneDeskSync to close, replaces it and opens it again.
 
 use std::path::{Path, PathBuf};
 
@@ -8,13 +8,13 @@ use sha2::{Digest, Sha256};
 
 use super::{parse_version, Words};
 
-const DOWNLOAD_PREFIX: &str = "https://github.com/Beelzebub2/lumen/releases/download/";
+use lumen_kit::release_origin;
 const MAX_SETUP_BYTES: u64 = 200 * 1024 * 1024;
-/// Written next to Lumen.exe by Lumen Setup; its presence marks an installed copy.
+/// Written next to Lumen.exe by PhoneDeskSync Setup; its presence marks an installed copy.
 const UNINSTALLER: &str = "Uninstall Lumen.exe";
 
 pub const WORDS: Words = Words {
-    never: "This copy doesn't update itself. One installed with Lumen Setup does.",
+    never: "This copy doesn't update itself. One installed with PhoneDeskSync Setup does.",
     ready: ("is ready", "is ready to install"),
     get: ("Restart to install", "Restarting…"),
 };
@@ -31,7 +31,7 @@ pub struct Download {
     sha256: String,
 }
 
-/// The folder of this Lumen, if Lumen Setup installed it there.
+/// The folder of this PhoneDeskSync, if PhoneDeskSync Setup installed it there.
 fn install_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -42,14 +42,14 @@ pub fn installed() -> bool {
     install_dir().is_some()
 }
 
-/// Runs the downloaded setup on Lumen's folder, and has Lumen close, which the setup waits for.
+/// Runs the downloaded setup on PhoneDeskSync's folder, and has PhoneDeskSync close, which the setup waits for.
 pub fn install(setup: &Ready, amoled: bool) -> Result<bool, String> {
-    let dir = install_dir().ok_or("This copy of Lumen wasn't installed by Lumen Setup.")?;
+    let dir = install_dir().ok_or("This copy of PhoneDeskSync wasn't installed by PhoneDeskSync Setup.")?;
     std::process::Command::new(setup)
         .arg("--update")
         .arg("--install-dir")
         .arg(&dir)
-        // The setup's window wears the theme that Lumen does.
+        // The setup's window wears the theme that PhoneDeskSync does.
         .args(amoled.then_some("--amoled"))
         .current_dir(std::env::temp_dir())
         .spawn()
@@ -102,7 +102,7 @@ async fn fetch(client: &reqwest::Client, download: &Download, path: &Path, progr
     std::fs::write(path, &bytes).map_err(|error| error.to_string())
 }
 
-/// The setup of a release, if it has one Lumen can trust: named `Lumen-Setup-<version>.exe`, from this
+/// The setup of a release, if it has one PhoneDeskSync can trust: named `PhoneDeskSync-Setup-<version>.exe` (or its original `Lumen-Setup-` name), from this
 /// repository's releases, with a SHA-256 digest.
 pub fn pick(release: &serde_json::Value) -> Option<Download> {
     if release["draft"].as_bool().unwrap_or(false) || release["prerelease"].as_bool().unwrap_or(false) {
@@ -110,17 +110,19 @@ pub fn pick(release: &serde_json::Value) -> Option<Download> {
     }
     let version = release["tag_name"].as_str()?.strip_prefix('v')?.to_owned();
     parse_version(&version)?;
-    let name = format!("Lumen-Setup-{version}.exe");
-    let asset = release["assets"].as_array()?.iter().find(|asset| asset["name"].as_str() == Some(name.as_str()))?;
+    let assets = release["assets"].as_array()?;
+    let (asset, name) = [format!("PhoneDeskSync-Setup-{version}.exe"), format!("Lumen-Setup-{version}.exe")].into_iter().find_map(|name| {
+        assets.iter().find(|a| a["name"].as_str() == Some(&name)).map(|a| (a, name))
+    })?;
     let url = asset["browser_download_url"].as_str()?;
-    if !url.starts_with(DOWNLOAD_PREFIX) {
+    if !release_origin::asset(url, &version, &name) {
         return None;
     }
     let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
     if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let size = asset["size"].as_u64().filter(|size| *size > 0)?;
+    let size = asset["size"].as_u64().filter(|size| (1..=MAX_SETUP_BYTES).contains(size))?;
     Some(Download { version, url: url.to_owned(), size, sha256 })
 }
 
@@ -149,6 +151,15 @@ mod tests {
             picked,
             Some(Download { version: "1.2.0".into(), url: url.into(), size: 4_900_000, sha256: SHA.into() })
         );
+    }
+
+    #[test]
+    fn accepts_both_setup_names_from_the_renamed_repository() {
+        for name in ["Lumen-Setup-1.2.0.exe", "PhoneDeskSync-Setup-1.2.0.exe"] {
+            let url = format!("https://github.com/Beelzebub2/phonedesksync/releases/download/v1.2.0/{name}");
+            let picked = pick(&release("v1.2.0", name, &url, &format!("sha256:{SHA}"))).unwrap();
+            assert_eq!(picked.url, url);
+        }
     }
 
     #[test]

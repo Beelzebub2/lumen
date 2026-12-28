@@ -395,7 +395,7 @@ impl Movie {
                     out.extend([0; 8]);
                     out.extend(if pictures { b"vide" } else { b"soun" });
                     out.extend([0; 12]);
-                    out.extend(b"Lumen\0");
+                    out.extend(b"PhoneDeskSync\0");
                 }));
                 out.extend(boxed(b"minf", |out| {
                     out.extend(if pictures {

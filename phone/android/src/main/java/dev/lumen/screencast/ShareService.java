@@ -180,7 +180,7 @@ public class ShareService extends Service {
         Runnable work = () -> {
             if (service.projection == null) return;
             if (service.display == null) {
-                service.display = service.projection.createVirtualDisplay("Lumen", width, height, dpi,
+                service.display = service.projection.createVirtualDisplay("PhoneDeskSync", width, height, dpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, service.main);
             } else {
                 service.display.resize(width, height, dpi);

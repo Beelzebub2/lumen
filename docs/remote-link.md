@@ -7,7 +7,7 @@ Remote Link keeps a phone and a saved PC linked when they are on different netwo
 Save the PC first, with the phone's PIN. That works at home only.
 
 1. With both on the same network, open the phone's page in the desktop app and press **Turn on** beside **Remote Link** in its options. Or do it on the phone: open **PCs** and then the options of the PC.
-2. Lumen shows a short code. Press **Copy and open GitHub**, sign in there and type the code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.
+2. PhoneDeskSync shows a short code. Press **Copy and open GitHub**, sign in there and type the code. PhoneDeskSync asks GitHub for no permissions, and the server keeps neither your name nor your password.
 3. The other device follows by itself.
 
 To use another server, turn on **Use another server** on the PC or press **Another server** on the phone, and type its address. A server without GitHub sign-in needs a code from its owner.
@@ -16,7 +16,7 @@ Turn the switch off to pause it. **Forget this PC** on the phone ends the pairin
 
 ## Away from home
 
-- Lumen looks for the local network first and keeps looking while the link goes through the server. Once both devices are on the same network, the link and an open screen move there by themselves, and the limits below end.
+- PhoneDeskSync looks for the local network first and keeps looking while the link goes through the server. Once both devices are on the same network, the link and an open screen move there by themselves, and the limits below end.
 - The phone's screen opens from the PC while the phone shares it. The two try to reach each other directly, and use the server only when that fails. The picture is at most 720p at 30 frames a second, with up to 8 Mbps directly and 4 Mbps through the server. **Statistics** in the viewer shows which way it takes.
 - One PC can watch from away, and only while nobody watches on the phone's own network. The phone makes one picture for everyone, so a slow connection far away would spoil it for those at home.
 - The PC's screen opens on the phone too, once you allow it on the PC: turn on **Settings > Phone remote > Also when they are away from home** there. The same switch lets the phone be the PC's mouse and keyboard and run its commands from away. It starts off, because whoever holds the unlocked phone can then use the PC from anywhere. The picture is at most 900p at 30 frames a second, and adapts to the connection.
@@ -26,9 +26,11 @@ Turn the switch off to pause it. **Forget this PC** on the phone ends the pairin
 - The PC's sound on the phone arrives a little later than at home, because more of it is kept back against uneven connections.
 - A copied picture that is too large for the server stays on the device it was copied on.
 
-## Lumen's server
+<a id="lumens-server"></a>
 
-Lumen uses `relay.lumen.rrmtools.uk` unless you pick another. It is small and shared, so it has limits:
+## PhoneDeskSync's server
+
+PhoneDeskSync uses `relay.lumen.rrmtools.uk` unless you pick another. It is small and shared, so it has limits:
 
 | What | Limit |
 | --- | --- |
@@ -91,9 +93,9 @@ Each limit is a setting in `relay.env`, a whole number:
 
 ## How it works
 
-Each device has an Ed25519 key for one pairing and one server, and proves it at every connection. Over that connection the phone and the PC make fresh X25519 keys, bound to the key they share since pairing, and encrypt with ChaCha20-Poly1305, one key for each direction. They reconnect for fresh keys after 24 hours or 2²⁴ frames. A frame starts with a byte for its kind, a message or sound, which is also inside the encrypted part. The settings on both devices are sealed with DPAPI on Windows and an Android Keystore key on Android; older versions of Lumen can't read them. If a device can't read its own any more, because the file is damaged or its key is gone, it sets the file aside as `settings.damaged` and starts anew, and the two have to be paired again.
+Each device has an Ed25519 key for one pairing and one server, and proves it at every connection. Over that connection the phone and the PC make fresh X25519 keys, bound to the key they share since pairing, and encrypt with ChaCha20-Poly1305, one key for each direction. They reconnect for fresh keys after 24 hours or 2²⁴ frames. A frame starts with a byte for its kind, a message or sound, which is also inside the encrypted part. The settings on both devices are sealed with DPAPI on Windows and an Android Keystore key on Android; older versions of PhoneDeskSync can't read them. If a device can't read its own any more, because the file is damaged or its key is gone, it sets the file aside as `settings.damaged` and starts anew, and the two have to be paired again.
 
-**Sign-in.** The server runs GitHub's device flow and asks for no scope. It passes on the code to type, reads the account's number and creation date, and drops GitHub's token. The device that signed in also gets a code for its partner, which it sends over the encrypted local link. Lumen never opens an address a server gives it: the page to type the code on is fixed in the app.
+**Sign-in.** The server runs GitHub's device flow and asks for no scope. It passes on the code to type, reads the account's number and creation date, and drops GitHub's token. The device that signed in also gets a code for its partner, which it sends over the encrypted local link. PhoneDeskSync never opens an address a server gives it: the page to type the code on is fixed in the app.
 
 **Messages and sound.** The server passes frames of up to 256 KiB between the two devices of a pair, and keeps at most 256 KiB waiting for each. If a device takes no more, the server ends the connection and both start again with fresh keys. The PC lets at most 16 packets of sound wait for an answer and drops what doesn't fit, so messages still get through.
 

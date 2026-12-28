@@ -211,7 +211,7 @@ fn start_size() -> (f64, f64) {
 /// Opens the window itself, out of sight.
 fn open(event_loop: &ActiveEventLoop, shared: &Shared, size: impl Into<winit::dpi::Size>) -> Result<Shell, String> {
     let attributes = Window::default_attributes()
-        .with_title("Lumen")
+        .with_title("PhoneDeskSync")
         .with_inner_size(size)
         .with_min_inner_size(winit::dpi::LogicalSize::new(460.0, 480.0));
     Shell::new(event_loop, &shared.gpu, attributes, shared.proxy.clone())
@@ -274,7 +274,7 @@ impl MainWindow {
                 self.state.add.moved(shell.window.id());
                 self.shell = shell;
             }
-            Err(error) => log::error!("Could not open Lumen's window again: {error}"),
+            Err(error) => log::error!("Could not open PhoneDeskSync's window again: {error}"),
         }
     }
 
@@ -347,7 +347,7 @@ impl State {
         ui.painter().vline(side.max.x, side.y_range(), Stroke::new(1.0, theme::edge()));
 
         // Over the page, whose sky reaches up to the window's edge.
-        let bar = TitleBar { title: if narrow { "" } else { "Lumen" }, height: TITLE, pin: None, maximize: true, brand: true };
+        let bar = TitleBar { title: if narrow { "" } else { "PhoneDeskSync" }, height: TITLE, pin: None, maximize: true, brand: true };
         match shell::title_bar(ui, window, title, &bar) {
             Some(TitleAction::Minimize) => window.set_minimized(true),
             Some(TitleAction::Maximize) => window.set_maximized(!window.is_maximized()),
@@ -583,7 +583,7 @@ impl State {
                 if narrow {
                     let button = Rect::from_center_size(pos2(rect.center().x, bottom - 8.0 - 20.0 + down), vec2(40.0, 40.0));
                     let look = IconLook { size: 40.0, icon: 19.0, radius: 12, stroke: 1.8, border: false, danger: false, on: true, dim: false };
-                    let label = if self.getting { label.to_string() } else { format!("{label}: Lumen {version}") };
+                    let label = if self.getting { label.to_string() } else { format!("{label}: PhoneDeskSync {version}") };
                     return widgets::icon_button(ui, Id::unique("sidebar-update"), button, &icons::DOWNLOAD, look, &label).clicked();
                 }
                 let tall = if low { HEIGHT } else { 100.0 };
@@ -593,7 +593,7 @@ impl State {
                     ui.painter().rect_filled(card, CornerRadius::same(16), warm());
                     let mark = Rect::from_min_size(card.min + vec2(12.0, 10.0), vec2(28.0, 28.0));
                     self.update.mark(ui, mark, warm());
-                    let text = theme::headline(ui.painter(), &format!("Lumen {version} {}", WORDS.ready.0), 13.5, TEXT, card.max.x - mark.max.x - 22.0);
+                    let text = theme::headline(ui.painter(), &format!("PhoneDeskSync {version} {}", WORDS.ready.0), 13.5, TEXT, card.max.x - mark.max.x - 22.0);
                     ui.painter().galley(pos2(mark.max.x + 12.0, mark.center().y - text.size().y / 2.0), text, TEXT);
                     button = Rect::from_min_max(pos2(card.min.x + 10.0, card.max.y - 10.0 - 38.0), card.max - vec2(10.0, 10.0));
                 }

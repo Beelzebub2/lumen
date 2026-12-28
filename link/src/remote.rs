@@ -47,7 +47,7 @@ impl Trouble {
     pub fn text(self) -> &'static str {
         match self {
             Self::Revoked => "Remote Link was turned off for this device. Turn it on again.",
-            Self::Full => "The server is full. Lumen tries again later.",
+            Self::Full => "The server is full. PhoneDeskSync tries again later.",
             Self::TooManyPairs => "Too many of your devices use this server right now.",
             Self::Unpaired => "Turn on Remote Link for this pairing again.",
             Self::Untrusted => "The other device couldn't prove who it is.",
@@ -150,7 +150,7 @@ impl Device {
     /// The server as people know it.
     pub fn place(&self) -> String {
         if origin(OUR_SERVER).is_ok_and(|ours| ours == self.server) {
-            return "Lumen's server".into();
+            return "PhoneDeskSync's server".into();
         }
         let name = self.server.split_once("://").map_or(self.server.as_str(), |(_, rest)| rest);
         name.trim_end_matches('/').into()

@@ -300,7 +300,7 @@
       const scheme = !remoteHost && location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${scheme}://${target}/signal`);
     } catch (error) {
-      console.warn('Lumen: could not open the signaling socket', error);
+      console.warn('PhoneDeskSync: could not open the signaling socket', error);
       onConnectionLost();
       return;
     }
@@ -323,7 +323,7 @@
       chain = chain
         .then(() => handleMessage(message, generation))
         .catch((error) => {
-          console.warn('Lumen:', error);
+          console.warn('PhoneDeskSync:', error);
           if (generation === state.generation) reconnectSoon();
         });
     }).then((say) => {
@@ -333,7 +333,7 @@
     }, (error) => {
       if (generation !== state.generation) return;
       if (error instanceof LumenSecure.Refusal) handleRefusal(error);
-      else console.warn('Lumen:', error);
+      else console.warn('PhoneDeskSync:', error);
     });
     ws.addEventListener('close', () => {
       if (generation !== state.generation) return;
@@ -356,7 +356,7 @@
         const name = typeof message.device === 'string' && message.device ? message.device : 'Phone';
         rememberCredentials(message, name);
         deviceName.textContent = name;
-        document.title = `${name} · Lumen`;
+        document.title = `${name} · PhoneDeskSync`;
         if (app.dataset.view !== 'live') {
           showStatus({ title: 'Starting the stream…', detail: `Connected to ${name}.` });
         }
@@ -385,7 +385,7 @@
               sdpMLineIndex: message.sdpMLineIndex ?? null,
             });
           } catch (error) {
-            console.debug('Lumen: ICE candidate ignored', error);
+            console.debug('PhoneDeskSync: ICE candidate ignored', error);
           }
         }
         break;
@@ -423,7 +423,7 @@
         break;
       case 'bad-pin':
         forgetCredentials();
-        showGate('That PIN is not right. Check the PIN in the Lumen app on your phone.', true);
+        showGate('That PIN is not right. Check the PIN in the PhoneDeskSync app on your phone.', true);
         break;
       case 'locked':
         forgetCredentials();
@@ -435,7 +435,7 @@
         break;
       case 'version':
       case 'outdated':
-        giveUp('Reload this page', 'This page and the Lumen app on your phone don’t fit together. Reload the page, and update Lumen on the phone.');
+        giveUp('Reload this page', 'This page and the PhoneDeskSync app on your phone don’t fit together. Reload the page, and update PhoneDeskSync on the phone.');
         break;
       default:
         // Temporary problem; the socket closes next and the page reconnects.
@@ -476,7 +476,7 @@
     try {
       transceiver.direction = 'sendonly';
     } catch (error) {
-      console.debug('Lumen: cannot send to the phone', error);
+      console.debug('PhoneDeskSync: cannot send to the phone', error);
       return null;
     }
     preferH264(transceiver);
@@ -495,7 +495,7 @@
     try {
       transceiver.setCodecPreferences(capabilities.codecs.slice().sort((a, b) => rank(a) - rank(b)));
     } catch (error) {
-      console.debug('Lumen: codec order unchanged', error);
+      console.debug('PhoneDeskSync: codec order unchanged', error);
     }
   }
 
@@ -603,14 +603,14 @@
       exitFullscreen();
       showStatus({
         title: 'Sharing stopped',
-        detail: 'Start sharing again in the Lumen app and this page reconnects by itself.',
+        detail: 'Start sharing again in the PhoneDeskSync app and this page reconnects by itself.',
         secondary: changePinButton,
       });
       state.retryDelay = 2000;
     } else if (!state.hadWelcome) {
       showStatus({
         title: 'Waiting for your phone',
-        detail: 'Open Lumen on your phone and tap Go live. This page connects automatically.',
+        detail: 'Open PhoneDeskSync on your phone and tap Go live. This page connects automatically.',
         secondary: changePinButton,
       });
     } else {
@@ -776,7 +776,7 @@
         app.webkitRequestFullscreen();
       }
     } catch (error) {
-      console.debug('Lumen: full screen unavailable', error);
+      console.debug('PhoneDeskSync: full screen unavailable', error);
     }
   }
 
@@ -822,7 +822,7 @@
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `lumen-${timestamp()}.png`;
+      link.download = `phonedesksync-${timestamp()}.png`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -959,7 +959,7 @@
       await transceiver.sender.replaceTrack(track);
       await tuneSender(transceiver.sender);
     } catch (error) {
-      console.warn('Lumen: could not send this PC', error);
+      console.warn('PhoneDeskSync: could not send this PC', error);
       track.stop();
       toast('Could not send this PC to the phone');
       return;
@@ -985,7 +985,7 @@
     try {
       await sender.setParameters(parameters);
     } catch (error) {
-      console.debug('Lumen: sender limits unchanged', error);
+      console.debug('PhoneDeskSync: sender limits unchanged', error);
     }
   }
 
@@ -1416,11 +1416,11 @@
 
   controlButton.addEventListener('click', () => {
     if (control.phone === 'setup') {
-      toast('To control the phone, open Lumen’s settings on it and set up Control from your PC');
+      toast('To control the phone, open PhoneDeskSync’s settings on it and set up Control from your PC');
       return;
     }
     if (control.phone === 'off') {
-      toast('Control is off on the phone. Turn it on under Control in Lumen.');
+      toast('Control is off on the phone. Turn it on under Control in PhoneDeskSync.');
       return;
     }
     if (app.classList.contains('covering')) {
@@ -1566,7 +1566,7 @@
   const givenName = params.get('name');
   if (givenName) {
     deviceName.textContent = givenName.slice(0, 60);
-    document.title = `${deviceName.textContent} · Lumen`;
+    document.title = `${deviceName.textContent} · PhoneDeskSync`;
   }
 
   // The desktop app adds its own window controls on top of this page.

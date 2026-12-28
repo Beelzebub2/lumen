@@ -1,7 +1,7 @@
 [package]
 name = "lumen-link"
-version = "1.14.0"
-description = "How a Lumen phone and a Lumen PC keep in touch: the messages, the handshake and the encrypted frames"
+version = "1.15.0"
+description = "How a PhoneDeskSync phone and a PhoneDeskSync PC keep in touch: the messages, the handshake and the encrypted frames"
 license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.89"

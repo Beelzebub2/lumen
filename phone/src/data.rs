@@ -172,7 +172,7 @@ impl<S: Socket> Connection<'_, S> {
             Ask::People { search } => aside(move || phone.people(&search)).await.map(|people| Answer::People { people }),
             // The end of a file the phone did not want: it was told already.
             Ask::End => return Ok(()),
-            Ask::Unknown => Err(Failure { why: Why::Failed, detail: "this Lumen does not know how".into() }),
+            Ask::Unknown => Err(Failure { why: Why::Failed, detail: "this PhoneDeskSync does not know how".into() }),
         };
         let answer = answer.unwrap_or_else(|Failure { why, detail }| Answer::Failed { why, detail });
         self.say(&answer).await

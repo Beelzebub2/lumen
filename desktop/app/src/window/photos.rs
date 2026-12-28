@@ -64,7 +64,7 @@ impl Photos {
             return;
         }
         if !phone.can(features::PHOTOS) {
-            let text = format!("On {}, open Lumen's settings, then Files and photos, and turn on Photos and videos.", phone.name);
+            let text = format!("On {}, open PhoneDeskSync's settings, then Files and photos, and turn on Photos and videos.", phone.name);
             parts::notice(ui, page, &icons::PICTURE, "The phone does not show its photos", &text, None);
             return;
         }

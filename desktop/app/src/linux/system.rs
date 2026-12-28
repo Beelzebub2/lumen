@@ -123,9 +123,9 @@ fn start_line() -> Option<String> {
 pub fn set_start_at_sign_in(on: bool) -> Result<(), String> {
     let file = autostart().ok_or("there is no home folder")?;
     if on {
-        let line = start_line().ok_or("Lumen's own file is unknown")?;
+        let line = start_line().ok_or("PhoneDeskSync's own file is unknown")?;
         std::fs::create_dir_all(file.parent().unwrap()).map_err(|error| error.to_string())?;
-        let entry = format!("[Desktop Entry]\nType=Application\nName=Lumen\nIcon={APP_ID}\n{line}\nTerminal=false\n");
+        let entry = format!("[Desktop Entry]\nType=Application\nName=PhoneDeskSync\nIcon={APP_ID}\n{line}\nTerminal=false\n");
         std::fs::write(file, entry).map_err(|error| error.to_string())
     } else {
         match std::fs::remove_file(file) {
@@ -252,7 +252,7 @@ fn start(command: &mut std::process::Command) -> Result<(), String> {
 }
 
 /// Why phones can't be shown this PC's screen.
-pub const NO_SCREEN: &str = "Lumen needs GStreamer's plugins for this, one that encodes H.264 among them. Install them, then start Lumen again.";
+pub const NO_SCREEN: &str = "PhoneDeskSync needs GStreamer's plugins for this, one that encodes H.264 among them. Install them, then start PhoneDeskSync again.";
 /// What the field for a command shows while it is empty.
 pub const COMMAND_HINT: &str = "Command, such as loginctl lock-session";
 

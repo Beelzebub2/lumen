@@ -104,7 +104,7 @@ impl Screen {
             close: false,
         };
         if screen.info.running {
-            screen.notice = Some("Lumen is open. Close it before you go on.".into());
+            screen.notice = Some("PhoneDeskSync is open. Close it before you go on.".into());
         }
         // Started by Lumen to update itself: no questions, the shortcuts stay as they are.
         if screen.info.update {
@@ -115,9 +115,9 @@ impl Screen {
 
     pub fn title(&self) -> &'static str {
         if self.info.mode == Mode::Install {
-            "Lumen Setup"
+            "PhoneDeskSync Setup"
         } else {
-            "Uninstall Lumen"
+            "Uninstall PhoneDeskSync"
         }
     }
 
@@ -134,43 +134,43 @@ impl Screen {
         let version = self.info.version;
         if !self.installing() {
             return Words {
-                title: "Uninstall Lumen".into(),
+                title: "Uninstall PhoneDeskSync".into(),
                 lede: format!(
-                    "This removes Lumen{} and its shortcuts from this PC.",
+                    "This removes PhoneDeskSync{} and its shortcuts from this PC.",
                     self.info.installed.as_deref().filter(|had| !had.is_empty()).map(|had| format!(" {had}")).unwrap_or_default()
                 ),
                 action: "Uninstall".into(),
-                working: "Uninstalling Lumen".into(),
+                working: "Uninstalling PhoneDeskSync".into(),
                 busy: "Uninstalling…",
             };
         }
         match self.info.installed.as_deref() {
             None => Words {
-                title: "Install Lumen".into(),
+                title: "Install PhoneDeskSync".into(),
                 lede: "Your phone on this PC: its notifications, clipboard, sound and screen.".into(),
                 action: "Install".into(),
-                working: "Installing Lumen".into(),
+                working: "Installing PhoneDeskSync".into(),
                 busy: "Installing…",
             },
             Some(had) if had.is_empty() || compare(had, version) == 0 => Words {
-                title: "Reinstall Lumen".into(),
-                lede: format!("{} is already on this PC. {KEEP}", if had.is_empty() { "Lumen".to_string() } else { format!("Lumen {had}") }),
+                title: "Reinstall PhoneDeskSync".into(),
+                lede: format!("{} is already on this PC. {KEEP}", if had.is_empty() { "PhoneDeskSync".to_string() } else { format!("PhoneDeskSync {had}") }),
                 action: "Reinstall".into(),
-                working: "Reinstalling Lumen".into(),
+                working: "Reinstalling PhoneDeskSync".into(),
                 busy: "Reinstalling…",
             },
             Some(had) if compare(had, version) < 0 => Words {
-                title: "Update Lumen".into(),
-                lede: format!("Lumen {had} is on this PC. Updating to {version} keeps your saved phones."),
+                title: "Update PhoneDeskSync".into(),
+                lede: format!("PhoneDeskSync {had} is on this PC. Updating to {version} keeps your saved phones."),
                 action: "Update".into(),
-                working: "Updating Lumen".into(),
+                working: "Updating PhoneDeskSync".into(),
                 busy: "Updating…",
             },
             Some(had) => Words {
-                title: format!("Go back to Lumen {version}"),
-                lede: format!("This PC has Lumen {had}, which is newer. {KEEP}"),
+                title: format!("Go back to PhoneDeskSync {version}"),
+                lede: format!("This PC has PhoneDeskSync {had}, which is newer. {KEEP}"),
                 action: format!("Install {version}"),
-                working: format!("Installing Lumen {version}"),
+                working: format!("Installing PhoneDeskSync {version}"),
                 busy: "Installing…",
             },
         }
@@ -178,11 +178,11 @@ impl Screen {
 
     fn step_name(&self, step: &str) -> Option<&'static str> {
         let name = match (self.installing(), step) {
-            (true, "unpack") => "Unpacking Lumen",
+            (true, "unpack") => "Unpacking PhoneDeskSync",
             (true, "shortcuts") => "Adding shortcuts",
-            (true, "register") => "Adding Lumen to Apps",
+            (true, "register") => "Adding PhoneDeskSync to Apps",
             (false, "shortcuts") => "Removing shortcuts",
-            (false, "register") => "Removing Lumen from Apps",
+            (false, "register") => "Removing PhoneDeskSync from Apps",
             (false, "files") => "Deleting files",
             (false, "data") => "Deleting saved phones",
             (_, "done") => "Done",
@@ -200,7 +200,7 @@ impl Screen {
         self.notice = None;
         self.shown = 0.0;
         self.target = 0.0;
-        self.marks = vec![(0.0, if self.installing() { "Unpacking Lumen" } else { "Removing shortcuts" })];
+        self.marks = vec![(0.0, if self.installing() { "Unpacking PhoneDeskSync" } else { "Removing shortcuts" })];
         self.finished = None;
         self.full = None;
         self.started = now;
@@ -293,8 +293,8 @@ impl Screen {
         self.stage = Stage::Ready;
         self.retry = true;
         self.notice = Some(match failure.kind {
-            "running" => "Lumen is still open. Close it, then try again.".to_string(),
-            "missing" => "Lumen isn’t installed any more.".to_string(),
+            "running" => "PhoneDeskSync is still open. Close it, then try again.".to_string(),
+            "missing" => "PhoneDeskSync isn’t installed any more.".to_string(),
             _ => format!("Setup couldn’t finish. {}", failure.message),
         });
     }
@@ -305,7 +305,7 @@ impl Screen {
             Ok(()) => self.close = true,
             Err(failure) => {
                 self.opening = false;
-                self.notice = Some(format!("Lumen couldn’t start. {}", failure.message));
+                self.notice = Some(format!("PhoneDeskSync couldn’t start. {}", failure.message));
             }
         }
     }
@@ -315,17 +315,17 @@ impl Screen {
         let words = self.words();
         match self.stage {
             Stage::Ready if !self.installing() && self.info.installed.is_none() => {
-                ("Lumen isn’t installed".into(), "There’s nothing to remove from this PC.".into())
+                ("PhoneDeskSync isn’t installed".into(), "There’s nothing to remove from this PC.".into())
             }
             Stage::Ready => (words.title, words.lede),
             Stage::Working => (words.working, "This takes a few seconds.".into()),
             Stage::Done if self.installing() && self.info.update => {
-                (format!("Lumen {} is installed", self.info.version), "Lumen opens again in a moment.".into())
+                (format!("PhoneDeskSync {} is installed", self.info.version), "PhoneDeskSync opens again in a moment.".into())
             }
-            Stage::Done if self.installing() => ("Lumen is ready".into(), "Next, open Lumen on your phone, on the same Wi-Fi as this PC.".into()),
+            Stage::Done if self.installing() => ("PhoneDeskSync is ready".into(), "Next, open PhoneDeskSync on your phone, on the same Wi-Fi as this PC.".into()),
             Stage::Done => (
-                "Lumen is uninstalled".into(),
-                if self.choice { "Nothing of Lumen is left on this PC." } else { "Your saved phones stay, in case you install Lumen again." }.into(),
+                "PhoneDeskSync is uninstalled".into(),
+                if self.choice { "Nothing of PhoneDeskSync is left on this PC." } else { "Your saved phones stay, in case you install PhoneDeskSync again." }.into(),
             ),
         }
     }
@@ -478,7 +478,7 @@ impl Screen {
 
     fn option_row(&mut self, ui: &mut Ui, rect: Rect, desktop: bool) {
         let (title, sub, icon) = if desktop {
-            ("Desktop shortcut", "Put Lumen on the desktop too.", &icons::DESKTOP)
+            ("Desktop shortcut", "Put PhoneDeskSync on the desktop too.", &icons::DESKTOP)
         } else {
             ("Saved phones", "Remove them from this PC too.", &icons::PHONE)
         };
@@ -606,7 +606,7 @@ impl Screen {
             Stage::Working => (None, words.busy.into(), if installing { Kind::Primary } else { Kind::Danger }, false),
             Stage::Done if installing && self.info.update => (None, "Opening…".into(), Kind::Primary, false),
             Stage::Done if installing => {
-                (Some("Close"), if self.opening { "Opening…".into() } else { "Open Lumen".into() }, Kind::Primary, !self.opening)
+                (Some("Close"), if self.opening { "Opening…".into() } else { "Open PhoneDeskSync".into() }, Kind::Primary, !self.opening)
             }
             Stage::Done => (None, "Close".into(), Kind::Primary, true),
         };

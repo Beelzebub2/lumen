@@ -81,7 +81,7 @@ impl std::fmt::Display for PairError {
                 write!(f, "Too many wrong PINs. Try again in {secs} s.")
             }
             PairError::Off => write!(f, "Link is turned off on the phone."),
-            PairError::Outdated => write!(f, "Update Lumen on the phone first. The one there can't pair safely."),
+            PairError::Outdated => write!(f, "Update PhoneDeskSync on the phone first. The one there can't pair safely."),
             PairError::Failed(reason) => write!(f, "{reason}"),
         }
     }
@@ -1066,7 +1066,7 @@ fn pair_trouble(trouble: Trouble) -> PairError {
         Trouble::Turned(LinkError::Refused(code)) => match code.as_str() {
             codes::BAD_PIN => PairError::BadPin,
             codes::OFF => PairError::Off,
-            codes::VERSION => PairError::Failed("Update Lumen on this PC first.".into()),
+            codes::VERSION => PairError::Failed("Update PhoneDeskSync on this PC first.".into()),
             other => PairError::Failed(format!("The phone refused pairing ({other}).")),
         },
         Trouble::Turned(LinkError::Impostor) => PairError::Failed("What answers there doesn't know the PIN, so it isn't your phone.".into()),

@@ -717,7 +717,7 @@ impl Discovery {
                 return self.phone(&id).ok_or_else(|| "The phone went away.".to_string());
             }
         }
-        Err("No Lumen phone answered at that address. Check that Lumen is open and on the same Wi-Fi.".into())
+        Err("No PhoneDeskSync phone answered at that address. Check that PhoneDeskSync is open and on the same Wi-Fi.".into())
     }
 }
 
@@ -752,7 +752,7 @@ fn parse_address(text: &str) -> Result<Vec<SocketAddr>, String> {
     if let Ok(ip) = bare.parse::<IpAddr>() {
         return Ok((FIRST_PORT..=LAST_PORT).map(|port| SocketAddr::new(ip, port)).collect());
     }
-    Err("Type the address shown in the Lumen app, for example 192.168.1.20:8080.".into())
+    Err("Type the address shown in the PhoneDeskSync app, for example 192.168.1.20:8080.".into())
 }
 
 /// Active non-virtual private IPv4 interfaces as `(address, netmask)`.

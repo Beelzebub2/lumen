@@ -1,10 +1,10 @@
-//! Updates on Linux: Lumen came as a package, which the system's own tools install, so Lumen only tells when there is a
+//! Updates on Linux: PhoneDeskSync came as a package, which the system's own tools install, so PhoneDeskSync only tells when there is a
 //! newer one and opens its page.
 
 use super::{parse_version, Words};
 use crate::system;
 
-const PAGE: &str = "https://github.com/Beelzebub2/lumen/releases/tag/";
+use lumen_kit::release_origin;
 
 pub const WORDS: Words = Words {
     never: "This copy doesn't look for updates. One installed from a package does.",
@@ -19,6 +19,7 @@ pub type Ready = String;
 #[derive(Debug, PartialEq)]
 pub struct Download {
     pub version: String,
+    page: String,
 }
 
 /// Whether this copy came from a package.
@@ -35,12 +36,13 @@ pub fn pick(release: &serde_json::Value) -> Option<Download> {
     parse_version(&version)?;
     let package = |name: &str| name.ends_with(".deb") || name.ends_with(".rpm");
     let has = release["assets"].as_array()?.iter().any(|asset| asset["name"].as_str().is_some_and(package));
-    has.then_some(Download { version })
+    let page = release["html_url"].as_str().filter(|url| release_origin::page(url, &version))?;
+    has.then_some(Download { version, page: page.to_owned() })
 }
 
 /// There is nothing to download: the page is where the packages are.
 pub async fn get(_client: &reqwest::Client, download: Download, _progress: &(dyn Fn(u8) + Send + Sync)) -> Result<Ready, String> {
-    Ok(format!("{PAGE}v{}", download.version))
+    Ok(download.page)
 }
 
 pub fn install(page: &Ready, _amoled: bool) -> Result<bool, String> {
@@ -54,10 +56,13 @@ mod tests {
 
     #[test]
     fn only_releases_with_a_package_are_offered() {
-        let release = |tag: &str, asset: &str| json!({ "tag_name": tag, "assets": [{ "name": "lumen-1.7.0.apk" }, { "name": asset }] });
-        assert_eq!(pick(&release("v1.7.0", "lumen_1.7.0_amd64.deb")), Some(Download { version: "1.7.0".into() }));
+        let release = |tag: &str, asset: &str| json!({ "tag_name": tag, "html_url": format!("https://github.com/Beelzebub2/phonedesksync/releases/tag/{tag}"), "assets": [{ "name": "lumen-1.7.0.apk" }, { "name": asset }] });
+        assert_eq!(pick(&release("v1.7.0", "lumen_1.7.0_amd64.deb")), Some(Download { version: "1.7.0".into(), page: "https://github.com/Beelzebub2/phonedesksync/releases/tag/v1.7.0".into() }));
         assert_eq!(pick(&release("v1.7.0", "Lumen-Setup-1.7.0.exe")), None);
         assert_eq!(pick(&release("../x", "lumen_1.7.0_amd64.deb")), None);
+        let mut wrong_page = release("v1.7.0", "lumen_1.7.0_amd64.deb");
+        wrong_page["html_url"] = json!("https://example.com/v1.7.0");
+        assert_eq!(pick(&wrong_page), None);
         let mut draft = release("v1.7.0", "lumen_1.7.0_amd64.deb");
         draft["prerelease"] = json!(true);
         assert_eq!(pick(&draft), None);

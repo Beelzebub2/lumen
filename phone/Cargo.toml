@@ -1,7 +1,7 @@
 [package]
 name = "lumen-phone"
-version = "1.14.0"
-description = "Lumen for Android: shares the phone's screen and sound, and keeps it linked to saved PCs"
+version = "1.15.0"
+description = "PhoneDeskSync for Android: shares the phone's screen and sound, and keeps it linked to saved PCs"
 license = "GPL-3.0-only"
 edition = "2021"
 rust-version = "1.89"

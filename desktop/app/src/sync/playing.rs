@@ -64,7 +64,7 @@ impl Playing {
                         look_at = None;
                         if listener.on {
                             if let Err(error) = listener.look() {
-                                log::debug!("Lumen does not see what plays here: {error}");
+                                log::debug!("PhoneDeskSync does not see what plays here: {error}");
                                 listener.sessions = None;
                             }
                         }

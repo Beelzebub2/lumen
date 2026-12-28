@@ -184,7 +184,7 @@ jobs:
           shared-key: setup-full
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build Lumen Setup
+      - name: Build PhoneDeskSync Setup
         run: |
           node scripts/build-installer.mjs
           cargo test --locked --release -p lumen-setup
@@ -209,7 +209,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install what Lumen is built with
+      - name: Install what PhoneDeskSync is built with
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
@@ -267,6 +267,6 @@ jobs:
           done
           gh release create "$GITHUB_REF_NAME" "${files[@]}" "${files[@]/%/.sha256}" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Lumen $VERSION" \
+            --title "PhoneDeskSync $VERSION" \
             --notes-file release-notes.md \
             --verify-tag

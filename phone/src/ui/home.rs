@@ -93,7 +93,7 @@ pub fn draw(ui: &mut Ui, area: Rect, sideways: bool, nav: &mut Nav, view: &View,
 fn name(ui: &Ui, left: f32, top: f32) {
     let mark = Rect::from_min_size(pos2(left + 2.0, top + BAR / 2.0 - 14.0), vec2(28.0, 28.0));
     brand::brand_mark(ui, mark);
-    let text = theme::headline(ui.painter(), "Lumen", 19.0, theme::TEXT, 200.0);
+    let text = theme::headline(ui.painter(), "PhoneDeskSync", 19.0, theme::TEXT, 200.0);
     ui.painter().galley(pos2(mark.max.x + 10.0, mark.center().y - text.size().y / 2.0), text, theme::TEXT);
 }
 
@@ -170,7 +170,7 @@ fn headline(view: &View) -> Headline {
     if view.sharing {
         let detail = match view.viewers.as_slice() {
             _ if view.url.is_none() && !view.linked.iter().any(|pc| pc.away) => "Connect to Wi-Fi so your PC can reach this phone.".to_string(),
-            [] if saved.is_empty() => "Now open Lumen on your PC.".to_string(),
+            [] if saved.is_empty() => "Now open PhoneDeskSync on your PC.".to_string(),
             [] => "Waiting for a PC to watch.".to_string(),
             [name] => format!("{name} is watching."),
             viewers => format!("{} PCs are watching.", viewers.len()),
@@ -192,11 +192,11 @@ fn headline(view: &View) -> Headline {
             };
             say(&format!("{} PCs linked", linked.len()), place)
         }
-        [] if saved.is_empty() => say("Connect your PC", "Open Lumen on your PC, click Add phone and enter this PIN.".to_string()),
+        [] if saved.is_empty() => say("Connect your PC", "Open PhoneDeskSync on your PC, click Add phone and enter this PIN.".to_string()),
         [] if !view.settings.link => say("Link is off", "Your PCs get nothing from this phone until you turn it on.".to_string()),
         [] => {
             let last = saved.iter().max_by_key(|pc| pc.last_seen_at.max(pc.added_at)).map_or("your PC", |pc| pc.name.as_str());
-            say("No PC nearby", format!("Open Lumen on {last} and it links by itself."))
+            say("No PC nearby", format!("Open PhoneDeskSync on {last} and it links by itself."))
         }
     }
 }
@@ -404,7 +404,7 @@ fn notifications_state(view: &View) -> String {
 fn clipboard_state(view: &View) -> &'static str {
     match (view.settings.link && view.settings.clipboard, view.control) {
         (false, _) => "Off",
-        (true, Control::Setup) => "Goes when you open Lumen",
+        (true, Control::Setup) => "Goes when you open PhoneDeskSync",
         (true, _) => "Text and pictures",
     }
 }
@@ -488,7 +488,7 @@ fn tip(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &
             None => {}
         }
     } else if notifications {
-        let detail = "Let Lumen read them, and you can answer from your linked PCs.";
+        let detail = "Let PhoneDeskSync read them, and you can answer from your linked PCs.";
         let buttons = [(None, "Not now", Kind::Ghost), (None, "Allow", Kind::Primary)];
         match entry(ui, &mut card, "tip", (&icons::BELL, false), "Get notifications on your PC", detail, &buttons).1 {
             Some(0) => change(action, |settings| settings.hide_notification_tip = true),
@@ -517,7 +517,7 @@ fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static st
     match (settings.clipboard, view.control) {
         (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
         (true, Control::Setup) => {
-            let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on Lumen in Android's Accessibility settings, once.";
+            let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on PhoneDeskSync in Android's Accessibility settings, once.";
             Some(("One switch left for your clipboard", detail, "Set up"))
         }
         _ => None,
@@ -614,7 +614,7 @@ mod tests {
             (title, detail)
         };
         assert_eq!(said(&view(&[], &[])).0, "Connect your PC");
-        assert_eq!(said(&view(&["Desk"], &[])), ("No PC nearby".into(), "Open Lumen on Desk and it links by itself.".into()));
+        assert_eq!(said(&view(&["Desk"], &[])), ("No PC nearby".into(), "Open PhoneDeskSync on Desk and it links by itself.".into()));
         assert_eq!(said(&view(&["Desk", "Sofa"], &["Desk", "Sofa"])), ("2 PCs linked".into(), "Desk and Sofa.".into()));
         let mut view = view(&["Desk"], &["Desk"]);
         assert_eq!(said(&view), ("Desk".into(), "Linked with this phone.".into()));
@@ -682,7 +682,7 @@ mod tests {
         view.notification_access = true;
         assert_eq!(notifications_state(&view), "All apps");
         view.settings.clipboard = true;
-        assert_eq!(clipboard_state(&view), "Goes when you open Lumen");
+        assert_eq!(clipboard_state(&view), "Goes when you open PhoneDeskSync");
         view.control = Control::On;
         assert_eq!(clipboard_state(&view), "Text and pictures");
         view.settings.link = false;

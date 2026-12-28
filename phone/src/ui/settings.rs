@@ -79,9 +79,9 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
     let lede = match screen {
         Screen::Home | Screen::Settings | Screen::About => "",
         Screen::Sharing => "How this phone's picture and sound go to your PC.",
-        Screen::Control => "Use this phone from the Lumen window on your PC.",
+        Screen::Control => "Use this phone from the PhoneDeskSync window on your PC.",
         Screen::Access => "Android's switch that lets your PC control this phone, and sends copies right away.",
-        Screen::KeepAccess => "One command from a PC lets Lumen turn its access back on by itself.",
+        Screen::KeepAccess => "One command from a PC lets PhoneDeskSync turn its access back on by itself.",
         Screen::Pcs => "Saved PCs connect without the PIN.",
         Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
         Screen::Notifications => "Read and answer them on your PC.",
@@ -89,7 +89,7 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Clipboard => "Copy on one, paste on the other.",
         Screen::Files => "Send files both ways, and open what is on this phone on your PC.",
         Screen::Texts => "Text and answer calls from your PC, with this phone and its number.",
-        Screen::Shortcuts => "Use Lumen without opening it.",
+        Screen::Shortcuts => "Use PhoneDeskSync without opening it.",
     };
     if screen == Screen::About {
         return;
@@ -128,7 +128,7 @@ fn root(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     card.end(ui);
     page.space(ui, GAP);
     let mut card = Card::begin(ui, page);
-    let detail = "AMOLED turns Lumen black, which saves battery on an OLED screen.";
+    let detail = "AMOLED turns PhoneDeskSync black, which saves battery on an OLED screen.";
     let amoled = view.settings.amoled;
     if let Some(index) = card.icon(&icons::THEME, amoled).choice(ui, "theme", "Theme", detail, &["Dark", "AMOLED"], amoled as usize, true) {
         change(action, move |settings| settings.amoled = index == 1);
@@ -164,7 +164,7 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let labels: Vec<String> = BITRATES_MBPS.iter().map(|mbps| mbps.to_string()).collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let current = BITRATES_MBPS.iter().position(|mbps| *mbps == settings.bitrate_mbps).unwrap_or(0);
-    let detail = "The most megabits a second Lumen sends. It sends less on its own when Wi-Fi is busy.";
+    let detail = "The most megabits a second PhoneDeskSync sends. It sends less on its own when Wi-Fi is busy.";
     if let Some(index) = card.choice(ui, "bitrate", "Top quality", detail, &labels, current, true) {
         let mbps = BITRATES_MBPS[index];
         change(action, move |settings| settings.bitrate_mbps = mbps);
@@ -182,7 +182,7 @@ fn sharing(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 fn control(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     if view.control == Control::Setup {
-        let detail = "Click, scroll, type and change the volume from the Lumen window on your PC. Android has to allow it first.";
+        let detail = "Click, scroll, type and change the volume from the PhoneDeskSync window on your PC. Android has to allow it first.";
         let (title, detail, label) = access::trouble(view.access).unwrap_or(("Let your PC control this phone", detail, "Set up"));
         if entry(ui, &mut card, "setup", (&icons::POINTER, true), title, detail, &[(None, label, Kind::Primary)]).1.is_some() {
             access::turn_on(nav, view, now, action);
@@ -192,13 +192,13 @@ fn control(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
         if let Some(on) = card.icon(&icons::POINTER, view.control == Control::On).switch(ui, "control", "Allow control", detail, view.settings.control, true) {
             change(action, move |settings| settings.control = on);
         }
-        if card.icon(&icons::SHIELD, false).button(ui, "accessibility", "Accessibility access", "Lumen is on in Android's Accessibility settings.", "Manage", true) {
+        if card.icon(&icons::SHIELD, false).button(ui, "accessibility", "Accessibility access", "PhoneDeskSync is on in Android's Accessibility settings.", "Manage", true) {
             *action = Some(Action::Accessibility);
         }
         access::keeps(ui, &mut card, nav, view, now);
     }
     card.end(ui);
-    page.note(ui, "Works only while you share your screen. To type, Lumen reads the text box you type into, and no other.", theme::FAINT);
+    page.note(ui, "Works only while you share your screen. To type, PhoneDeskSync reads the text box you type into, and no other.", theme::FAINT);
 }
 
 /// What to do when Android keeps a permission shut, under the row that asks for it.
@@ -215,7 +215,7 @@ fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Act
 fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "Stay in touch with saved PCs while Lumen runs, even when screen sharing is off.";
+    let detail = "Stay in touch with saved PCs while PhoneDeskSync runs, even when screen sharing is off.";
     if let Some(on) = card.icon(&icons::LINK, settings.link).switch(ui, "link", "Stay linked", detail, settings.link, true) {
         change(action, move |settings| settings.link = on);
     }
@@ -230,7 +230,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
         if view.battery_restricted {
             page.space(ui, GAP);
             let mut card = Card::begin(ui, page);
-            let detail = "Android may pause Lumen while the screen is off. Unrestricted battery keeps your PC linked at all times.";
+            let detail = "Android may pause PhoneDeskSync while the screen is off. Unrestricted battery keeps your PC linked at all times.";
             if entry(ui, &mut card, "battery-bg", (&icons::BATTERY, true), "Keep running in the background", detail, &[(None, "Allow", Kind::Primary)])
                 .1
                 .is_some()
@@ -242,7 +242,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     }
     page.space(ui, APART);
     page.subheading(ui, "Remote Link");
-    page.note(ui, "Reach a PC when you are away from home, through Lumen's server or your own. Everything stays encrypted between your devices. Turn it on in the PC's options, on the PCs page.", theme::MUTED);
+    page.note(ui, "Reach a PC when you are away from home, through PhoneDeskSync's server or your own. Everything stays encrypted between your devices. Turn it on in the PC's options, on the PCs page.", theme::MUTED);
     page.space(ui, APART);
     page.subheading(ui, "What linked PCs get");
     let mut card = Card::begin(ui, page);
@@ -261,7 +261,7 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     let detail = if view.notification_access || !settings.media {
         "Linked PCs show what plays on this phone, and can pause and skip it."
     } else {
-        "Linked PCs can pause and skip what plays here, once Lumen may read notifications."
+        "Linked PCs can pause and skip what plays here, once PhoneDeskSync may read notifications."
     };
     if let Some(on) = card.icon(&icons::MUSIC, false).switch(ui, "media", "Music and videos", detail, settings.media, settings.link) {
         change(action, move |settings| settings.media = on);
@@ -286,9 +286,9 @@ fn notifications(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64,
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
     let asked = if view.notification_access {
-        card.icon(&icons::CHECK, true).button(ui, "access", "Allowed by Android", "Lumen reads them only to send them to your PCs.", "Manage", true)
+        card.icon(&icons::CHECK, true).button(ui, "access", "Allowed by Android", "PhoneDeskSync reads them only to send them to your PCs.", "Manage", true)
     } else {
-        let detail = "Android hasn't let Lumen read notifications yet. Lumen reads them only to send them to your linked PCs.";
+        let detail = "Android hasn't let PhoneDeskSync read notifications yet. PhoneDeskSync reads them only to send them to your linked PCs.";
         entry(ui, &mut card, "access", (&icons::BELL, true), "Allow notification access", detail, &[(None, "Allow", Kind::Primary)]).1.is_some()
     };
     if asked {
@@ -317,7 +317,7 @@ fn notifications(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64,
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
-    page.note(ui, "Lumen's own notifications and those of apps that only say they are running are never sent.", theme::FAINT);
+    page.note(ui, "PhoneDeskSync's own notifications and those of apps that only say they are running are never sent.", theme::FAINT);
 }
 
 fn apps(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut Option<Action>) {
@@ -411,7 +411,7 @@ fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, act
     let enabled = settings.link && settings.clipboard;
     let setup = enabled && view.control == Control::Setup;
     if setup {
-        let detail = "Android hides the clipboard from apps in the background. With accessibility access, Lumen sends copies as you make them.";
+        let detail = "Android hides the clipboard from apps in the background. With accessibility access, PhoneDeskSync sends copies as you make them.";
         let label = access::trouble(view.access).map_or("Set up", |(_, _, label)| label);
         if entry(ui, &mut card, "copies", (&icons::CLIPBOARD, true), "Send copies right away", detail, &[(None, label, Kind::Primary)]).1.is_some() {
             access::turn_on(nav, view, now, action);
@@ -433,7 +433,7 @@ fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, act
         }
     }
     if enabled && view.screenshot_access && !view.notification_access {
-        let detail = "Lumen uses the screenshot notification to tell when a new file is saved.";
+        let detail = "PhoneDeskSync uses the screenshot notification to tell when a new file is saved.";
         if card.icon(&icons::BELL, false).button(ui, "capture-access", "Notification access", detail, "Allow", true) {
             *action = Some(Action::NotificationAccess);
         }
@@ -443,9 +443,9 @@ fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, act
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
     let note = if setup {
-        "Until then, copies go out when you open Lumen. The same access lets a PC control this phone while you share its screen; you can turn that off under Control from your PC."
+        "Until then, copies go out when you open PhoneDeskSync. The same access lets a PC control this phone while you share its screen; you can turn that off under Control from your PC."
     } else {
-        "Lumen notices a copy by the button you tap or a message such as “Copied”. If an app shows neither, the copy goes out when you open Lumen."
+        "PhoneDeskSync notices a copy by the button you tap or a message such as “Copied”. If an app shows neither, the copy goes out when you open PhoneDeskSync."
     };
     page.note(ui, note, theme::FAINT);
 }
@@ -469,7 +469,7 @@ fn guarded(
         return;
     }
     if on && link && !view.allows(need) {
-        let detail = "Android asks you once whether Lumen may.";
+        let detail = "Android asks you once whether PhoneDeskSync may.";
         let asked = entry(ui, card, &format!("{}-allow", need.id()), (&icons::SHIELD, true), "Needs Android's permission", detail, &[(None, "Allow", Kind::Primary)]);
         if asked.1.is_some() {
             *action = Some(Action::Allow(need));
@@ -530,12 +530,12 @@ fn shortcuts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>)
     let mut card = Card::begin(ui, page);
     if view.adds_tile {
         let detail = "Go live and stop from the panel you pull down from the top.";
-        if card.icon(&icons::PRESENT, false).button(ui, "tile", "Lumen button", detail, "Add", true) {
+        if card.icon(&icons::PRESENT, false).button(ui, "tile", "PhoneDeskSync button", detail, "Add", true) {
             *action = Some(Action::Add(Shortcut::Tile));
         }
     } else {
-        let detail = "Go live and stop from the panel you pull down from the top. To add it, edit the panel there and drag Lumen in.";
-        card.icon(&icons::PRESENT, false).text(ui, "Lumen button", detail);
+        let detail = "Go live and stop from the panel you pull down from the top. To add it, edit the panel there and drag PhoneDeskSync in.";
+        card.icon(&icons::PRESENT, false).text(ui, "PhoneDeskSync button", detail);
     }
     card.end(ui);
     page.space(ui, APART);
@@ -566,10 +566,10 @@ fn about(ui: &mut Ui, page: &Page, nav: &Nav, view: &View, action: &mut Option<A
 
 fn about_summary(view: &View) -> String {
     match &view.update {
-        Some(Update::Available { version }) => format!("Lumen {version} is ready"),
-        Some(Update::Downloading { version, .. }) => format!("Downloading Lumen {version}"),
-        Some(Update::Installing { version }) => format!("Installing Lumen {version}"),
-        _ => format!("Lumen {} · check for updates", env!("CARGO_PKG_VERSION")),
+        Some(Update::Available { version }) => format!("PhoneDeskSync {version} is ready"),
+        Some(Update::Downloading { version, .. }) => format!("Downloading PhoneDeskSync {version}"),
+        Some(Update::Installing { version }) => format!("Installing PhoneDeskSync {version}"),
+        _ => format!("PhoneDeskSync {} · check for updates", env!("CARGO_PKG_VERSION")),
     }
 }
 
@@ -661,7 +661,7 @@ fn clipboard_summary(view: &View) -> &'static str {
     match (view.settings.link, view.settings.clipboard, view.control) {
         (false, ..) => "Off while Link is off",
         (true, false, _) => "Off",
-        (true, true, Control::Setup) => "Sends copies when you open Lumen",
+        (true, true, Control::Setup) => "Sends copies when you open PhoneDeskSync",
         (true, true, _) => "Syncing",
     }
 }
@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(notifications_summary(&view), "Sending · only 1 app");
         assert_eq!(clipboard_summary(&view), "Off");
         view.settings.clipboard = true;
-        assert_eq!(clipboard_summary(&view), "Sends copies when you open Lumen");
+        assert_eq!(clipboard_summary(&view), "Sends copies when you open PhoneDeskSync");
         view.control = Control::Off;
         assert_eq!(clipboard_summary(&view), "Syncing");
         assert_eq!(files_summary(&view), "Files, links");
@@ -709,7 +709,7 @@ mod tests {
         let names = |apps: Vec<Listed>| apps.iter().map(|app| app.label.to_string()).collect::<Vec<_>>();
         // Before the phone's apps are read, what is known already shows.
         assert_eq!(names(listed(&view).0), ["Android System", "Old name"]);
-        view.apps = Some(vec![app("chat", "chat"), app("zip", "Zip"), app("b", "browser"), app("dev.lumen.screencast", "Lumen")].into());
+        view.apps = Some(vec![app("chat", "chat"), app("zip", "Zip"), app("b", "browser"), app("dev.lumen.screencast", "PhoneDeskSync")].into());
         let (posted, others) = listed(&view);
         assert_eq!(names(posted), ["Android System", "chat"]);
         assert_eq!(names(others), ["browser", "Removed", "Zip"]);

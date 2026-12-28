@@ -1,12 +1,12 @@
-# Lumen Link: keeping a phone and a PC in touch
+# PhoneDeskSync Link: keeping a phone and a PC in touch
 
-Lumen started as a screen viewer: the phone shares, the PC watches. Link adds what a phone companion app should
+PhoneDeskSync started as a screen viewer: the phone shares, the PC watches. Link adds what a phone companion app should
 do the rest of the time, without the screen being shared: the phone's notifications on the PC, one clipboard for
 both, the phone's battery at a glance, a way to ring a lost phone, and the PC's sound on the phone. It must feel better than the usual
 companion apps in three ways: it works on the local network with no account and no cloud, nothing leaves the
 phone unless the person turned it on, and what reaches the PC is encrypted end to end.
 
-This page describes the link on the local network. [Remote Link](remote-link.md) carries the same messages between paired devices on different networks, and is off by default. [privacy.md](privacy.md) says in plain words what Lumen stores, sends and encrypts.
+This page describes the link on the local network. [Remote Link](remote-link.md) carries the same messages between paired devices on different networks, and is off by default. [privacy.md](privacy.md) says in plain words what PhoneDeskSync stores, sends and encrypts.
 
 ## What it does
 
@@ -15,11 +15,11 @@ This page describes the link on the local network. [Remote Link](remote-link.md)
 | Notifications | Reads them (notification access), sends new and removed ones; for a chat, only the messages the PC hasn't had (with who wrote them in a group), and for an inbox-style one its first lines; a notification is silent on the PC when its channel makes no sound on the phone. Sends who it is from and what it shows as small pictures | Shows them on cards of its own or as the system's notifications, with the phone's buttons and a reply box, and lists them in the menu at its icon; dismissing one on the PC dismisses it on the phone, and the other way round |
 | Calls in apps, and alarms | Sends them while they ring | A card that stays for as long as they ring, with their buttons. Closing it leaves the phone ringing |
 | What goes on | Sends downloads, timers, directions and calls under way, and what changes about them | Lists them in the menu at its icon, with their buttons and progress; they never pop up |
-| Clipboard | Sends text and pictures as they are copied in any app, once Lumen's accessibility service is on, and otherwise when Lumen comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
-| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in Lumen's window and in the notification-area menu |
+| Clipboard | Sends text and pictures as they are copied in any app, once PhoneDeskSync's accessibility service is on, and otherwise when PhoneDeskSync comes to the front; sends text shared to "Send to PC" from any app's share sheet; puts what the PC copied on the phone's clipboard. A short message at the bottom of the screen says so each time | Watches the clipboard and sends copied text and pictures; puts the phone's copies on the PC's clipboard |
+| Status | Sends battery level, charging, and Do Not Disturb | Shows them on the phone's page in PhoneDeskSync's window and in the notification-area menu |
 | Look | Sends the size of its screen, how round its corners are, where its cameras are, and the main colours of its wallpaper; sends the wallpaper itself once the person turns that on, and draws it on its own home screen too | Draws the phone that way everywhere (main window, tray menu, connecting window, and Start menu panel), also while it is away; sends its own desktop wallpaper for the phone's PC previews |
 | Ring | Rings at full alarm volume for 30 seconds or until stopped, even on silent | "Ring" on the phone's page, and in the notification-area menu |
-| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without Lumen's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
+| Speaker | Plays the PC's sound, with a notification to stop it; quiet during calls and while another app plays; "Play" on the home screen asks a linked PC to start | Copies what the PC plays on its own speakers, without PhoneDeskSync's own sound, and sends it; on and off on the phone's card and in the notification-area menu |
 | Files | Keeps what a PC sends in `Download/Lumen`; "Send to PC" in the share sheet offers files to a PC | Sends files and folders, chosen or dropped on a window; fetches what a phone offers into a `Lumen` folder in the downloads |
 | Web pages | Opens a page a PC sends, or shows a notification while Android doesn't let it; shares pages with "Send to PC" | Opens a page a phone sends in the default browser |
 | Photos and folders | Lists photos, videos and folders, and sends the files asked for | Shows them on the Photos and Files pages; saves copies |
@@ -37,7 +37,7 @@ The protocol keeps unknown messages harmless so either side can add features fir
 Decided by the person, enforced where the data starts, and again where it ends:
 
 - Off until turned on. Notifications need Android's notification access, which only the person can grant, and
-  clipboard sync starts off in the phone's Lumen settings; the PC also has its own switch for each. "Send to PC"
+  clipboard sync starts off in the phone's PhoneDeskSync settings; the PC also has its own switch for each. "Send to PC"
   from the share sheet works with clipboard sync off, because sharing is a deliberate act.
 - Per app. The phone lists its apps; either every app is sent but those turned off, or only those turned on. While
   every app is sent, banks, payment apps, password managers and authenticators start turned off. The list of apps
@@ -51,10 +51,10 @@ Decided by the person, enforced where the data starts, and again where it ends:
   like go only to a PC that asks for them, and one switch on the phone keeps them all there. The phone reads pictures only
   for a PC that wants them; a PC whose text is hidden does not ask.
 - On the PC: hide the text of every notification (app name only), show nothing while Windows is presenting, in
-  full screen or in focus mode, or while Lumen shows this PC on the phone, strip the text while the PC is locked,
+  full screen or in focus mode, or while PhoneDeskSync shows this PC on the phone, strip the text while the PC is locked,
   and play no sound if asked. The menu's list keeps to the same rules, but does show over a full-screen program, since
   the person opened it.
-- The phone's clipboard is read only on a copy signal or when Lumen opens, with sync on and either a linked PC that
+- The phone's clipboard is read only on a copy signal or when PhoneDeskSync opens, with sync on and either a linked PC that
   wants copies or a saved PC waiting to reconnect; when a PC links again, also once for what was copied in the last five
   minutes. The accessibility service gets no events while clipboard sync is off, or once no PC has been linked for five
   minutes.
@@ -65,9 +65,9 @@ Decided by the person, enforced where the data starts, and again where it ends:
   history too.
 - The phone keeps the last four pictures from PCs in its cache, because Android's clipboard holds only their address.
 - Nothing from a notification is written to disk except the app's icon. The PC keeps recent notifications and their pictures in
-  memory only, for the notification list, and forgets them when Lumen quits or the person clears them.
+  memory only, for the notification list, and forgets them when PhoneDeskSync quits or the person clears them.
 
-- Photos, folders, text messages and calls are each off on the phone until the person turns them on, and Lumen asks for
+- Photos, folders, text messages and calls are each off on the phone until the person turns them on, and PhoneDeskSync asks for
   Android's permission only then. The phone checks its switch at every request, so turning one off ends it at once, and
   says in `hello` only what is on. A PC can add files to a folder, but not change or delete what is there: a name that is
   taken gets a number.
@@ -85,15 +85,15 @@ Decided by the person, enforced where the data starts, and again where it ends:
 - The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
   saved phone, and forgets it with the phone.
 - The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. Android 13 and later let an app
-  read it only with access to all files, so Lumen asks for that; PCs still see no files unless All files is on too.
+  read it only with access to all files, so PhoneDeskSync asks for that; PCs still see no files unless All files is on too.
 - A linked Windows PC sends its desktop wallpaper (resized to a small JPEG) to phones that list `wallpaper` in `hello`. The phone
   keeps the last wallpaper of each saved PC on disk and removes it when that PC is forgotten. This also applies over Remote Link
   when it is on for that pair. For a live wallpaper, only recognized renderer windows attached directly to the Windows desktop
-  are used. If none qualifies, Lumen uses the selected Wallpaper Engine project’s own preview, the Windows wallpaper file,
+  are used. If none qualifies, PhoneDeskSync uses the selected Wallpaper Engine project’s own preview, the Windows wallpaper file,
   or the desktop background colour. It does not use a screenshot of the desktop or a widget window.
 - The PC's sound goes to the phone only after someone asks for it, on the PC or on the phone, and the phone shows a
   notification for as long as it plays. The phone has a switch that refuses it altogether. What the PC plays may
-  include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and Lumen's
+  include the other side of a call; the PC's microphone is never sent. Nothing is recorded on either side, and PhoneDeskSync's
   playback on the phone can't be captured by other apps.
 
 ## How the phone and the PC talk
@@ -159,7 +159,7 @@ in `hello`, neither asks by the clock (`link/src/pulse.rs`):
   weak Wi-Fi it can wait that long behind a copied picture. So a dead link shows soon after it matters. What was sent but
   not answered is kept and sent again when the link is back: a copy for 5 minutes if nothing was copied since, and what was
   shared on purpose for 30 seconds.
-- Both ask when someone looks: when Lumen opens on the phone or its window comes to the front on the PC.
+- Both ask when someone looks: when PhoneDeskSync opens on the phone or its window comes to the front on the PC.
 - The announcement over mDNS has a random `n`, another one each time the phone makes it. A new one tells the PC that the
   phone came back to the network, perhaps without the old connection, so it asks at once.
 - Apart from that the PC asks after 10 minutes of silence, or after 1 minute where it hears no announcement from the
@@ -171,7 +171,7 @@ in `hello`, neither asks by the clock (`link/src/pulse.rs`):
   connection.
 
 With a side that does not list `calm`, both send `ping` after 25 seconds of silence and drop the link after 60 seconds
-without hearing anything, as Lumen did before it knew `calm`.
+without hearing anything, as PhoneDeskSync did before it knew `calm`.
 
 Through a server neither side lists `calm`, because the server drops a connection that is silent for 130 seconds. The times are longer there,
 because a phone asleep on its battery may answer late: a `ping` after 50 seconds, a 10-second deadline for a probe, and 115
@@ -192,7 +192,7 @@ sealed frame tells a JSON message from a piece of a file (256 KB at most). `link
   `file` with its name and size, then its bytes, then `end`.
 - `get` also names the wallpaper, by the number in the phone's `look`. The number is there only while the phone shows its
   wallpaper, and the phone says `hello` again when it changes. The answer is a JPEG cut to the shape of the screen. For system live
-  wallpapers that expose a pre-rendered image via `getWallpaperFile`, Lumen reads that file and falls back to `FLAG_LOCK` colours
+  wallpapers that expose a pre-rendered image via `getWallpaperFile`, PhoneDeskSync reads that file and falls back to `FLAG_LOCK` colours
   when system colours are unavailable.
 - On the link itself, the PC sends `{"type":"wallpaper","picture":...}` (base64 JPEG up to 300 KB, or omitted when none) to phones
   that advertise `wallpaper` in `hello`, initially on link and whenever the desktop wallpaper changes.
@@ -212,24 +212,24 @@ place they were taken at. A side that does not list `pictures` never gets one, b
 
 With clipboard sync and notification access on, tap **Set up** under **Copy screenshots to PC** on the home screen.
 Allow the **Screenshots** folder once (usually in **DCIM** on Samsung or **Pictures** on other phones).
-**Settings → Clipboard** lets you choose or forget the folder later. Lumen uses the system screenshot notification only to detect
-the save. Its preview can be cropped. Lumen looks for a uniquely closest image named `Screenshot…` in the
+**Settings → Clipboard** lets you choose or forget the folder later. PhoneDeskSync uses the system screenshot notification only to detect
+the save. Its preview can be cropped. PhoneDeskSync looks for a uniquely closest image named `Screenshot…` in the
 selected folder, modified from two seconds before to one second after the capture time. If it cannot identify
 or read the file, it leaves the PC clipboard alone. The usual picture size limit applies.
 
 Android tells no app in the background that something was copied, and lets it read the clipboard only while one of its
-windows has the focus. So Lumen's accessibility service looks for signs of a copy: a button called Copy in the phone's
+windows has the focus. So PhoneDeskSync's accessibility service looks for signs of a copy: a button called Copy in the phone's
 language or another common one, or a message such as "Copied to clipboard" from an app or from Android itself. Android 13
 and later also show a panel after a copy, whichever app or keyboard made it, and `CopyWatch` looks for that panel coming and
 going. It does not count on the "Text copied" the panel announces: on Android 14 that can come too early for any service to
 hear, and later updates of Android 16 no longer announce it that way. `CopySigns` still knows the message in every language
-Android speaks. Samsung's phones have their own clipboard instead of the panel. Lumen then opens
+Android speaks. Samsung's phones have their own clipboard instead of the panel. PhoneDeskSync then opens
 an empty window for a moment, which gets the focus and may read the clipboard. The keyboard and the
 selection stay as they are. Android stamps each copy with its time, so a wrong guess sends nothing.
 
-Each accessibility event is made by the app it is about and wakes Lumen, all day long, so `CopyWatch` listens to as little
+Each accessibility event is made by the app it is about and wakes PhoneDeskSync, all day long, so `CopyWatch` listens to as little
 as it can. Once Android's panel told of itself after three copies in a row (`PanelTrust`, kept until the next system update),
-it asks only for windows that the system UI opens, so no other app makes events for Lumen at all. It listens to the other
+it asks only for windows that the system UI opens, so no other app makes events for PhoneDeskSync at all. It listens to the other
 signs only while the panel shows, because a second copy then opens no new one, and while a copy made before a PC linked
 waits for the phone to be unlocked. If a copy ever turns up without the panel, it goes back to all signs. It listens to
 nothing once no PC has been linked for 5 minutes, and looks at the clipboard once when one links again.
@@ -240,9 +240,9 @@ after each look tells Android to drop that copy (`setCacheEnabled`, Android 13 a
 out most windows of the system UI, such as the parts of the notification shade, and for one that could be the panel the time
 stamp of the clipboard tells: if nothing new was copied, `CopyWatch` remembers that this window is something else.
 
-On Android 12 and later the system then shows "Lumen pasted from your clipboard"; on older phones Lumen shows "Copied to"
+On Android 12 and later the system then shows "PhoneDeskSync pasted from your clipboard"; on older phones PhoneDeskSync shows "Copied to"
 with the PC's name. For a copy from a PC, Android 13 and later show a preview; on older phones, and on Samsung's,
-Lumen shows "Copied from" with the PC's name.
+PhoneDeskSync shows "Copied from" with the PC's name.
 
 ### Notifications
 
@@ -338,27 +338,27 @@ and move the picture on the phone alone (`TouchGestures.java`, `Zoom.java`).
 ### Known limits
 
 - A live wallpaper has no picture that an app can read, so the PC draws that phone in the wallpaper's colours. Android 13
-  doesn't tell apps that a wallpaper is live; there Lumen compares the picture's main colour with the one on the screen.
+  doesn't tell apps that a wallpaper is live; there PhoneDeskSync compares the picture's main colour with the one on the screen.
 - The page a browser opens comes from the phone over plain HTTP, as no authority certifies a phone on a home network. What the
   page exchanges is encrypted, but someone who can change traffic on that network could change the page. The apps don't have
   this gap.
 - Windows shows its lock screen and its questions for an administrator's consent on a desktop of their own, which no app
-  like Lumen can show or touch. Windows of programs that run as administrator show, but take no clicks from Lumen.
+  like PhoneDeskSync can show or touch. Windows of programs that run as administrator show, but take no clicks from PhoneDeskSync.
 - On Wayland the desktop asks at the PC which screens a phone may see and touch, unless it remembers the answer. GNOME and KDE
   can do both; desktops without the RemoteDesktop portal, such as Sway and Hyprland, can't.
-- A copy in an app that gives no sign of it (no button called Copy, no message) is sent when Lumen comes to the front.
+- A copy in an app that gives no sign of it (no button called Copy, no message) is sent when PhoneDeskSync comes to the front.
   Before Android 13, and on Samsung's phones, the system shows no panel of its own, so this happens more often there.
-- Android lets Lumen show its messages from the background only while Lumen's notifications are allowed.
-- When at least one PC is saved and Link is on, Android keeps Lumen running with a low-priority foreground
+- Android lets PhoneDeskSync show its messages from the background only while PhoneDeskSync's notifications are allowed.
+- When at least one PC is saved and Link is on, Android keeps PhoneDeskSync running with a low-priority foreground
   service (`LinkService`) and restarts it after reboot or an app update. Remote Link uses the same service. On Android 12 and later, if the system
-  blocks starting that service from the background, it starts the next time Lumen opens or one of its bound
-  services reconnects. Turning off battery optimizations for Lumen in Android settings prevents Doze from pausing
+  blocks starting that service from the background, it starts the next time PhoneDeskSync opens or one of its bound
+  services reconnects. Turning off battery optimizations for PhoneDeskSync in Android settings prevents Doze from pausing
   background links.
 
 ## The screens on the phone
 
 The phone app has three places, in a bar at the bottom (at the side while the phone is turned): Home, PCs and
-Settings. Back goes up a page, and on Home leaves Lumen running behind other apps.
+Settings. Back goes up a page, and on Home leaves PhoneDeskSync running behind other apps.
 
 Home shows this phone as it looks (the same `look` a PC gets) with the PC it is linked to next to it, and the phone's
 picture on that PC while it watches. Under it are Go live, or what sharing sends with a button that stops it, and a tile
@@ -376,26 +376,26 @@ Every switch in Settings takes effect at once:
 
 - Screen sharing: resolution, frame rate (up to what the screen shows), top quality in Mbps, and phone sound.
 - Control from your PC: set up Android's accessibility service, then allow control or not. Setting it up has a page of its
-  own, with pictures of what to tap in Android's settings; Lumen comes back to it once the service runs. A second page
-  has the command that lets Lumen turn the service back on by itself (see "When the service stops").
+  own, with pictures of what to tap in Android's settings; PhoneDeskSync comes back to it once the service runs. A second page
+  has the command that lets PhoneDeskSync turn the service back on by itself (see "When the service stops").
 - Link: stay linked with saved PCs; battery and Do Not Disturb; ring to find the phone; play a PC's sound; and the
   pages below.
-- Notifications: notification access (opens Android's switch for Lumen), send notifications, choose apps, show private
+- Notifications: notification access (opens Android's switch for PhoneDeskSync), send notifications, choose apps, show private
   content, and calls, alarms and downloads. Choose apps has a switch for all apps and one for each app, the ones that sent notifications
   first; the picked apps and the turned-off ones are both kept when the switch for all apps changes.
 - Clipboard: sync the clipboard, send copies right away (sets up the accessibility service), and keep sensitive copies
   on the phone.
 - Files and photos: take files, open links, show photos and videos, show all files, and show the wallpaper.
 - Texts and calls: text messages and calls.
-- About: version and what Lumen does with the data.
+- About: version and what PhoneDeskSync does with the data.
 
 ### When the service stops
 
 Android starts the accessibility service again after an update, but some phones turn its switch off then, and some leave
 the switch on without starting the service. `ControlAccess.java` remembers that the service ran. The person turning it
 off reaches the running service (`onUnbind`), and it forgets; an update or a force stop ends the process first. Eight
-seconds after Lumen starts or comes to the front, a service that ran and doesn't now is *lost* (its switch is off) or
-*stuck* (its switch is on). Home and the page about control then say so. After an update, Lumen also turns the switch back
+seconds after PhoneDeskSync starts or comes to the front, a service that ran and doesn't now is *lost* (its switch is off) or
+*stuck* (its switch is on). Home and the page about control then say so. After an update, PhoneDeskSync also turns the switch back
 on if it holds `WRITE_SECURE_SETTINGS`, which only `adb` can give it, and otherwise shows a notification that leads to the
 switch. It writes nothing but its own entry in Android's list of accessibility services. PCs are told `setup` in each case.
 
@@ -411,14 +411,14 @@ Everything but a phone's screen is in one window. Its side lists the saved phone
 - Photos: the phone's photos and videos; look at one, copy it, save some.
 - Files: take files and web pages from phones, send files and a web page, what is on its way, and the phone's folders.
 - Notifications: Recent lists what the phones sent, as far as the privacy settings let it show, with a button that
-  dismisses each and one that clears the list. Options: show phone notifications; on Lumen's own cards or not, in which
+  dismisses each and one that clears the list. Options: show phone notifications; on PhoneDeskSync's own cards or not, in which
   corner and for how long; get pictures and what goes on; say when the phone rings; show texts; hide their text; show
   nothing while presenting or in focus mode, or while showing this PC on the phone; hide text while the PC is locked; play
   a sound; muted apps.
 - Clipboard: share the clipboard; send from this PC; receive from phones; never send copied passwords.
 - Screen and sound: control by default, statistics, the phone's sound and its volume; control what plays, and pause it
   during a call.
-- Settings: link saved phones at all, and open their screens when they go live; start Lumen when you sign in, keep it
+- Settings: link saved phones at all, and open their screens when they go live; start PhoneDeskSync when you sign in, keep it
   running in the notification area when its window is closed; the phone as a remote, whether it sees this PC's screen and does so from away, and its commands; the version and
   licences, what is stored and where, and a button that forgets every phone and setting.
 
@@ -431,7 +431,7 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   Android app (Rust) and the desktop app share it.
 - `desktop/app/src/sync/`: the PC side: one connection per saved phone, kept up while the phone is reachable,
   feeding the clipboard and notifications modules.
-- `desktop/app/src/notes/`: Lumen's own notifications: `cards.rs` in a corner of the screen, `menu.rs` at the icon,
+- `desktop/app/src/notes/`: PhoneDeskSync's own notifications: `cards.rs` in a corner of the screen, `menu.rs` at the icon,
   `face.rs` which draws one for both, and `art.rs` for their pictures.
 - `desktop/app/src/sync/files.rs` moves files, `shelf.rs` keeps what the phone's lists say, `remote.rs` and `hands.rs` are
   the phone's hand on the PC, and `playing.rs` its players.
@@ -439,7 +439,7 @@ A phone's screen opens in a window of its own, shaped like the phone, so it can 
   `desktop/app/src/present/` captures and encodes, and `desktop/app/src/net/peer.rs` is the WebRTC connection.
   `phone/src/desk/` and `phone/src/decoder.rs` are the phone's side, drawn by `ScreenActivity.java`.
 - `desktop/app/src/media/recorder.rs`: records a phone's screen; `mp4.rs` writes the file.
-- `desktop/app/src/window/`: Lumen's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
+- `desktop/app/src/window/`: PhoneDeskSync's window and its pages. `desktop/app/src/tray.rs`: the notification-area icon and
   the window that receives clipboard and session messages.
 - `desktop/app/src/media/pc_sound.rs`: copies what the PC plays; `loopback.rs` beside it chooses where to listen.
   `phone/src/speaker.rs` plays it through `phone/src/audio_out.rs`. `desktop/kit/src/sound.rs` holds what both apps

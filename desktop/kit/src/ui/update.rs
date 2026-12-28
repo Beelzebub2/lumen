@@ -1,5 +1,5 @@
-//! How looking for a newer Lumen goes, shown the same way on the PC and on the phone: Lumen's icon makes room for a
-//! ring, a light goes around it while Lumen looks, the ring fills as the download does, and it closes on how that
+//! How looking for a newer PhoneDeskSync goes, shown the same way on the PC and on the phone: PhoneDeskSync's icon makes room for a
+//! ring, a light goes around it while PhoneDeskSync looks, the ring fills as the download does, and it closes on how that
 //! ended, which stays as a small badge.
 //!
 //! [`Flow`] keeps what is shown apart from what is: a check that GitHub answers at once still takes its light all the
@@ -24,7 +24,7 @@ const LOOK_FOR: f64 = 1.0;
 /// Seconds until the ring has closed on a result. Its badge comes a little before that.
 const CLOSE: f32 = 0.5;
 const BADGE_AT: f32 = 0.36;
-/// When the closed ring goes, and Lumen's icon grows back over its place.
+/// When the closed ring goes, and PhoneDeskSync's icon grows back over its place.
 const OPEN_AT: f32 = 1.05;
 /// Seconds until a result has come to rest.
 const RESULT: f32 = 1.8;
@@ -219,7 +219,7 @@ impl Motion {
         mesh
     }
 
-    /// Lumen's icon in `rect` with the ring around it and the badge at its corner. `ground` is what it stands on.
+    /// PhoneDeskSync's icon in `rect` with the ring around it and the badge at its corner. `ground` is what it stands on.
     fn paint(&self, ui: &Ui, rect: Rect, ground: Color32, time: f64) {
         let pose = self.pose(time);
         let age = self.age(time);
@@ -444,7 +444,7 @@ impl<S: State> Flow<S> {
         self.motion.stage.is_busy()
     }
 
-    /// Draws Lumen's icon in `rect`, with how things stand around it. `ground` is the colour it stands on.
+    /// Draws PhoneDeskSync's icon in `rect`, with how things stand around it. `ground` is the colour it stands on.
     pub fn mark(&self, ui: &Ui, rect: Rect, ground: Color32) {
         self.motion.paint(ui, rect, ground, self.time());
     }

@@ -129,7 +129,7 @@ impl Menu {
     pub fn open(&mut self, event_loop: &ActiveEventLoop, icon: PhysicalPosition<i32>, contents: Contents) -> Result<(), String> {
         let asked = Instant::now();
         if self.shell.is_none() {
-            self.shell = Some(Shell::floating(event_loop, &self.shared.gpu, "Lumen menu", self.shared.proxy.clone())?);
+            self.shell = Some(Shell::floating(event_loop, &self.shared.gpu, "PhoneDeskSync menu", self.shared.proxy.clone())?);
         }
         let (area, scale) = place::display_at(event_loop, icon).ok_or("no display")?;
         self.room = ((area.bottom - area.top) as f32 / scale - 2.0 * EDGE).min(TALLEST);
@@ -295,7 +295,7 @@ impl Drawing<'_> {
     fn header(&mut self, ui: &mut Ui, rect: Rect) {
         let middle = rect.center().y;
         brand_mark(ui, Rect::from_center_size(pos2(rect.min.x + 27.0, middle), vec2(22.0, 22.0)));
-        ui.painter().text(pos2(rect.min.x + 47.0, middle), Align2::LEFT_CENTER, "Lumen", theme::semibold(15.0), TEXT);
+        ui.painter().text(pos2(rect.min.x + 47.0, middle), Align2::LEFT_CENTER, "PhoneDeskSync", theme::semibold(15.0), TEXT);
         let place = |index: f32| Rect::from_center_size(pos2(rect.max.x - 27.0 - 36.0 * index, middle), vec2(32.0, 32.0));
         let look = IconLook::toolbar(32.0);
         if widgets::icon_button(ui, Id::unique("menu-settings"), place(0.0), &icons::SETTINGS, look, "Settings").clicked() {
@@ -315,7 +315,7 @@ impl Drawing<'_> {
         let row = Rect::from_center_size(rect.center(), vec2(rect.width() - 24.0, look.height));
         let quit = Rect::from_min_max(pos2(row.max.x - widgets::button_width(ui, "Quit", &look), row.min.y), row.max);
         let open = Rect::from_min_max(row.min, pos2(quit.min.x - 8.0, row.max.y));
-        if widgets::button_in(ui, open, "Open Lumen", &look, true).clicked() {
+        if widgets::button_in(ui, open, "Open PhoneDeskSync", &look, true).clicked() {
             self.pick = Some(Pick::Lumen);
         }
         if widgets::button_in(ui, quit, "Quit", &look, true).clicked() {
@@ -328,7 +328,7 @@ impl Drawing<'_> {
         if contents.phones.is_empty() {
             let row = room(ui, 64.0);
             ui.painter().text(pos2(row.min.x + 16.0, row.min.y + 23.0), Align2::LEFT_CENTER, "No phone linked yet", theme::semibold(14.0), TEXT);
-            ui.painter().text(pos2(row.min.x + 16.0, row.min.y + 42.0), Align2::LEFT_CENTER, "Open Lumen to add one.", theme::regular(12.5), FAINT);
+            ui.painter().text(pos2(row.min.x + 16.0, row.min.y + 42.0), Align2::LEFT_CENTER, "Open PhoneDeskSync to add one.", theme::regular(12.5), FAINT);
             return;
         }
         for (index, phone) in contents.phones.iter().enumerate() {
@@ -374,7 +374,7 @@ impl Drawing<'_> {
                 "Screen",
                 phone.screen == Screen::Open,
                 phone.screen != Screen::Off,
-                if phone.screen == Screen::Off { "Start sharing in Lumen on the phone first" } else { "Show its screen" },
+                if phone.screen == Screen::Off { "Start sharing in PhoneDeskSync on the phone first" } else { "Show its screen" },
                 Pick::Screen(phone.id.clone()),
             ),
             (

@@ -4,24 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0e0d0b">
-  <title>Lumen: connect your Android phone to Windows or Linux</title>
+  <meta name="theme-color" content="#0e0e10">
+  <title>PhoneDeskSync: connect your Android phone to Windows or Linux</title>
   <meta name="description" content="See and control an Android phone from Windows or Linux. Answer its texts and notifications, send files both ways and share one clipboard. Free and open source.">
   <link rel="canonical" href="https://lumen.rrmtools.uk/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lumen.rrmtools.uk/">
-  <meta property="og:title" content="Lumen: connect your Android phone to Windows or Linux">
+  <meta property="og:title" content="PhoneDeskSync: connect your Android phone to Windows or Linux">
   <meta property="og:description" content="See and control an Android phone from Windows or Linux. Texts, notifications, files, clipboard and sound included. Free and open source.">
-  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/share-lumen.jpg">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="“Your phone, on your PC.” Below it, Lumen on a PC, a window with a phone's screen, and the phone beside it.">
+  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/phonedesksync-banner.jpg">
+  <meta property="og:image:width" content="1672">
+  <meta property="og:image:height" content="941">
+  <meta property="og:image:alt" content="PhoneDeskSync logo next to a laptop and phone connected by orange light.">
   <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "@id": "https://lumen.rrmtools.uk/#app",
-  "name": "Lumen",
+  "name": "PhoneDeskSync",
+  "alternateName": "Lumen",
+  "image": "https://lumen.rrmtools.uk/assets/phonedesksync-logo.jpg",
   "url": "https://lumen.rrmtools.uk/",
   "description": "An open-source Android companion for Windows and Linux. Mirror your phone, share files and manage notifications over local Wi-Fi.",
   "operatingSystem": [
@@ -36,10 +38,10 @@
 }
   </script>
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="/assets/phonedesksync-mark.png" type="image/png">
   <link rel="preload" href="/assets/geist.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/site.css?v=4">
-  <script src="/site.js?v=2" defer data-cfasync="false"></script>
+  <link rel="stylesheet" href="/site.css?v=5">
+  <script src="/site.js?v=3" defer data-cfasync="false"></script>
   <script src="/scene.js?v=2" defer data-cfasync="false"></script>
 </head>
 <body>
@@ -66,7 +68,7 @@
 
 <header class="nav">
   <div class="wrap nav-inner">
-    <a class="brand" href="/" aria-label="Lumen home" aria-current="page"><img src="/assets/icon.svg" alt="" width="28" height="28">Lumen</a>
+    <a class="brand" href="/" aria-label="PhoneDeskSync home" aria-current="page"><img src="/assets/phonedesksync-mark.png" alt="" width="28" height="28">PhoneDeskSync</a>
     <nav aria-label="Main">
       <a class="nav-extra" href="#screen">Features</a>
       <a class="nav-extra" href="#compare">What works where</a>
@@ -80,20 +82,22 @@
   <section class="hero">
     <div class="wrap">
       <div class="hero-copy">
-        <h1>Your phone, <span class="nowrap">on your PC.</span></h1>
-        <div class="hero-side">
+        <div class="hero-intro">
+          <p class="brand-kicker">PhoneDeskSync · formerly Lumen</p>
+          <h1>Your phone, <span class="nowrap">on your PC.</span></h1>
           <p class="lede">See and control your Android phone from Windows or Linux. Answer its texts and notifications, send files both ways and share one clipboard. At home it all goes over your own Wi-&#8288;Fi, with no account.</p>
           <div class="actions">
             <a class="button primary" href="/downloads/">Download</a>
             <a class="button ghost" href="#screen">See what it does</a>
           </div>
         </div>
+        <img class="brand-banner" src="/assets/phonedesksync-banner.jpg" width="1672" height="941" alt="PhoneDeskSync: a laptop linked to an Android phone" fetchpriority="high">
       </div>
 
       <figure class="scene" data-scene>
         <div class="monitor">
-          <img class="monitor-wall" src="/assets/wall-pc.webp" width="1800" height="1125" alt="" fetchpriority="high">
-          <img class="app-window scene-app" src="/assets/app-song.webp" width="1260" height="1002" alt="Lumen on a PC, open on a phone called Galaxy S25: its battery, buttons for its screen, the PC's sound and ringing it, the song it plays, and its latest notifications. Beside it are two more phones and pages for messages, photos and files.">
+          <img class="monitor-wall" src="/assets/wall-pc.webp" width="1800" height="1125" alt="">
+          <img class="app-window scene-app" src="/assets/app-song.webp" width="1260" height="1002" alt="Earlier interface on a PC, open on a phone called Galaxy S25: its battery, buttons for its screen, the PC's sound and ringing it, the song it plays, and its latest notifications. Beside it are two more phones and pages for messages, photos and files.">
           <div class="viewer">
             <img src="/assets/phone-window.webp" width="754" height="1489" alt="The phone's screen in a window of its own on the PC, with buttons beside it for volume, Back, Home, Recents, the keyboard and recording.">
             <div class="screen" data-screen>
@@ -121,7 +125,7 @@
             </div>
           </div>
         </div>
-        <figcaption class="scene-hint">Drag the phone or its window. The other one follows.</figcaption>
+        <figcaption class="scene-hint">Drag the phone or its window. The other one follows. The screenshots on this page show the earlier Lumen interface.</figcaption>
       </figure>
     </div>
   </section>
@@ -186,9 +190,9 @@
         <article class="tile tile-start reveal">
           <div class="tile-copy">
             <h3>In the Start menu</h3>
-            <p>On Windows 11, Lumen can take Phone Link's place beside Start: battery, buttons and the latest notifications.</p>
+            <p>On Windows 11, PhoneDeskSync can take Phone Link's place beside Start: battery, buttons and the latest notifications.</p>
           </div>
-          <img class="start-panel" src="/assets/start-panel.webp" width="474" height="1256" alt="Lumen's panel beside the Start menu: the phone with its battery, Open screen, Ring, Use as speaker and recent notifications." loading="lazy">
+          <img class="start-panel" src="/assets/start-panel.webp" width="474" height="1256" alt="Earlier version’s panel beside the Start menu: the phone with its battery, Open screen, Ring, Use as speaker and recent notifications." loading="lazy">
         </article>
         <article class="tile tile-small reveal">
           <div class="tile-copy">
@@ -251,7 +255,7 @@
       <div class="back">
         <article class="back-row reveal">
           <div class="back-shot back-shot-wide">
-            <div class="handset handset-wide"><div class="handset-body"><img class="screen" src="/assets/pc-windows.webp" width="1300" height="600" alt="A phone on its side that shows a PC's desktop with two of Lumen's windows open." loading="lazy"></div></div>
+            <div class="handset handset-wide"><div class="handset-body"><img class="screen" src="/assets/pc-windows.webp" width="1300" height="600" alt="A phone on its side that shows a PC's desktop with two companion app windows open." loading="lazy"></div></div>
           </div>
           <div class="back-copy">
             <h3>Your PC, full screen on the phone</h3>
@@ -260,7 +264,7 @@
         </article>
         <article class="back-row back-row-flip reveal">
           <div class="back-shot">
-            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-song.webp" width="600" height="1301" alt="Lumen's home screen on the phone, linked with a PC called Desk PC and playing its sound: the song that plays, with buttons to pause and skip it, a button to go live, and tiles for notifications and the clipboard." loading="lazy"></div></div>
+            <div class="handset"><div class="handset-body"><img class="screen" src="/assets/phone-song.webp" width="600" height="1301" alt="The companion app’s home screen on the phone, linked with a PC called Desk PC and playing its sound: the song that plays, with buttons to pause and skip it, a button to go live, and tiles for notifications and the clipboard." loading="lazy"></div></div>
           </div>
           <div class="back-copy">
             <h3>Your phone as the PC's speaker</h3>
@@ -292,15 +296,15 @@
     <div class="wrap private">
       <div class="part-head reveal">
         <h2 id="private-title">Straight from your phone to your PC</h2>
-        <p>At home, the picture, the sound, your messages, your files and what you copy go directly between the two, encrypted. For when you are away there is Remote Link, off until you turn it on. It goes through Lumen's server, which needs a GitHub account and can't read what passes, or <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/remote-link.md">a server of your own</a>.</p>
+        <p>At home, the picture, the sound, your messages, your files and what you copy go directly between the two, encrypted. For when you are away there is Remote Link, off until you turn it on. It goes through PhoneDeskSync's server, which needs a GitHub account and can't read what passes, or <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/remote-link.md">a server of your own</a>.</p>
       </div>
       <dl class="facts reveal">
         <div><dt>A PIN first, then a key</dt><dd>A new PC needs the 6 digits on the phone. A saved one gets a key of its own, which you can take back on the phone. Nobody on the network can read either.</dd></div>
-        <div><dt>Never the microphone</dt><dd>Lumen captures what the phone plays. It never opens the microphone, and the sound of calls is left out.</dd></div>
+        <div><dt>Never the microphone</dt><dd>PhoneDeskSync captures what the phone plays. It never opens the microphone, and the sound of calls is left out.</dd></div>
         <div><dt>Wrong guesses lock it</dt><dd>After five wrong PINs from one address, the phone takes no more for a minute.</dd></div>
         <div><dt>Off until you allow it</dt><dd>Photos, folders, texts and calls each have a switch on the phone, and Android asks you too. A PC can't change or delete your files.</dd></div>
         <div><dt>Forgotten when you quit</dt><dd>Texts, notifications and the small pictures of your photos are kept in the PC's memory only, never on its disk.</dd></div>
-        <div><dt>Open source, no analytics</dt><dd>The code is on <a href="https://github.com/Beelzebub2/lumen">GitHub</a> under the <span class="nowrap">GPL-3.0</span>. By themselves, the apps contact only GitHub, to look for updates. One page lists <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/privacy.md">what Lumen stores and sends</a>.</dd></div>
+        <div><dt>Open source, no analytics</dt><dd>The code is on <a href="https://github.com/Beelzebub2/lumen">GitHub</a> under the <span class="nowrap">GPL-3.0</span>. By themselves, the apps contact only GitHub, to look for updates. One page lists <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/privacy.md">what PhoneDeskSync stores and sends</a>.</dd></div>
       </dl>
     </div>
   </section>
@@ -309,7 +313,7 @@
     <div class="wrap">
       <div class="part-head reveal">
         <h2 id="compare-title">What works where</h2>
-        <p>The phone app is the same for all three. Switching from Microsoft Phone Link? <a href="/phone-link-alternative/">See where Lumen fits.</a></p>
+        <p>The phone app is the same for all three. Switching from Microsoft Phone Link? <a href="/phone-link-alternative/">See where PhoneDeskSync fits.</a></p>
       </div>
       <div class="table-scroll reveal" tabindex="0" role="region" aria-labelledby="compare-title">
         <table class="compare">
@@ -349,7 +353,7 @@
       <div class="reveal">
         <h2 id="start-title">Three steps to your first picture</h2>
         <ol class="steps">
-          <li><strong>Install</strong> Lumen on the phone, and on the PC if you like.</li>
+          <li><strong>Install</strong> PhoneDeskSync on the phone, and on the PC if you like.</li>
           <li><strong>Go live</strong> on the phone and allow screen capture.</li>
           <li><strong>Watch</strong> in the PC app, or open the address the phone shows in a browser and type the PIN.</li>
         </ol>
@@ -367,7 +371,7 @@
 
 <footer class="footer">
   <div class="wrap footer-inner">
-    <p>Lumen is free software under the GPL-3.0.</p>
+    <p>PhoneDeskSync is free software under the GPL-3.0.</p>
     <nav aria-label="Footer">
       <a href="/downloads/">Downloads</a>
       <a href="https://github.com/Beelzebub2/lumen">Source code</a>

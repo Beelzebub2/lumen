@@ -653,7 +653,7 @@ mod tests {
         pair.files.send("phone-1", &[pair.pc("small.txt")], None);
         pair.settled().await;
         let failed = pair.files.list()[0].clone();
-        assert_eq!(failed.state, State::Failed("This is turned off in Lumen on the phone.".into()));
+        assert_eq!(failed.state, State::Failed("This is turned off in PhoneDeskSync on the phone.".into()));
         *pair.phone.refuses.lock().unwrap() = None;
         pair.files.again(failed.id);
         pair.settled().await;

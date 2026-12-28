@@ -160,7 +160,7 @@ impl Add {
         let mut card = Card::begin(ui, page);
         if list.nearby.is_empty() {
             let title = if list.searching { "Looking for phones…" } else { "No new phones yet" };
-            card.icon(&icons::PHONE, false).text(ui, title, "One shows up here by itself once Lumen is open on it. Both need to be on the same Wi-Fi.");
+            card.icon(&icons::PHONE, false).text(ui, title, "One shows up here by itself once PhoneDeskSync is open on it. Both need to be on the same Wi-Fi.");
         }
         for phone in &list.nearby {
             self.nearby(ui, &mut card, page, phone, view.open.contains(&phone.id), requests);
@@ -224,7 +224,7 @@ impl Add {
         } else if let Some(problem) = &self.problem {
             (problem.as_str(), DANGER)
         } else {
-            ("The 6 digits Lumen shows on the phone.", MUTED)
+            ("The 6 digits PhoneDeskSync shows on the phone.", MUTED)
         };
         let side = page.sizes.side;
         let width = page.width - 2.0 * side;
@@ -310,7 +310,7 @@ impl Add {
         let (message, color) = match &self.message {
             Some((message, true, _)) => (message.as_str(), DANGER),
             Some((message, false, _)) => (message.as_str(), MUTED),
-            None => ("Lumen on the phone shows its address under the PIN.", MUTED),
+            None => ("PhoneDeskSync on the phone shows its address under the PIN.", MUTED),
         };
         let side = page.sizes.side;
         let message = ui.painter().layout(message.to_string(), theme::regular(13.0), color, page.width - 2.0 * side);
@@ -377,7 +377,7 @@ fn hero(ui: &mut Ui, page: &Page, within: Rect, title: &str, searching: bool) {
 
     let width = slot.min.x - 24.0 - hero.min.x;
     let title = theme::headlines(ui.painter(), title, if width < 320.0 { 30.0 } else { 42.0 }, TEXT, width, egui::Align::Min);
-    let detail = "Open Lumen on it, on the same Wi-Fi as this PC.";
+    let detail = "Open PhoneDeskSync on it, on the same Wi-Fi as this PC.";
     let detail = ui.painter().layout(detail.to_string(), theme::regular(14.5), TEXT.gamma_multiply(QUIET), width);
     let top = hero.max.y - detail.size().y - 6.0 - title.size().y;
     let under = top + title.size().y + 6.0;

@@ -20,7 +20,7 @@ fn start_module() {
     }
     let missing = format!("the Start menu panel is not built (node desktop/scripts/build-start.mjs); looked for {}", module.display());
     assert!(env::var("PROFILE").as_deref() != Ok("release"), "{missing}");
-    println!("cargo:warning={missing}. This Lumen goes without it.");
+    println!("cargo:warning={missing}. This PhoneDeskSync goes without it.");
     fs::write(packed, []).expect("write an empty panel");
 }
 
@@ -35,9 +35,9 @@ fn main() {
     resource
         .set_icon("../kit/assets/icon.ico")
         .set_manifest_file("../kit/assets/lumen.manifest")
-        .set("ProductName", "Lumen")
-        .set("FileDescription", "Lumen")
-        .set("CompanyName", "Lumen")
+        .set("ProductName", "PhoneDeskSync")
+        .set("FileDescription", "PhoneDeskSync")
+        .set("CompanyName", "PhoneDeskSync")
         .set("LegalCopyright", "GPL-3.0-only");
     if let Err(error) = resource.compile() {
         panic!("could not add the icon and manifest: {error}");

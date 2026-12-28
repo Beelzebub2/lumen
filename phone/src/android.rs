@@ -131,7 +131,7 @@ extern "system" fn Java_dev_lumen_screencast_LumenActivity_setInsets(
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     crate::logging();
-    log::info!("Lumen {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!("PhoneDeskSync {} starting", env!("CARGO_PKG_VERSION"));
     *WAKER.lock().unwrap() = Some(app.create_waker());
     static LISTEN: Once = Once::new();
     if let Some(core) = crate::core::get() {
@@ -701,7 +701,7 @@ fn size(window: &NativeWindow) -> Option<[NonZeroU32; 2]> {
 /// What the screens show.
 fn screen_view(said: Said) -> View {
     let Some(core) = crate::core::get() else {
-        return View { problem: Some("Lumen did not start.".into()), ..View::default() };
+        return View { problem: Some("PhoneDeskSync did not start.".into()), ..View::default() };
     };
     View {
         restricted_settings: said.restricted_settings,

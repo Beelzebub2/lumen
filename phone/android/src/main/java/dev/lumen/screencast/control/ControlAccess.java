@@ -124,7 +124,7 @@ public final class ControlAccess {
             // Android lets an app with an accessibility service open its window from the background.
             context.startActivity(showing());
         } catch (RuntimeException e) {
-            Log.i(TAG, "Lumen stays in the background", e);
+            Log.i(TAG, "PhoneDeskSync stays in the background", e);
         }
     }
 

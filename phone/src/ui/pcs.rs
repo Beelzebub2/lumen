@@ -89,7 +89,7 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut O
         ui.add_space(GAP);
     }
     if !view.settings.pending_forget.is_empty() {
-        page.note(ui, "A forgotten PC still has a place on its server. Lumen frees it once the server can be reached.", theme::MUTED);
+        page.note(ui, "A forgotten PC still has a place on its server. PhoneDeskSync frees it once the server can be reached.", theme::MUTED);
         ui.add_space(GAP);
     }
     if !pcs.is_empty() {
@@ -97,7 +97,7 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, action: &mut O
         page.subheading(ui, "Connect another PC");
     }
     connect(ui, page, view, action);
-    let first = "Open Lumen on the PC, click Add phone and enter the PIN. In a browser, open the address instead.";
+    let first = "Open PhoneDeskSync on the PC, click Add phone and enter the PIN. In a browser, open the address instead.";
     page.note(ui, first, theme::MUTED);
     if view.settings.pcs.len() < 2 {
         return;
@@ -209,7 +209,7 @@ fn far(ui: &mut Ui, card: &mut Card, view: &View, pc: &str, action: &mut Option<
     let id = format!("remote-{pc}");
     let state = view.remote.get(pc);
     if let Some(Remote::Code(code)) = state {
-        let detail = "Sign in there and type this code. Lumen gets no access to your account.";
+        let detail = "Sign in there and type this code. PhoneDeskSync gets no access to your account.";
         if card.icon(&icons::GLOBE, true).button(ui, &id, &format!("GitHub code: {code}"), detail, "Copy and open", true) {
             *action = Some(Action::RemoteCode(code.clone()));
         }

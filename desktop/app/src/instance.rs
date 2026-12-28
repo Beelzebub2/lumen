@@ -44,7 +44,7 @@ pub fn claim(open: bool) -> Option<Only> {
         let only = match handle {
             Ok(handle) => Only(handle),
             Err(error) => {
-                log::warn!("Could not see whether Lumen runs already: {error}");
+                log::warn!("Could not see whether PhoneDeskSync runs already: {error}");
                 return Some(Only(HANDLE::default()));
             }
         };
@@ -61,11 +61,11 @@ pub fn claim(open: bool) -> Option<Only> {
                     let _ = PostMessageW(Some(window), tray::SHOW, WPARAM(0), LPARAM(0));
                 }
             }
-            log::info!("Lumen runs already");
+            log::info!("PhoneDeskSync runs already");
             return None;
         }
         if started.elapsed() > PATIENCE {
-            log::warn!("Another Lumen does not answer; starting anyway");
+            log::warn!("Another PhoneDeskSync does not answer; starting anyway");
             return Some(only);
         }
         std::thread::sleep(Duration::from_millis(100));

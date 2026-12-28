@@ -164,7 +164,7 @@ pub async fn run(mut states: States, report: Report) {
         if start.closes_within(Duration::from_secs(2)).await {
             let lived = taken.map_or(Duration::ZERO, |taken| taken.elapsed());
             crashes = closed_again(crashes, lived);
-            log::warn!("Start closed after {} s with Lumen's panel in it", lived.as_secs());
+            log::warn!("Start closed after {} s with PhoneDeskSync's panel in it", lived.as_secs());
             if crashes >= ENOUGH {
                 report.status(Status::GaveUp);
                 pause(&mut states, Duration::MAX).await;
@@ -221,7 +221,7 @@ async fn session(start: &Start, states: &States, report: &Report, taken: &mut Op
     }
     drop(hook);
     *taken = Some(Instant::now());
-    log::info!("Start took Lumen's panel");
+    log::info!("Start took PhoneDeskSync's panel");
 
     let write = async {
         loop {

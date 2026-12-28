@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Lumen
+Name=PhoneDeskSync
 GenericName=Phone screen and link
 Comment=See your Android phone's screen on this PC, and keep the two in touch
 Exec=lumen-desktop
@@ -15,5 +15,5 @@ X-GNOME-UsesNotifications=true
 Actions=quit;
 
 [Desktop Action quit]
-Name=Quit Lumen
+Name=Quit PhoneDeskSync
 Exec=lumen-desktop --quit

@@ -84,7 +84,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.draw(event_loop);
             }
             Err(error) => {
-                system::show_error(&format!("Lumen Setup couldn't open its window.\n\n{error}"));
+                system::show_error(&format!("PhoneDeskSync Setup couldn't open its window.\n\n{error}"));
                 event_loop.exit();
             }
         }
@@ -134,7 +134,7 @@ impl ApplicationHandler<UserEvent> for App {
 fn main() {
     if system::another_setup_is_open() {
         if !system::show_other_setup() {
-            system::show_note("Lumen Setup is already open.");
+            system::show_note("PhoneDeskSync Setup is already open.");
         }
         return;
     }
@@ -146,14 +146,14 @@ fn main() {
     let gpu = match Gpu::new() {
         Ok(gpu) => gpu,
         Err(error) => {
-            system::show_error(&format!("Lumen Setup couldn't start its window.\n\n{error}"));
+            system::show_error(&format!("PhoneDeskSync Setup couldn't start its window.\n\n{error}"));
             return;
         }
     };
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
-            system::show_error(&format!("Lumen Setup couldn't start.\n\n{error}"));
+            system::show_error(&format!("PhoneDeskSync Setup couldn't start.\n\n{error}"));
             return;
         }
     };
@@ -167,6 +167,6 @@ fn main() {
     let screen = Screen::new(Arc::new(plan), wake);
     let mut app = App { gpu, proxy, screen, shell: None };
     if let Err(error) = event_loop.run_app(&mut app) {
-        system::show_error(&format!("Lumen Setup stopped.\n\n{error}"));
+        system::show_error(&format!("PhoneDeskSync Setup stopped.\n\n{error}"));
     }
 }

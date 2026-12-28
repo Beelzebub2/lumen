@@ -680,7 +680,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 Err(error) => {
-                    log::error!("Could not open Lumen's window: {error}");
+                    log::error!("Could not open PhoneDeskSync's window: {error}");
                     event_loop.exit();
                 }
             }
@@ -888,7 +888,7 @@ impl ApplicationHandler<UserEvent> for App {
 /// What the icon says when the pointer rests on it.
 fn tip(linked: usize, speakers: usize, notifications: usize, seen: bool) -> String {
     let count = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
-    let mut parts = vec!["Lumen".to_string()];
+    let mut parts = vec!["PhoneDeskSync".to_string()];
     match (linked, speakers) {
         (0, _) => {}
         _ if seen => parts.push("a phone sees this screen".into()),
@@ -1059,9 +1059,9 @@ mod tests {
 
     #[test]
     fn the_icon_says_what_there_is_to_know() {
-        assert_eq!(tip(0, 0, 0, false), "Lumen");
-        assert_eq!(tip(1, 0, 3, false), "Lumen · 1 phone linked · 3 notifications");
-        assert_eq!(tip(2, 1, 1, false), "Lumen · this PC's sound plays on your phone · 1 notification");
-        assert_eq!(tip(2, 1, 0, true), "Lumen · a phone sees this screen");
+        assert_eq!(tip(0, 0, 0, false), "PhoneDeskSync");
+        assert_eq!(tip(1, 0, 3, false), "PhoneDeskSync · 1 phone linked · 3 notifications");
+        assert_eq!(tip(2, 1, 1, false), "PhoneDeskSync · this PC's sound plays on your phone · 1 notification");
+        assert_eq!(tip(2, 1, 0, true), "PhoneDeskSync · a phone sees this screen");
     }
 }
