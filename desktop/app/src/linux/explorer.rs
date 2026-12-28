@@ -25,7 +25,7 @@ impl Explorer {
         None
     }
 
-    pub fn open(&self, _phone_id: &str) -> Result<(), String> {
+    pub fn open(&self, _phone_id: &str, _subpath: &[String]) -> Result<(), String> {
         Err("File Explorer integration is Windows-only".into())
     }
 

@@ -561,8 +561,8 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Chosen { phone, to, files });
                     });
                 }
-                Request::OpenExplorer(phone) => {
-                    if let Err(error) = self.shared.explorer.open(&phone) {
+                Request::OpenExplorer(phone, subpath) => {
+                    if let Err(error) = self.shared.explorer.open(&phone, &subpath) {
                         log::warn!("Could not open File Explorer: {error}");
                     }
                 }

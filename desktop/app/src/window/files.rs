@@ -280,7 +280,8 @@ impl Pages {
             self.shared.explorer.refresh(&phone.id);
         }
         if self.shared.explorer.path(&phone.id).is_some() && button(ui, "explorer", &icons::FOLDER, "Open in File Explorer") {
-            requests.push(Request::OpenExplorer(phone.id.clone()));
+            let subpath = self.way.iter().map(|(name, _)| name.clone()).collect();
+            requests.push(Request::OpenExplorer(phone.id.clone(), subpath));
         }
         if !self.way.is_empty() && phone.can(features::FILES) && button(ui, "send", &icons::PLUS, "Send files to this folder") {
             requests.push(Request::ChooseFiles(phone.id.clone(), Some(self.path().to_string())));

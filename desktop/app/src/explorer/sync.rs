@@ -234,18 +234,25 @@ impl Explorer {
         self.state.lock().unwrap().mounted.get(phone_id).map(|m| m.root.clone())
     }
 
-    pub fn open(&self, phone_id: &str) -> Result<(), String> {
+    pub fn open(&self, phone_id: &str, subpath: &[String]) -> Result<(), String> {
         let (clsid, root) = {
             let state = self.state.lock().unwrap();
             let mounted = state.mounted.get(phone_id).ok_or_else(|| "phone is not mounted in File Explorer".to_string())?;
             (self.register_shell.then(|| mounted.clsid.clone()), mounted.root.clone())
         };
         if let Some(clsid) = clsid {
-            if shell::open_sidebar(&clsid).is_ok() {
+            if shell::open_sidebar(&clsid, subpath).is_ok() {
                 return Ok(());
             }
         }
-        crate::system::open_file(&root)
+        let mut full = root;
+        for segment in subpath {
+            let trimmed = segment.trim();
+            if !trimmed.is_empty() {
+                full.push(safe_windows_name(trimmed));
+            }
+        }
+        crate::system::open_file(&full)
     }
 
     pub fn sync(self: &Arc<Self>, enabled: bool, phones: Vec<PhoneSpec>) {

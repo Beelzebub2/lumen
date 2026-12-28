@@ -148,6 +148,20 @@ pub fn join_android_path(dir: &str, name: &str) -> String {
     }
 }
 
+/// Builds a `shell:::{clsid}\...` target URI pointing at a subfolder inside the phone's sidebar namespace.
+#[allow(dead_code)]
+pub fn sidebar_target(clsid: &str, subpath: &[String]) -> String {
+    let mut target = format!("shell:::{clsid}");
+    for segment in subpath {
+        let trimmed = segment.trim();
+        if !trimmed.is_empty() {
+            target.push('\\');
+            target.push_str(&safe_windows_name(trimmed));
+        }
+    }
+    target
+}
+
 /// Windows/shell temporary files that should not be uploaded to the phone.
 #[allow(dead_code)]
 pub fn ignored_upload_name(name: &str) -> bool {
@@ -205,5 +219,13 @@ mod tests {
         assert!(ignored_upload_name("~$doc.docx"));
         assert!(ignored_upload_name("file.crdownload"));
         assert!(!ignored_upload_name("photo.jpg"));
+    }
+
+    #[test]
+    fn sidebar_target_appends_sanitized_subpath() {
+        let clsid = "{611970E1-5BD1-FE58-85A0-410BFC7DE947}";
+        assert_eq!(sidebar_target(clsid, &[]), format!("shell:::{clsid}"));
+        let sub = vec!["Internal storage".into(), "".into(), "DCIM".into(), "a:b".into()];
+        assert_eq!(sidebar_target(clsid, &sub), format!(r"shell:::{clsid}\Internal storage\DCIM\a_b"));
     }
 }

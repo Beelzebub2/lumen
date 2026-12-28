@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND};
 use windows::Win32::Storage::CloudFilters::{
     CfGetPlaceholderInfo, CfGetPlaceholderStateFromAttributeTag, CfUnregisterSyncRoot,
@@ -18,7 +18,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM,
+    SHCNF_IDLIST, SHCNF_PATHW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_registry::CURRENT_USER;
 
 const TRACK_KEY: &str = r"Software\Lumen\Explorer";
@@ -76,11 +80,15 @@ pub fn set_sidebar_icon(clsid: &str, icon_location: &str, root_path: &Path) -> R
     Ok(())
 }
 
-/// Opens the phone's navigation pane namespace item directly (`shell:::{clsid}`),
-/// rather than navigating into the raw backing folder path.
-pub fn open_sidebar(clsid: &str) -> Result<(), String> {
+/// Opens the phone's navigation pane namespace item (or a subfolder inside it) directly via `shell:::{clsid}\...`.
+pub fn open_sidebar(clsid: &str, subpath: &[String]) -> Result<(), String> {
+    let target = super::sidebar_target(clsid, subpath);
+    let opened = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(&target), None, None, SW_SHOWNORMAL) };
+    if opened.0 as isize > 32 {
+        return Ok(());
+    }
     std::process::Command::new("explorer.exe")
-        .arg(format!("shell:::{clsid}"))
+        .arg(&target)
         .spawn()
         .map(drop)
         .map_err(|e| e.to_string())

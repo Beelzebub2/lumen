@@ -97,8 +97,8 @@ pub enum Request {
     ForgetEverything,
     /// Asks which files to send to this phone, into this folder of it.
     ChooseFiles(String, Option<String>),
-    /// Opens this phone's mounted folder in File Explorer.
-    OpenExplorer(String),
+    /// Opens this phone's mounted folder (and optional subfolder path) in File Explorer.
+    OpenExplorer(String, Vec<String>),
     /// Opens a web page on this phone.
     OpenPage(String, String),
     /// Puts a photo of this phone on the clipboard.
