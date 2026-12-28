@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0d0b">
+  <title>A Phone Link alternative for Android on Windows and Linux | Lumen</title>
+  <meta name="description" content="Compare Lumen with Microsoft Phone Link. See how Android screen mirroring, texts, files and clipboard work on Windows or Linux, and what stays on your Wi-Fi.">
+  <link rel="canonical" href="https://lumen.rrmtools.uk/phone-link-alternative/">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://lumen.rrmtools.uk/phone-link-alternative/">
+  <meta property="og:title" content="Is Lumen the right Phone Link alternative for you?">
+  <meta property="og:description" content="What you can do with an Android phone on Windows or Linux, where the apps differ, and how to get started.">
+  <meta property="og:image" content="https://lumen.rrmtools.uk/assets/share-lumen.jpg">
+  <meta property="og:image:alt" content="Lumen showing an Android phone's screen on a PC.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/site.css?v=4">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="Lumen home"><img src="/assets/icon.svg" alt="" width="28" height="28">Lumen</a>
+    <nav aria-label="Main">
+      <a class="nav-extra" href="/#compare">What works where</a>
+      <a class="nav-cta" href="/downloads/">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap dl-head">
+    <h1>A Phone Link alternative for Android</h1>
+    <div>
+      <p class="lede">Lumen connects your Android phone to a Windows or Linux PC over your own Wi-Fi. You can answer a text, drag a file to your phone or open its screen in a window, without creating an account for the local connection.</p>
+      <div class="actions"><a class="button primary" href="/downloads/">Get Lumen</a><a class="button ghost" href="#choose">Compare the apps</a></div>
+    </div>
+  </div>
+
+  <section class="part" id="choose" aria-labelledby="choose-title">
+    <div class="wrap">
+      <h2 class="help-title" id="choose-title">Which app fits your setup?</h2>
+      <dl class="help">
+        <div><dt>You use Android and Linux</dt><dd>Lumen has a desktop app for 64-bit Ubuntu, Debian, Fedora and Arch Linux, on Wayland or X11. You get the phone's screen, notifications and files in the same app. Microsoft Phone Link is built for Windows. Check the <a href="/downloads/">supported Linux versions and packages</a>.</dd></div>
+        <div><dt>You use Android and Windows</dt><dd>Choose Lumen if you want an open-source companion that pairs locally with a PIN. On 64-bit Windows 10 or 11, the desktop app can show phone notifications, transfer files both ways and share a clipboard. You choose which features to enable.</dd></div>
+        <div><dt>You need to speak on calls through your PC</dt><dd>Lumen can show who is calling and let you answer or decline, but call audio stays on the phone. For calls using your PC's microphone and speakers, see <a href="https://support.microsoft.com/en-us/windows/apps/phonelink/setting-up-calls-in-the-phone-link">Microsoft's Bluetooth calling requirements</a>.</dd></div>
+        <div><dt>Your phone is an iPhone</dt><dd>Lumen's phone app requires Android 10 or later. It is not an iPhone companion. Microsoft Phone Link supports compatible iPhones on Windows; <a href="https://support.microsoft.com/en-us/windows/apps/phonelink/phone-link-requirements-and-setup">check Microsoft's device requirements</a>.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="part" aria-labelledby="using-title">
+    <div class="wrap">
+      <h2 class="help-title" id="using-title">Before you switch</h2>
+      <dl class="help">
+        <div><dt>What if I just want to mirror my phone?</dt><dd>Install the Android app, join the same Wi-Fi on both devices, tap <strong>Go live</strong> and allow Android screen capture. Open the address shown on your phone in a current desktop browser and enter the six-digit PIN. The browser gives you the screen, supported playback audio and optional mouse and keyboard control. For files, texts and notifications, <a href="/downloads/">install the desktop app</a>.</dd></div>
+        <div><dt>Can I use it away from home?</dt><dd><strong>Remote Link</strong> is off by default. Enable it for a saved phone and PC while both are at home. It can carry the phone's screen, notifications and clipboard over the internet; file transfers, the photo library and SMS stay on the local network. The official relay requires GitHub sign-in and has usage limits. You can also <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/remote-link.md">host your own relay</a>.</dd></div>
+        <div><dt>What might appear on a paired PC?</dt><dd>If you allow notification access, the PC can see notifications from the apps you select. Clipboard sharing uses Android Accessibility and can send copied text or pictures, including sensitive content, to a linked PC. Pair only computers you trust; leave clipboard sharing off if you don't need it. See <a href="https://github.com/Beelzebub2/lumen/blob/main/docs/privacy.md">what Lumen sends and stores</a>.</dd></div>
+        <div><dt>Can I answer every kind of message?</dt><dd>On your local network the desktop app can send and receive SMS through your phone's number, at your carrier's rates. You can read group texts but not reply to them from the PC; message pictures stay on the phone. For chat apps, you can reply from a mirrored notification when the app offers a reply action. See the <a href="https://github.com/Beelzebub2/lumen#texts-and-calls">texts and calls guide</a>.</dd></div>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <p>Lumen is free software under the GPL-3.0.</p>
+    <nav aria-label="Footer">
+      <a href="/">Lumen home</a>
+      <a href="/#compare">Full feature list</a>
+      <a href="/downloads/">Downloads</a>
+      <a href="https://github.com/Beelzebub2/lumen">Source code</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
