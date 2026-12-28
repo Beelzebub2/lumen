@@ -79,6 +79,7 @@ windows = { version = "0.62", features = [
   "Graphics_Capture",
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",
+  "Graphics_Imaging",
   "Win32_System_DataExchange",
   "Win32_System_Memory",
   "Win32_System_RemoteDesktop",
@@ -89,7 +90,9 @@ windows = { version = "0.62", features = [
   "UI_Notifications",
   "Data_Xml_Dom",
   "Foundation_Collections",
+  "Globalization",
   "Media_Control",
+  "Media_Ocr",
   "Storage_Streams",
 ] }
 # The `implement` macro names this crate directly.

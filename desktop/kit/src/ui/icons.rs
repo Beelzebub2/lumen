@@ -116,6 +116,10 @@ pub const PHOTO: Icon = Icon(&[
     Circle { x: 8.8, y: 9.6, r: 1.5 },
     Path("M4.2 17l4.6-4 3.2 2.6 3.6-3.4 4.3 4"),
 ], 24.0);
+pub const TEXT: Icon = Icon(&[
+    Path("M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M4 16v2.5A1.5 1.5 0 0 0 5.5 20H8M16 20h2.5a1.5 1.5 0 0 0 1.5-1.5V16"),
+    Path("M7.5 9.5h9M7.5 12.5h9M7.5 15.5h5.5"),
+], 24.0);
 
 /// Draws `icon` into `rect` (a square) with lines `width` pixels thick.
 pub fn paint(painter: &Painter, rect: Rect, icon: &Icon, color: Color32, width: f32) {

@@ -1,8 +1,9 @@
 //! The phone's photos and videos, the newest first. They stay on the phone: this PC only gets small pictures of them,
 //! and the ones the person saves, opens or copies.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use lumen_link::data::{safe_name, Photo, What};
@@ -10,6 +11,7 @@ use lumen_link::message::features;
 
 use super::parts::{self, fill, Clock, Textures, Who};
 use super::Request;
+use crate::ocr::OcrResult;
 use crate::shared::Shared;
 use crate::sync::files::{bytes, State};
 use crate::system;
@@ -17,12 +19,21 @@ use crate::ui::form::Page;
 use crate::ui::icons;
 use crate::ui::theme::{self, *};
 use crate::ui::widgets::{self, IconLook, Kind, Look};
+use crate::UserEvent;
 
 const GAP: f32 = 6.0;
 /// The smallest a photo gets in the grid.
 const CELL: f32 = 128.0;
 /// How large the picture of an open photo is asked for, at most.
 const OPEN_SIDE: u32 = 1600;
+/// How large the picture sent to local OCR is asked for.
+const OCR_SIDE: u32 = 2048;
+
+enum OcrEntry {
+    Loading,
+    Ready(OcrResult),
+    Error(String),
+}
 
 pub struct Photos {
     shared: Arc<Shared>,
@@ -32,11 +43,23 @@ pub struct Photos {
     /// The photo that is open over the page.
     open: Option<Photo>,
     selected: BTreeSet<String>,
+    ocr_open: bool,
+    ocr_cache: Arc<Mutex<HashMap<(String, String), OcrEntry>>>,
+    copied_hint: Option<(String, Instant)>,
 }
 
 impl Photos {
     pub fn new(shared: Arc<Shared>) -> Photos {
-        Photos { textures: Textures::new(Arc::clone(&shared)), shared, phone: String::new(), open: None, selected: BTreeSet::new() }
+        Photos {
+            textures: Textures::new(Arc::clone(&shared)),
+            shared,
+            phone: String::new(),
+            open: None,
+            selected: BTreeSet::new(),
+            ocr_open: false,
+            ocr_cache: Arc::default(),
+            copied_hint: None,
+        }
     }
 
     /// The page opens: there may be new photos.
@@ -46,8 +69,39 @@ impl Photos {
 
     pub fn leave(&mut self) {
         self.open = None;
+        self.ocr_open = false;
+        self.ocr_cache.lock().unwrap().clear();
+        self.copied_hint = None;
         self.selected.clear();
         self.textures.clear();
+    }
+
+    fn start_ocr(&self, phone: &str, photo_id: &str) {
+        let key = (phone.to_string(), photo_id.to_string());
+        {
+            let mut cache = self.ocr_cache.lock().unwrap();
+            if matches!(cache.get(&key), Some(OcrEntry::Loading | OcrEntry::Ready(_))) {
+                return;
+            }
+            cache.insert(key.clone(), OcrEntry::Loading);
+        }
+        let shelf = Arc::clone(&self.shared.shelf);
+        let cache = Arc::clone(&self.ocr_cache);
+        let proxy = self.shared.proxy.clone();
+        let phone = key.0.clone();
+        let id = key.1.clone();
+        self.shared.runtime.spawn(async move {
+            let entry = match shelf.picture_file(&phone, &id, OCR_SIDE).await {
+                Ok(bytes) => match tokio::task::spawn_blocking(move || crate::ocr::extract_text(&bytes)).await {
+                    Ok(Ok(result)) => OcrEntry::Ready(result),
+                    Ok(Err(error)) => OcrEntry::Error(error),
+                    Err(error) => OcrEntry::Error(error.to_string()),
+                },
+                Err(error) => OcrEntry::Error(error.to_string()),
+            };
+            cache.lock().unwrap().insert(key, entry);
+            let _ = proxy.send_event(UserEvent::Draw);
+        });
     }
 
     pub fn page(&mut self, ui: &mut Ui, page: &Page, who: Vec<Who>, chosen: &mut Option<String>, requests: &mut Vec<Request>) {
@@ -226,13 +280,15 @@ impl Photos {
                 _ => "Save",
             };
             let play = if video { "Play" } else { "Open" };
+            let can_ocr = !video && crate::ocr::available();
             let acts = [
-                (0, &icons::COPY, "Copy", "Copy the picture, to paste it elsewhere", !video),
-                (1, if video { &icons::PLAY } else { &icons::SHARE }, play, "Save it and open it on this PC", true),
-                (2, &icons::DOWNLOAD, save, "Save it in this PC's downloads", true),
+                (0, &icons::COPY, "Copy", "Copy the picture, to paste it elsewhere", !video, false),
+                (3, &icons::TEXT, "Extract text", "Read text from this photo on this PC", can_ocr, self.ocr_open),
+                (1, if video { &icons::PLAY } else { &icons::SHARE }, play, "Save it and open it on this PC", true, false),
+                (2, &icons::DOWNLOAD, save, "Save it in this PC's downloads", true, false),
             ];
             let labelled = area.width() > 620.0;
-            for (index, icon_shape, label, hint, shown) in acts {
+            for (index, icon_shape, label, hint, shown, active) in acts {
                 if !shown {
                     continue;
                 }
@@ -240,11 +296,21 @@ impl Photos {
                 x -= width + 8.0;
                 let rect = Rect::from_min_size(pos2(x, row), vec2(width, 36.0));
                 let id = base.with(("act", index));
-                let response = if labelled { widgets::action_button(ui, id, rect, icon_shape, label, false, hint) } else { widgets::icon_button(ui, id, rect, icon_shape, icon, hint) };
+                let response = if labelled {
+                    widgets::action_button(ui, id, rect, icon_shape, label, active, hint)
+                } else {
+                    widgets::icon_button(ui, id, rect, icon_shape, IconLook { on: active, ..icon }, hint)
+                };
                 if response.clicked() {
                     match index {
                         0 => requests.push(Request::CopyPhoto(self.phone.clone(), photo.id.clone())),
                         1 => self.shared.files.fetch_to_open(&self.phone, (photo.name.clone(), Some(photo.size), What::Photo { id: photo.id.clone() }), &system::downloads_dir()),
+                        3 => {
+                            self.ocr_open = !self.ocr_open;
+                            if self.ocr_open {
+                                self.start_ocr(&self.phone, &photo.id);
+                            }
+                        }
                         _ => save_all(&self.shared, &self.phone, &[&photo]),
                     }
                 }
@@ -258,16 +324,34 @@ impl Photos {
             let about = parts::line(ui, &about, theme::regular(12.0), MUTED, x - area.min.x - 40.0);
             ui.painter().galley(pos2(area.min.x + 20.0, row + 19.0), about, MUTED);
 
-            // The picture, as large as fits: the small one until the large one is here.
-            let room = Rect::from_min_max(area.min + vec2(16.0, 60.0), area.max - vec2(16.0, 16.0));
+            // Split layout when the OCR panel is open.
+            let full_room = Rect::from_min_max(area.min + vec2(16.0, 60.0), area.max - vec2(16.0, 16.0));
+            let (room, panel_rect) = if self.ocr_open && can_ocr {
+                if area.width() >= 760.0 {
+                    let pw = 280.0;
+                    let photo_room = Rect::from_min_max(full_room.min, pos2(full_room.max.x - pw - 16.0, full_room.max.y));
+                    let panel = Rect::from_min_max(pos2(photo_room.max.x + 16.0, full_room.min.y), full_room.max);
+                    (photo_room, Some(panel))
+                } else {
+                    let ph = 180.0_f32.min(full_room.height() * 0.42);
+                    let photo_room = Rect::from_min_max(full_room.min, pos2(full_room.max.x, full_room.max.y - ph - 12.0));
+                    let panel = Rect::from_min_max(pos2(full_room.min.x, photo_room.max.y + 12.0), full_room.max);
+                    (photo_room, Some(panel))
+                }
+            } else {
+                (full_room, None)
+            };
             let large = self.textures.get(ui, &self.phone, What::Thumbnail { id: photo.id.clone(), side: OPEN_SIDE });
             let small = [448, 256].into_iter().find_map(|side| self.textures.held(&self.phone, What::Thumbnail { id: photo.id.clone(), side }));
             let size = vec2(photo.width.max(1) as f32, photo.height.max(1) as f32);
+            let mut img_rect = None;
             match large.clone().flatten().or(small) {
                 Some(texture) => {
                     let size = if photo.width == 0 || photo.height == 0 { texture.resolution_vec2() } else { size };
                     let scale = (room.width() / size.x).min(room.height() / size.y).min(if photo.width == 0 { 4.0 } else { 1.0 });
-                    fill(ui, Rect::from_center_size(room.center(), size * scale), &texture, 8, Color32::WHITE);
+                    let dest = Rect::from_center_size(room.center(), size * scale);
+                    fill(ui, dest, &texture, 8, Color32::WHITE);
+                    img_rect = Some(dest);
                 }
                 None if large.is_some() => {
                     ui.painter().text(room.center(), Align2::CENTER_CENTER, "The phone has no picture of this one.", theme::regular(13.5), MUTED);
@@ -278,10 +362,50 @@ impl Photos {
                 widgets::scan(ui, Rect::from_min_size(pos2(area.min.x, area.min.y), vec2(area.width(), 2.0)), 1.3, 0.35);
             }
 
+            if let Some(panel) = panel_rect {
+                let key = (self.phone.clone(), photo.id.clone());
+                let (is_loading, ready_result, err_msg) = {
+                    let cache = self.ocr_cache.lock().unwrap();
+                    match cache.get(&key) {
+                        Some(OcrEntry::Loading) => (true, None, None),
+                        Some(OcrEntry::Ready(res)) => (false, Some(res.clone()), None),
+                        Some(OcrEntry::Error(msg)) => (false, None, Some(msg.clone())),
+                        None => (false, None, None),
+                    }
+                };
+                if let (Some(dest), Some(res)) = (img_rect, ready_result.as_ref()) {
+                    for (line_idx, line) in res.lines.iter().enumerate() {
+                        let [lx, ly, lw, lh] = line.rect;
+                        if lw <= 0.0 || lh <= 0.0 {
+                            continue;
+                        }
+                        let box_rect = Rect::from_min_size(
+                            dest.min + vec2(lx * dest.width(), ly * dest.height()),
+                            vec2(lw * dest.width(), lh * dest.height()),
+                        )
+                        .expand(2.0)
+                        .intersect(dest);
+                        let resp = ui
+                            .interact(box_rect, base.with(("ocr-line", line_idx)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!("{}\nClick to copy line", line.text));
+                        let fill_alpha = if resp.hovered() { 0.30 } else { 0.14 };
+                        let edge_alpha = if resp.hovered() { 0.85 } else { 0.45 };
+                        ui.painter().rect_filled(box_rect, CornerRadius::same(3), AMBER.gamma_multiply(fill_alpha));
+                        ui.painter().rect_stroke(box_rect, CornerRadius::same(3), Stroke::new(1.0, AMBER.gamma_multiply(edge_alpha)), StrokeKind::Inside);
+                        if resp.clicked() {
+                            ui.ctx().copy_text(line.text.clone());
+                            self.copied_hint = Some(("Copied line".into(), Instant::now()));
+                        }
+                    }
+                }
+                self.ocr_panel(ui, base, panel, &photo.id, is_loading, ready_result.as_ref(), err_msg.as_deref());
+            }
+
             let mut go = None;
             for (index, (other, left)) in [(newer, true), (older, false)].into_iter().enumerate() {
                 let Some(other) = other else { continue };
-                let x = if left { area.min.x + 16.0 } else { area.max.x - 16.0 - 40.0 };
+                let x = if left { room.min.x + 8.0 } else { room.max.x - 8.0 - 40.0 };
                 let rect = Rect::from_min_size(pos2(x, room.center().y - 20.0), vec2(40.0, 40.0));
                 ui.painter().circle_filled(rect.center(), 20.0, Color32::from_black_alpha(130));
                 let look = IconLook { size: 40.0, icon: 20.0, radius: 20, stroke: 1.8, border: false, danger: false, on: false, dim: false };
@@ -294,10 +418,84 @@ impl Photos {
             close |= ui.input(|input| input.key_pressed(Key::Escape));
             if close {
                 self.open = None;
+                self.ocr_open = false;
             } else if let Some(other) = go {
                 self.open = Some(other);
+                self.ocr_open = false;
             }
         });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ocr_panel(&mut self, ui: &mut Ui, base: Id, panel: Rect, photo_id: &str, loading: bool, result: Option<&OcrResult>, error: Option<&str>) {
+        ui.painter().rect_filled(panel, CornerRadius::same(12), surface());
+        ui.painter().rect_stroke(panel, CornerRadius::same(12), Stroke::new(1.0, hairline()), StrokeKind::Inside);
+
+        let copied = self
+            .copied_hint
+            .as_ref()
+            .and_then(|(msg, at)| (at.elapsed() < Duration::from_secs(2)).then(|| msg.clone()));
+        if self.copied_hint.is_some() && copied.is_none() {
+            self.copied_hint = None;
+        }
+        let header_y = panel.min.y + 10.0;
+        let close_rect = Rect::from_min_size(pos2(panel.max.x - 40.0, header_y), vec2(30.0, 30.0));
+        let close_look = IconLook { size: 30.0, icon: 16.0, radius: 9, stroke: 1.8, border: false, danger: false, on: false, dim: false };
+        if widgets::icon_button(ui, base.with("ocr-close"), close_rect, &icons::CLOSE, close_look, "Close text panel").clicked() {
+            self.ocr_open = false;
+        }
+        let has_text = result.is_some_and(|r| !r.text.trim().is_empty());
+        let copy_look = Look::small(Kind::Ghost);
+        let copy_w = widgets::button_width(ui, "Copy all", &copy_look);
+        let copy_rect = Rect::from_min_size(pos2(close_rect.min.x - 6.0 - copy_w, header_y), vec2(copy_w, 30.0));
+        if ui.push_id("ocr-copy-all", |ui| widgets::button_in(ui, copy_rect, "Copy all", &Look { height: 30.0, ..copy_look }, has_text)).inner.clicked() {
+            if let Some(res) = result {
+                ui.ctx().copy_text(res.text.clone());
+                self.copied_hint = Some(("Copied".into(), Instant::now()));
+            }
+        }
+        let heading = copied.as_deref().unwrap_or("Text in photo");
+        let heading_col = if copied.is_some() { AMBER } else { TEXT };
+        let galley = parts::line(ui, heading, theme::semibold(13.0), heading_col, (copy_rect.min.x - panel.min.x - 18.0).max(40.0));
+        ui.painter().galley(pos2(panel.min.x + 14.0, header_y + 7.0), galley, heading_col);
+
+        let body = Rect::from_min_max(pos2(panel.min.x + 14.0, header_y + 38.0), pos2(panel.max.x - 14.0, panel.max.y - 30.0));
+        if loading {
+            widgets::scan(ui, Rect::from_min_size(pos2(body.min.x, body.min.y), vec2(body.width(), 2.0)), 1.3, 0.35);
+            ui.painter().text(body.min + vec2(0.0, 14.0), Align2::LEFT_TOP, "Reading text…", theme::regular(13.0), MUTED);
+            ui.ctx().request_repaint();
+        } else if let Some(msg) = error {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                ui.label(egui::RichText::new(msg).font(theme::regular(12.5)).color(MUTED));
+                ui.add_space(10.0);
+                let retry_look = Look::small(Kind::Ghost);
+                let retry_w = widgets::button_width(ui, "Try again", &retry_look);
+                let (rect, _) = ui.allocate_exact_size(vec2(retry_w, 32.0), Sense::hover());
+                if widgets::button_in(ui, rect, "Try again", &Look { height: 32.0, ..retry_look }, true).clicked() {
+                    self.ocr_cache.lock().unwrap().remove(&(self.phone.clone(), photo_id.to_string()));
+                    self.start_ocr(&self.phone, photo_id);
+                }
+            });
+        } else if let Some(res) = result {
+            if res.text.trim().is_empty() {
+                ui.painter().text(body.min + vec2(0.0, 8.0), Align2::LEFT_TOP, "No text found in this photo.", theme::regular(13.0), MUTED);
+            } else {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                    egui::ScrollArea::vertical().id_salt(("ocr-scroll", photo_id)).auto_shrink([false, false]).show(ui, |ui| {
+                        let mut text = res.text.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(f32::INFINITY)
+                                .font(theme::regular(13.0))
+                                .text_color(TEXT),
+                        );
+                    });
+                });
+            }
+        }
+        let hint = parts::line(ui, "Click any highlighted line on the photo to copy it.", theme::regular(11.0), FAINT, panel.width() - 28.0);
+        ui.painter().galley(pos2(panel.min.x + 14.0, panel.max.y - 22.0), hint, FAINT);
     }
 }
 

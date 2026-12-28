@@ -16,6 +16,8 @@ mod legacy;
 mod media;
 mod net;
 mod notes;
+#[cfg_attr(target_os = "linux", path = "linux/ocr.rs")]
+mod ocr;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
 mod scene;
