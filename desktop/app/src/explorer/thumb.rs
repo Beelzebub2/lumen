@@ -369,10 +369,13 @@ impl IThumbnailProvider_Impl for ThumbnailProvider_Impl {
         let bytes = if let Some(hit) = self.registry.get_cached(&cache_key) {
             hit
         } else {
-            let fetched = context.runtime.block_on(tokio::time::timeout(
-                FETCH_TIMEOUT,
-                fetch_thumbnail_bytes(&context, &file_name, &android_path, size, modified_ms, side, media_kind, &path),
-            ));
+            let fetched = context.runtime.block_on(async {
+                tokio::time::timeout(
+                    FETCH_TIMEOUT,
+                    fetch_thumbnail_bytes(&context, &file_name, &android_path, size, modified_ms, side, media_kind, &path),
+                )
+                .await
+            });
             let Ok(Some(data)) = fetched else {
                 return Err(E_FAIL.into());
             };
@@ -540,6 +543,15 @@ mod tests {
         assert_eq!(idx.lookup("img_1.jpg", 999, 1_100), None);
         assert_eq!(idx.lookup("vid_9.mp4", 9_000, 2_000).as_deref(), Some("3"));
         assert_eq!(idx.lookup("vid_9.mp4", 8_888, 2_000).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn timeout_runs_inside_runtime_context_from_plain_thread() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let res = rt.handle().block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), async { 42 }).await
+        });
+        assert_eq!(res.unwrap(), 42);
     }
 
     #[test]
