@@ -52,6 +52,7 @@ use windows_collections::{
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 use super::icon::StatusSvgs;
+use super::thumb::{ThumbRegistry, ThumbnailClassFactory, THUMBNAIL_PROVIDER_CLSID};
 use super::{format_quota_label, parse_phone_id_from_sync_root_id, ExplorerAction, PhoneSpec};
 
 const E_BOUNDS: windows::core::HRESULT = windows::core::HRESULT(0x8000_000Bu32 as i32);
@@ -899,7 +900,7 @@ impl IClassFactory_Impl for StatusUIClassFactory_Impl {
     }
 }
 
-/// Hosts `STATUS_UI_FACTORY_CLSID` on a dedicated MTA thread while Lumen runs with Package Identity.
+/// Hosts `STATUS_UI_FACTORY_CLSID` and `THUMBNAIL_PROVIDER_CLSID` on a dedicated MTA thread while Lumen runs with Package Identity.
 pub struct StatusUiServer {
     stop: HANDLE,
     thread: Option<JoinHandle<()>>,
@@ -908,7 +909,7 @@ pub struct StatusUiServer {
 unsafe impl Send for StatusUiServer {}
 
 impl StatusUiServer {
-    pub fn start(registry: Arc<StatusRegistry>) -> Result<Self, String> {
+    pub fn start(registry: Arc<StatusRegistry>, thumb_registry: Arc<ThumbRegistry>) -> Result<Self, String> {
         let stop = unsafe { CreateEventW(None, true, false, None) }.map_err(|e| format!("CreateEventW: {e}"))?;
         let stop_raw = stop.0 as usize;
         let thread = thread::Builder::new()
@@ -921,27 +922,52 @@ impl StatusUiServer {
                     return;
                 }
                 {
-                    let class_factory: IClassFactory = StatusUIClassFactory { registry }.into();
-                    let cookie = unsafe {
+                    let status_factory: IClassFactory = StatusUIClassFactory { registry }.into();
+                    let thumb_factory: IClassFactory = ThumbnailClassFactory::new(thumb_registry).into();
+                    let status_cookie = unsafe {
                         CoRegisterClassObject(
                             &STATUS_UI_FACTORY_CLSID,
-                            &class_factory,
+                            &status_factory,
                             CLSCTX_LOCAL_SERVER,
                             REGCLS_MULTIPLEUSE,
                         )
                     };
-                    match cookie {
-                        Ok(cookie) => {
-                            log::info!("Registered Explorer Status UI COM server");
+                    let thumb_cookie = unsafe {
+                        CoRegisterClassObject(
+                            &THUMBNAIL_PROVIDER_CLSID,
+                            &thumb_factory,
+                            CLSCTX_LOCAL_SERVER,
+                            REGCLS_MULTIPLEUSE,
+                        )
+                    };
+                    match (&status_cookie, &thumb_cookie) {
+                        (Ok(_), _) | (_, Ok(_)) => {
+                            if let Err(err) = &status_cookie {
+                                log::warn!("CoRegisterClassObject failed for Explorer status UI: {err}");
+                            } else {
+                                log::info!("Registered Explorer Status UI COM server");
+                            }
+                            if let Err(err) = &thumb_cookie {
+                                log::warn!("CoRegisterClassObject failed for Explorer thumbnail provider: {err}");
+                            } else {
+                                log::info!("Registered Explorer Thumbnail Provider COM server");
+                            }
                             loop {
                                 let wait = unsafe { WaitForSingleObject(stop_event, INFINITE) };
                                 if wait == WAIT_OBJECT_0 {
                                     break;
                                 }
                             }
-                            let _ = unsafe { CoRevokeClassObject(cookie) };
+                            if let Ok(cookie) = status_cookie {
+                                let _ = unsafe { CoRevokeClassObject(cookie) };
+                            }
+                            if let Ok(cookie) = thumb_cookie {
+                                let _ = unsafe { CoRevokeClassObject(cookie) };
+                            }
                         }
-                        Err(err) => log::warn!("CoRegisterClassObject failed for Explorer status UI: {err}"),
+                        (Err(s_err), Err(t_err)) => {
+                            log::warn!("CoRegisterClassObject failed for Explorer COM servers: status={s_err}, thumb={t_err}");
+                        }
                     }
                 }
                 unsafe { RoUninitialize() };

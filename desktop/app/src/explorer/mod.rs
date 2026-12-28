@@ -10,6 +10,8 @@ mod shell;
 mod status_ui;
 #[cfg(windows)]
 mod sync;
+#[cfg(windows)]
+mod thumb;
 #[cfg(target_os = "linux")]
 #[path = "../linux/explorer.rs"]
 mod sync;

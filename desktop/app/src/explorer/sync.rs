@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lumen_link::data::{Answer, Ask, Entry, Place, What, Why};
+use lumen_link::data::{Answer, Ask, Entry, Photo, Place, What, Why};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, HANDLE, NTSTATUS, WAIT_OBJECT_0,
@@ -60,7 +60,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 
 use super::{
     align_down_4k, align_up_4k, dedup_windows_names, icon, ignored_upload_name, join_android_path,
-    phone_clsid, safe_windows_name, shell, status_ui, unix_ms_to_filetime, ExplorerAction,
+    phone_clsid, safe_windows_name, shell, status_ui, thumb, unix_ms_to_filetime, ExplorerAction,
     PhoneSpec,
 };
 use crate::store;
@@ -102,6 +102,7 @@ pub struct Explorer {
     register_shell: bool,
     packaged: bool,
     status_registry: Arc<status_ui::StatusRegistry>,
+    thumb_registry: Arc<thumb::ThumbRegistry>,
     status_server: Mutex<Option<status_ui::StatusUiServer>>,
     state: Mutex<ExplorerState>,
 }
@@ -172,11 +173,14 @@ impl Drop for MountedPhone {
     }
 }
 
-struct PhoneContext {
-    phone_id: String,
+pub(crate) struct PhoneContext {
+    pub(crate) phone_id: String,
     root: PathBuf,
-    runtime: tokio::runtime::Handle,
-    doors: Doors,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) doors: Doors,
+    pub(crate) pool: DataPool,
+    pub(crate) photo_index: thumb::PhotoIndex,
+    namespace_clsid: Mutex<String>,
     spec: Mutex<PhoneSpec>,
     cancels: Mutex<HashMap<(i64, i64), Arc<AtomicBool>>>,
     uploads_pending: Mutex<HashSet<PathBuf>>,
@@ -213,8 +217,9 @@ impl Explorer {
         let icons_dir = store::data_dir().unwrap_or_else(|| base_dir.clone()).join("explorer-icons");
         let packaged = status_ui::has_package_identity();
         let status_registry = status_ui::StatusRegistry::new(action);
+        let thumb_registry = thumb::ThumbRegistry::new();
         let status_server = if packaged {
-            match status_ui::StatusUiServer::start(Arc::clone(&status_registry)) {
+            match status_ui::StatusUiServer::start(Arc::clone(&status_registry), Arc::clone(&thumb_registry)) {
                 Ok(server) => Some(server),
                 Err(error) => {
                     log::warn!("Could not start Explorer Status UI COM server: {error}");
@@ -233,6 +238,7 @@ impl Explorer {
             register_shell: true,
             packaged,
             status_registry,
+            thumb_registry,
             status_server: Mutex::new(status_server),
             state: Mutex::new(ExplorerState {
                 enabled: false,
@@ -254,6 +260,7 @@ impl Explorer {
             register_shell: false,
             packaged: false,
             status_registry: status_ui::StatusRegistry::new(Arc::new(|_| {})),
+            thumb_registry: thumb::ThumbRegistry::new(),
             status_server: Mutex::new(None),
             state: Mutex::new(ExplorerState {
                 enabled: false,
@@ -560,6 +567,7 @@ impl Explorer {
 
     /// Disconnects active sync roots without unregistering them so Explorer keeps entries offline until Lumen runs again.
     pub fn shutdown(&self) {
+        self.thumb_registry.clear();
         let mut state = self.state.lock().unwrap();
         state.mounted.clear();
         state.online.clear();
@@ -571,6 +579,7 @@ impl Explorer {
 
     fn unregister_and_clean(&self, phone_id: &str, clsid: &str, sync_root_id: Option<&str>, root: &Path) {
         self.status_registry.remove(phone_id);
+        self.thumb_registry.remove(phone_id);
         let packaged_id = sync_root_id.map(str::to_string).or_else(|| {
             (self.register_shell && self.packaged)
                 .then(|| status_ui::current_user_sid().ok().map(|sid| super::sync_root_id(&sid, phone_id)))
@@ -821,19 +830,27 @@ impl Explorer {
             }
         }
 
-        clean_stale_non_placeholder_dirs(&root);
+        clean_stale_non_placeholder_dirs(&root, true);
 
+        let ns_clsid = sync_root_id
+            .as_deref()
+            .and_then(status_ui::namespace_clsid_for)
+            .unwrap_or_else(|| clsid.clone());
         let context = Arc::new(PhoneContext {
             phone_id: phone.id.clone(),
             root: root.clone(),
             runtime: self.runtime.clone(),
             doors: Arc::clone(&self.doors),
+            pool: DataPool::new(4),
+            photo_index: thumb::PhotoIndex::new(),
+            namespace_clsid: Mutex::new(ns_clsid),
             spec: Mutex::new(phone.clone()),
             cancels: Mutex::new(HashMap::new()),
             uploads_pending: Mutex::new(HashSet::new()),
             last_sync: Mutex::new(Some(SystemTime::now())),
             status_registry: Arc::clone(&self.status_registry),
         });
+        self.thumb_registry.register(&root, Arc::clone(&context));
         let context_ptr = Box::into_raw(Box::new(Arc::clone(&context)));
         let table = [
             CF_CALLBACK_REGISTRATION { Type: CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS, Callback: Some(on_fetch_placeholders) },
@@ -1042,7 +1059,7 @@ unsafe extern "system" fn on_fetch_placeholders(info_ptr: *const CF_CALLBACK_INF
             guard.complete(STATUS_CLOUD_FILE_ACCESS_DENIED);
             return;
         }
-        let entries = match fetch_folder(&door, &android_path).await {
+        let entries = match context.pool.ask_folder(&door, &android_path).await {
             Ok(entries) => entries,
             Err(trouble) => {
                 log::debug!("Explorer folder {android_path:?} failed: {trouble}");
@@ -1375,13 +1392,98 @@ unsafe extern "system" fn on_rename(info_ptr: *const CF_CALLBACK_INFO, _params_p
 
 // ---------------------------------------------------------------------- Data channel helpers
 
-async fn fetch_folder(door: &Door, path: &str) -> Result<Vec<Entry>, Trouble> {
-    let mut data = Data::open(door).await?;
-    let answer = data.ask(&Ask::Folder { path: path.to_string() }).await?;
-    data.close().await;
-    match answer {
-        Answer::Folder { entries, .. } => Ok(entries),
-        _ => Err(Trouble::Broken("unexpected folder response".into())),
+/// Small pool of reusable `/data` WebSocket/Noise connections so recursive `.search-ms` scans
+/// and concurrent thumbnail requests avoid repeating handshakes for every folder or image.
+pub(crate) struct DataPool {
+    permits: Arc<tokio::sync::Semaphore>,
+    idle: tokio::sync::Mutex<Vec<Data>>,
+}
+
+impl DataPool {
+    fn new(max_conns: usize) -> Self {
+        Self {
+            permits: Arc::new(tokio::sync::Semaphore::new(max_conns.max(1))),
+            idle: tokio::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn take(&self, door: &Door) -> Result<Data, Trouble> {
+        if let Some(conn) = self.idle.lock().await.pop() {
+            return Ok(conn);
+        }
+        Data::open(door).await
+    }
+
+    async fn put(&self, conn: Data) {
+        self.idle.lock().await.push(conn);
+    }
+
+    pub(crate) async fn ask_folder(&self, door: &Door, path: &str) -> Result<Vec<Entry>, Trouble> {
+        let _permit = self.permits.acquire().await.map_err(|_| Trouble::Broken("pool closed".into()))?;
+        for attempt in 0..2 {
+            let mut data = if attempt == 0 { self.take(door).await? } else { Data::open(door).await? };
+            match data.ask(&Ask::Folder { path: path.to_string() }).await {
+                Ok(Answer::Folder { entries, .. }) => {
+                    self.put(data).await;
+                    return Ok(entries);
+                }
+                Ok(_) => {
+                    data.close().await;
+                    return Err(Trouble::Broken("unexpected folder response".into()));
+                }
+                Err(Trouble::Broken(_)) if attempt == 0 => continue,
+                Err(err @ Trouble::Refused(..)) => {
+                    self.put(data).await;
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Trouble::Broken("folder request failed".into()))
+    }
+
+    pub(crate) async fn ask_photos(&self, door: &Door, before: Option<&str>, count: u32) -> Result<(Vec<Photo>, bool), Trouble> {
+        let _permit = self.permits.acquire().await.map_err(|_| Trouble::Broken("pool closed".into()))?;
+        for attempt in 0..2 {
+            let mut data = if attempt == 0 { self.take(door).await? } else { Data::open(door).await? };
+            match data.ask(&Ask::Photos { before: before.map(str::to_string), count }).await {
+                Ok(Answer::Photos { photos, more }) => {
+                    self.put(data).await;
+                    return Ok((photos, more));
+                }
+                Ok(_) => {
+                    data.close().await;
+                    return Err(Trouble::Broken("unexpected photos response".into()));
+                }
+                Err(Trouble::Broken(_)) if attempt == 0 => continue,
+                Err(err @ Trouble::Refused(..)) => {
+                    self.put(data).await;
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Trouble::Broken("photos request failed".into()))
+    }
+
+    pub(crate) async fn whole(&self, door: &Door, what: What, max_bytes: usize) -> Result<Vec<u8>, Trouble> {
+        let _permit = self.permits.acquire().await.map_err(|_| Trouble::Broken("pool closed".into()))?;
+        for attempt in 0..2 {
+            let mut data = if attempt == 0 { self.take(door).await? } else { Data::open(door).await? };
+            match data.whole(what.clone(), max_bytes).await {
+                Ok(bytes) => {
+                    self.put(data).await;
+                    return Ok(bytes);
+                }
+                Err(Trouble::Broken(_)) if attempt == 0 => continue,
+                Err(err @ Trouble::Refused(..)) => {
+                    self.put(data).await;
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(Trouble::Broken("file request failed".into()))
     }
 }
 
@@ -1493,7 +1595,16 @@ fn schedule_upload(context: &Arc<PhoneContext>, path: PathBuf) {
         Some(parent) => parent,
         None => return,
     };
-    if parent == context.root && name.to_lowercase().ends_with(".lnk") {
+    let lower_name = name.to_lowercase();
+    if lower_name.ends_with(".search-ms") {
+        return;
+    }
+    if parent == context.root && (lower_name.ends_with(".lnk") || lower_name == "saved searches") {
+        return;
+    }
+    if parent.parent() == Some(context.root.as_path())
+        && parent.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Saved Searches"))
+    {
         return;
     }
     if !context.uploads_pending.lock().unwrap().insert(path.clone()) {
@@ -1585,28 +1696,35 @@ async fn upload_one(context: &PhoneContext, path: PathBuf) {
 
 // ---------------------------------------------------------------------- Reconciliation
 
-async fn reconcile_tree(context: &PhoneContext) {
+async fn reconcile_tree(context: &Arc<PhoneContext>) {
     let Some(door) = (context.doors)(&context.phone_id) else { return };
     if !context.spec.lock().unwrap().storage {
         return;
     }
+    if !context.photo_index.is_loaded() {
+        let ctx = Arc::clone(context);
+        let warm_door = door.clone();
+        context.runtime.spawn(async move {
+            ctx.photo_index.prewarm(&ctx.pool, &warm_door).await;
+        });
+    }
     let mut visited = HashSet::new();
     visited.insert(context.root.clone());
 
-    if let Ok(root_entries) = fetch_folder(&door, "").await {
+    if let Ok(root_entries) = context.pool.ask_folder(&door, "").await {
         reconcile_dir(&context.root, &root_entries, true);
         if let Some(vol) = root_entries.iter().find(|e| e.folder) {
             let vol_local = context.root.join(safe_windows_name(&vol.name));
             visited.insert(vol_local.clone());
             if vol_local.is_dir() && is_placeholder(&vol_local) {
-                if let Ok(vol_entries) = fetch_folder(&door, &vol.path).await {
+                if let Ok(vol_entries) = context.pool.ask_folder(&door, &vol.path).await {
                     reconcile_dir(&vol_local, &vol_entries, false);
                     mark_dir_populated(&vol_local);
                     if let Some(dcim) = vol_entries.iter().find(|e| e.folder && e.name.eq_ignore_ascii_case("DCIM")) {
                         let dcim_local = vol_local.join(safe_windows_name(&dcim.name));
                         visited.insert(dcim_local.clone());
                         if dcim_local.is_dir() && is_placeholder(&dcim_local) {
-                            if let Ok(dcim_entries) = fetch_folder(&door, &dcim.path).await {
+                            if let Ok(dcim_entries) = context.pool.ask_folder(&door, &dcim.path).await {
                                 reconcile_dir(&dcim_local, &dcim_entries, false);
                                 mark_dir_populated(&dcim_local);
                             }
@@ -1614,7 +1732,8 @@ async fn reconcile_tree(context: &PhoneContext) {
                     }
                 }
             }
-            shell::sync_shortcuts(&context.root, &vol_local);
+            let ns_clsid = context.namespace_clsid.lock().unwrap().clone();
+            shell::sync_shortcuts(&context.root, &vol_local, &ns_clsid);
         }
     }
 
@@ -1622,7 +1741,7 @@ async fn reconcile_tree(context: &PhoneContext) {
         if visited.contains(&local_dir) {
             continue;
         }
-        let Ok(entries) = fetch_folder(&door, &android_dir).await else { continue };
+        let Ok(entries) = context.pool.ask_folder(&door, &android_dir).await else { continue };
         reconcile_dir(&local_dir, &entries, false);
     }
 
@@ -1664,7 +1783,7 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
         let lower = item.name.to_lowercase();
         existing_lower.insert(lower.clone());
         let item_path = local_dir.join(&item.name);
-        if is_root && !item.is_dir && lower.ends_with(".lnk") {
+        if is_root && ((!item.is_dir && lower.ends_with(".lnk")) || (item.is_dir && lower == "saved searches")) {
             continue;
         }
         if let Some((_, remote)) = remote_map.get(&lower) {
@@ -1733,12 +1852,15 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
     let _ = unsafe { CfCreatePlaceholders(&HSTRING::from(local_dir.as_os_str()), &mut create_info, CF_CREATE_FLAG_NONE, None) };
 }
 
-fn clean_stale_non_placeholder_dirs(dir: &Path) {
+fn clean_stale_non_placeholder_dirs(dir: &Path, is_root: bool) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            clean_stale_non_placeholder_dirs(&path);
+            if is_root && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Saved Searches")) {
+                continue;
+            }
+            clean_stale_non_placeholder_dirs(&path, false);
             let is_empty = fs::read_dir(&path).is_ok_and(|mut it| it.next().is_none());
             if is_empty && !is_placeholder(&path) {
                 let _ = fs::remove_dir(&path);
@@ -1828,7 +1950,7 @@ fn is_placeholder(path: &Path) -> bool {
     dir_placeholder_state(path).is_some_and(|(placeholder, _)| placeholder)
 }
 
-fn read_placeholder_identity(path: &Path) -> Option<String> {
+pub(crate) fn read_placeholder_identity(path: &Path) -> Option<String> {
     let path_wide = wide_os(path.as_os_str());
     let handle = unsafe {
         CreateFileW(

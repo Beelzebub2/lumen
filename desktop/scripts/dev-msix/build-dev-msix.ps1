@@ -178,7 +178,7 @@ $Manifest = @"
         <desktop3:Extension Category="windows.cloudFiles">
           <desktop3:CloudFiles>
             <desktop3:CustomStateHandler Clsid="20000000-0000-0000-0000-000000000001" />
-            <desktop3:ThumbnailProviderHandler Clsid="20000000-0000-0000-0000-000000000001" />
+            <desktop3:ThumbnailProviderHandler Clsid="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E46" />
             <desktop3:ExtendedPropertyHandler Clsid="20000000-0000-0000-0000-000000000001" />
             <desktop3:BannersHandler Clsid="20000000-0000-0000-0000-000000000001" />
             <cloudfiles2:StorageProviderStatusUISourceFactory Clsid="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E45" />
@@ -189,6 +189,7 @@ $Manifest = @"
           <com:ComServer>
             <com:ExeServer Executable="$ExeName" Arguments="$ServerArgs" DisplayName="Lumen Explorer Status UI">
               <com:Class Id="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E45" />
+              <com:Class Id="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E46" />
             </com:ExeServer>
           </com:ComServer>
         </com:Extension>
