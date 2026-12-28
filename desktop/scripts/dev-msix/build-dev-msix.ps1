@@ -96,7 +96,7 @@ $Manifest = @"
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:cloudfiles2="http://schemas.microsoft.com/appx/manifest/cloudfiles/windows10/2"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-  IgnorableNamespaces="uap uap10 rescap desktop3 desktop6 cloudfiles2 com">
+  IgnorableNamespaces="uap uap10 rescap desktop6 cloudfiles2 com">
   <Identity Name="$PackageName" Publisher="$Publisher" Version="$Version" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Lumen (Dev)</DisplayName>
@@ -129,6 +129,9 @@ $Manifest = @"
         <desktop3:Extension Category="windows.cloudFiles">
           <desktop3:CloudFiles>
             <cloudfiles2:StorageProviderStatusUISourceFactory Clsid="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E45" />
+            <desktop3:CustomStateHandler Clsid="20000000-0000-0000-0000-000000000001" />
+            <desktop3:ExtendedPropertyHandler Clsid="20000000-0000-0000-0000-000000000001" />
+            <desktop3:BannersHandler Clsid="20000000-0000-0000-0000-000000000001" />
           </desktop3:CloudFiles>
         </desktop3:Extension>
         <com:Extension Category="windows.comServer">
