@@ -19,8 +19,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM,
-    SHCNF_IDLIST, SHCNF_PATHW,
+    IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEDIR,
+    SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_registry::CURRENT_USER;
@@ -152,6 +152,13 @@ pub fn notify_shell_item(path: &Path) {
     }
 }
 
+pub fn notify_dir_updated(path: &Path) {
+    let wide = wide_str(&path.display().to_string());
+    unsafe {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
+    }
+}
+
 struct ComGuard(bool);
 
 impl ComGuard {
@@ -169,27 +176,33 @@ impl Drop for ComGuard {
     }
 }
 
-/// Creates standard `.lnk` shortcuts at the sync root pointing into the phone's primary storage folder.
-pub fn sync_shortcuts(root_path: &Path, volume_local: &Path, existing_top_folders: &[String]) {
-    const SHORTCUTS: [(&str, &str, &str, i32); 6] = [
-        ("Camera", "DCIM", r"DCIM\Camera", -113),
-        ("Documents", "Documents", "Documents", -112),
-        ("Downloads", "Download", "Download", -184),
-        ("Music", "Music", "Music", -108),
-        ("Pictures", "Pictures", "Pictures", -113),
-        ("Videos", "Movies", "Movies", -189),
-    ];
+/// Creates standard `.lnk` shortcuts at the sync root pointing only at existing placeholder folders.
+pub fn sync_shortcuts(root_path: &Path, volume_local: &Path) {
     let imageres = std::env::var("SystemRoot")
         .map(|root| format!(r"{root}\System32\imageres.dll"))
         .unwrap_or_else(|_| r"C:\Windows\System32\imageres.dll".into());
+    // Remove legacy shortcut name that duplicates Images.lnk.
+    let _ = fs::remove_file(root_path.join("Pictures.lnk"));
+
+    let camera_target = {
+        let nested = volume_local.join("DCIM").join("Camera");
+        if nested.is_dir() { nested } else { volume_local.join("DCIM") }
+    };
+    let shortcuts: [(&str, PathBuf, i32); 6] = [
+        ("Camera", camera_target, -113),
+        ("Documents", volume_local.join("Documents"), -112),
+        ("Downloads", volume_local.join("Download"), -184),
+        ("Images", volume_local.join("Pictures"), -113),
+        ("Music", volume_local.join("Music"), -108),
+        ("Videos", volume_local.join("Movies"), -189),
+    ];
     let _com = ComGuard::init();
-    for (label, top_folder, subpath, icon_index) in SHORTCUTS {
-        let present = existing_top_folders.iter().any(|name| name.eq_ignore_ascii_case(top_folder));
+    for (label, target, icon_index) in shortcuts {
         let link_path = root_path.join(format!("{label}.lnk"));
-        if !present {
+        if !target.is_dir() {
+            let _ = fs::remove_file(&link_path);
             continue;
         }
-        let target = volume_local.join(subpath);
         if let Err(error) = create_shortcut(&link_path, &target, &imageres, icon_index) {
             log::debug!("Could not create shortcut {}: {error}", link_path.display());
         }

@@ -803,7 +803,26 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::ExplorerAction(action) => match action {
-                explorer::ExplorerAction::OpenLumen(_) => self.show_main(event_loop, Some(Tab::Files)),
+                explorer::ExplorerAction::OpenFiles(id) => {
+                    if let Some(main) = &mut self.main {
+                        main.choose(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Files));
+                }
+                explorer::ExplorerAction::OpenPhotos(id) => {
+                    if let Some(main) = &mut self.main {
+                        main.choose(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Photos));
+                }
+                explorer::ExplorerAction::OpenSettings(_) => {
+                    self.show_main(event_loop, Some(Tab::Settings));
+                }
+                explorer::ExplorerAction::Ring(id) => {
+                    if let Some(hub) = &self.hub {
+                        hub.ring(&id);
+                    }
+                }
                 explorer::ExplorerAction::Refresh(id) => self.shared.explorer.refresh(&id),
                 explorer::ExplorerAction::Reconnect(_) => {
                     self.shared.discovery.set_active(true);

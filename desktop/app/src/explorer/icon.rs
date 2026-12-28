@@ -102,9 +102,145 @@ pub fn write_phone_icon(
     Ok(target)
 }
 
-/// Removes all cached `.ico` (and `.tmp`) files for `phone_id`, and removes `dir` if empty.
+/// Paths for a phone's cached dynamic address-bar status SVGs (linked, warning, offline).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusSvgs {
+    pub linked: PathBuf,
+    pub warning: PathBuf,
+    pub offline: PathBuf,
+}
+
+impl StatusSvgs {
+    pub fn exists(&self) -> bool {
+        self.linked.is_file() && self.warning.is_file() && self.offline.is_file()
+    }
+}
+
+/// Paths for a phone's cached dynamic address-bar SVGs, versioned by look hash and optional wallpaper ID.
+pub fn status_svg_paths(dir: &Path, phone_id: &str, look_hash: &str, wallpaper_id: Option<u32>) -> StatusSvgs {
+    let prefix = safe_id_prefix(phone_id);
+    let tag = match wallpaper_id {
+        Some(id) => format!("w{id}"),
+        None => "g".into(),
+    };
+    StatusSvgs {
+        linked: dir.join(format!("{prefix}-{look_hash}-{tag}-linked.svg")),
+        warning: dir.join(format!("{prefix}-{look_hash}-{tag}-warning.svg")),
+        offline: dir.join(format!("{prefix}-{look_hash}-{tag}-offline.svg")),
+    }
+}
+
+/// Renders and atomically writes the 3 dynamic 16×16 phone-wallpaper status SVGs for Explorer's address-bar pill.
+pub fn write_phone_status_svgs(
+    dir: &Path,
+    phone_id: &str,
+    look_hash: &str,
+    wallpaper_id: Option<u32>,
+    outline: &Outline,
+    wallpaper_bytes: Option<&[u8]>,
+) -> Result<StatusSvgs, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("create icon dir {}: {e}", dir.display()))?;
+    let cropped = wallpaper_bytes
+        .and_then(decode_wallpaper)
+        .map(|img| crop_to_aspect(&img, 8.0 / 14.0));
+    let wp_grid = cropped.as_ref().map(|img| resize(img, 8, 14, FilterType::CatmullRom));
+    let luma_lift = wp_grid.as_ref().map_or((0.0, 1.0), |img| {
+        let count = (img.width() * img.height()).max(1) as f32;
+        let avg: f32 = img
+            .pixels()
+            .map(|p| (0.299 * p.0[0] as f32 + 0.587 * p.0[1] as f32 + 0.114 * p.0[2] as f32) / 255.0)
+            .sum::<f32>()
+            / count;
+        if avg < 0.30 {
+            (((0.30 - avg) * 0.45).clamp(0.0, 0.11) * 255.0, 1.08)
+        } else {
+            (0.0, 1.0)
+        }
+    });
+    let [c_top, c_mid, c_bot] = outline.colors.map(|c: Color32| [c.r(), c.g(), c.b()]);
+
+    let mut base = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">"##,
+    );
+    for row in 0..14u32 {
+        for col in 0..8u32 {
+            let rgb = match &wp_grid {
+                Some(img) => {
+                    let raw = img.get_pixel(col, row).0;
+                    if luma_lift.0 > 0.0 {
+                        [
+                            ((raw[0] as f32 - 128.0) * luma_lift.1 + 128.0 + luma_lift.0).clamp(0.0, 255.0) as u8,
+                            ((raw[1] as f32 - 128.0) * luma_lift.1 + 128.0 + luma_lift.0).clamp(0.0, 255.0) as u8,
+                            ((raw[2] as f32 - 128.0) * luma_lift.1 + 128.0 + luma_lift.0).clamp(0.0, 255.0) as u8,
+                        ]
+                    } else {
+                        [raw[0], raw[1], raw[2]]
+                    }
+                }
+                None => {
+                    let u = (col as f32 + 0.5) / 8.0;
+                    let v = (row as f32 + 0.5) / 14.0;
+                    let at = (v * 0.8 + u * 0.2).clamp(0.0, 1.0) * 2.0;
+                    let f = if at < 1.0 {
+                        lerp_rgb(c_top, c_mid, smoothstep(at))
+                    } else {
+                        lerp_rgb(c_mid, c_bot, smoothstep(at - 1.0))
+                    };
+                    [f[0].round() as u8, f[1].round() as u8, f[2].round() as u8]
+                }
+            };
+            base.push_str(&format!(
+                r##"<rect x="{}" y="{}" width="1" height="1" fill="#{:02X}{:02X}{:02X}"/>"##,
+                col + 4,
+                row + 1,
+                rgb[0],
+                rgb[1],
+                rgb[2]
+            ));
+        }
+    }
+    base.push_str(
+        r##"<rect x="3.5" y="0.5" width="9" height="15" rx="1.6" stroke="#1F2329" stroke-width="1"/>"##,
+    );
+    base.push_str(
+        r##"<rect x="6.8" y="1.4" width="2.4" height="0.7" rx="0.35" fill="#0F1115"/>"##,
+    );
+
+    let targets = status_svg_paths(dir, phone_id, look_hash, wallpaper_id);
+    let badges = [
+        (
+            &targets.linked,
+            r##"<circle cx="11.5" cy="11.5" r="4.2" fill="#FFFFFF"/><circle cx="11.5" cy="11.5" r="3.4" fill="#16A34A"/><path d="M9.9 11.5L11.0 12.6L13.2 10.3" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        ),
+        (
+            &targets.warning,
+            r##"<circle cx="11.5" cy="11.5" r="4.2" fill="#FFFFFF"/><circle cx="11.5" cy="11.5" r="3.4" fill="#D97706"/><path d="M11.5 9.6V11.8" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/><circle cx="11.5" cy="13.2" r="0.65" fill="#FFFFFF"/></svg>"##,
+        ),
+        (
+            &targets.offline,
+            r##"<circle cx="11.5" cy="11.5" r="4.2" fill="#FFFFFF"/><circle cx="11.5" cy="11.5" r="3.4" fill="#C42B1C"/><path d="M10.2 10.2L12.8 12.8M12.8 10.2L10.2 12.8" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/></svg>"##,
+        ),
+    ];
+
+    for (target, badge) in badges {
+        let mut svg = String::with_capacity(base.len() + badge.len());
+        svg.push_str(&base);
+        svg.push_str(badge);
+        let tmp = target.with_extension("svg.tmp");
+        fs::write(&tmp, svg.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        if let Err(err) = fs::rename(&tmp, target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("rename {} -> {}: {err}", tmp.display(), target.display()));
+        }
+    }
+    remove_other_phone_svgs(dir, phone_id, &[&targets.linked, &targets.warning, &targets.offline]);
+    Ok(targets)
+}
+
+/// Removes all cached `.ico` and `.svg` (and `.tmp`) files for `phone_id`, and removes `dir` if empty.
 pub fn remove_phone_icons(dir: &Path, phone_id: &str) {
     remove_other_phone_icons(dir, phone_id, None);
+    remove_other_phone_svgs(dir, phone_id, &[]);
     let _ = fs::remove_dir(dir);
 }
 
@@ -118,6 +254,21 @@ fn remove_other_phone_icons(dir: &Path, phone_id: &str, keep: Option<&Path>) {
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if name.starts_with(&prefix) && (name.ends_with(".ico") || name.ends_with(".ico.tmp")) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn remove_other_phone_svgs(dir: &Path, phone_id: &str, keep: &[&Path]) {
+    let prefix = format!("{}-", safe_id_prefix(phone_id));
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.iter().any(|k| *k == path.as_path()) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name.starts_with(&prefix) && (name.ends_with(".svg") || name.ends_with(".svg.tmp")) {
             let _ = fs::remove_file(&path);
         }
     }
@@ -583,5 +734,33 @@ mod tests {
 
         remove_phone_icons(&dir, "phone-2");
         assert!(!dir.exists(), "empty icons directory should be removed");
+    }
+
+    #[test]
+    fn writes_status_svgs_with_wallpaper_pixels_and_badges() {
+        let dir = std::env::temp_dir().join(format!("lumen-svg-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let look = test_look();
+        let (outline, is_tablet) = phone_outline(Some(&look), "SM-S938B", "Phone");
+        let hash = look_hash(&outline, is_tablet);
+
+        let grad = write_phone_status_svgs(&dir, "phone-1", &hash, None, &outline, None).unwrap();
+        assert!(grad.exists());
+
+        let wp = png_solid(80, 140, [40, 160, 220]);
+        let next = write_phone_status_svgs(&dir, "phone-1", &hash, Some(9), &outline, Some(&wp)).unwrap();
+        assert!(next.exists());
+        assert!(!grad.linked.exists(), "stale gradient svg should be cleaned up");
+
+        let linked_svg = fs::read_to_string(&next.linked).unwrap();
+        let warning_svg = fs::read_to_string(&next.warning).unwrap();
+        let offline_svg = fs::read_to_string(&next.offline).unwrap();
+        assert!(linked_svg.starts_with("<svg") && linked_svg.contains(r##"<rect x="4" y="1" width="1" height="1" fill="#28A0DC"/>"##));
+        assert!(linked_svg.contains("#16A34A"));
+        assert!(warning_svg.contains("#D97706"));
+        assert!(offline_svg.contains("#C42B1C"));
+
+        remove_phone_icons(&dir, "phone-1");
+        assert!(!dir.exists());
     }
 }

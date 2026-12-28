@@ -24,7 +24,10 @@ pub use sync::{available, Explorer};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum ExplorerAction {
-    OpenLumen(String),
+    OpenFiles(String),
+    OpenPhotos(String),
+    OpenSettings(String),
+    Ring(String),
     Refresh(String),
     Reconnect(String),
 }

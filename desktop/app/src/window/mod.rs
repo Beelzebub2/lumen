@@ -294,6 +294,12 @@ impl MainWindow {
         self.state.phones.select(phone);
     }
 
+    /// Selects a phone for both the Phones page and the shared Files/Photos/Messages pages.
+    pub fn choose(&mut self, phone: &str) {
+        self.state.phones.select(phone);
+        self.state.chosen = Some(phone.to_string());
+    }
+
     /// For testing a debug build: the notifications' options.
     #[cfg(debug_assertions)]
     pub fn open_notification_options(&mut self) {

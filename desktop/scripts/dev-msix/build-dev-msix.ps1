@@ -78,6 +78,46 @@ $Svgs = @{
   <circle cx="8" cy="12" r="0.8" fill="#F59E0B"/>
 </svg>
 '@
+    "icon-photos-dark.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="#F3F4F6" stroke-width="1.3"/>
+  <circle cx="5.5" cy="6" r="1.2" fill="#F3F4F6"/>
+  <path d="M2.5 11.5L6.2 8.2L9.1 10.7L11.1 9L13.5 11.5" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+'@
+    "icon-photos-light.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="#1F2937" stroke-width="1.3"/>
+  <circle cx="5.5" cy="6" r="1.2" fill="#1F2937"/>
+  <path d="M2.5 11.5L6.2 8.2L9.1 10.7L11.1 9L13.5 11.5" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+'@
+    "icon-ring-dark.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M8 2C5.8 2 4.2 3.7 4.2 5.9V8.8L2.8 10.8H13.2L11.8 8.8V5.9C11.8 3.7 10.2 2 8 2Z" stroke="#F3F4F6" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M6.5 12.2C6.8 13.1 7.3 13.6 8 13.6C8.7 13.6 9.2 13.1 9.5 12.2" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round"/>
+</svg>
+'@
+    "icon-ring-light.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <path d="M8 2C5.8 2 4.2 3.7 4.2 5.9V8.8L2.8 10.8H13.2L11.8 8.8V5.9C11.8 3.7 10.2 2 8 2Z" stroke="#1F2937" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M6.5 12.2C6.8 13.1 7.3 13.6 8 13.6C8.7 13.6 9.2 13.1 9.5 12.2" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round"/>
+</svg>
+'@
+    "icon-settings-dark.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="2.2" stroke="#F3F4F6" stroke-width="1.3"/>
+  <path d="M8 2.2V3.6M8 12.4V13.8M2.2 8H3.6M12.4 8H13.8M3.9 3.9L4.9 4.9M11.1 11.1L12.1 12.1M12.1 3.9L11.1 4.9M4.9 11.1L3.9 12.1" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round"/>
+  <circle cx="8" cy="8" r="4.6" stroke="#F3F4F6" stroke-width="1.1"/>
+</svg>
+'@
+    "icon-settings-light.svg" = @'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <circle cx="8" cy="8" r="2.2" stroke="#1F2937" stroke-width="1.3"/>
+  <path d="M8 2.2V3.6M8 12.4V13.8M2.2 8H3.6M12.4 8H13.8M3.9 3.9L4.9 4.9M11.1 11.1L12.1 12.1M12.1 3.9L11.1 4.9M4.9 11.1L3.9 12.1" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round"/>
+  <circle cx="8" cy="8" r="4.6" stroke="#1F2937" stroke-width="1.1"/>
+</svg>
+'@
 }
 foreach ($kv in $Svgs.GetEnumerator()) {
     [IO.File]::WriteAllText((Join-Path $StageAssets $kv.Key), $kv.Value, (New-Object Text.UTF8Encoding $false))

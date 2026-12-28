@@ -33,6 +33,7 @@ use windows::Win32::Storage::CloudFilters::{
     CF_OPERATION_PARAMETERS_0_4, CF_OPERATION_PARAMETERS_0_6, CF_OPERATION_PARAMETERS_0_7,
     CF_OPERATION_TRANSFER_DATA_FLAG_NONE,
     CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION,
+    CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_NONE,
     CF_OPERATION_TYPE_ACK_DELETE, CF_OPERATION_TYPE_ACK_RENAME, CF_OPERATION_TYPE_TRANSFER_DATA,
     CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS, CF_PLACEHOLDER_BASIC_INFO,
     CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION, CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC,
@@ -43,7 +44,8 @@ use windows::Win32::Storage::CloudFilters::{
     CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT, CF_REGISTER_FLAG_UPDATE, CF_SYNC_POLICIES,
     CF_PROVIDER_STATUS_CONNECTIVITY_LOST, CF_PROVIDER_STATUS_IDLE,
     CF_SYNC_REGISTRATION, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC,
-    CF_UPDATE_FLAG_DEHYDRATE, CF_UPDATE_FLAG_MARK_IN_SYNC, CfUpdateSyncProviderStatus,
+    CF_UPDATE_FLAG_DEHYDRATE, CF_UPDATE_FLAG_DISABLE_ON_DEMAND_POPULATION,
+    CF_UPDATE_FLAG_MARK_IN_SYNC, CfUpdateSyncProviderStatus,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FindClose, FindFirstFileW, FindNextFileW, ReadDirectoryChangesW,
@@ -126,6 +128,7 @@ struct MountedPhone {
     root: PathBuf,
     display_name: String,
     icon_location: String,
+    status_svgs: Option<icon::StatusSvgs>,
     look_key: String,
     photo_done: Option<u32>,
     photo_fetching: Option<u32>,
@@ -176,7 +179,6 @@ struct PhoneContext {
     doors: Doors,
     spec: Mutex<PhoneSpec>,
     cancels: Mutex<HashMap<(i64, i64), Arc<AtomicBool>>>,
-    shortcuts_done: AtomicBool,
     uploads_pending: Mutex<HashSet<PathBuf>>,
     last_sync: Mutex<Option<SystemTime>>,
     status_registry: Arc<status_ui::StatusRegistry>,
@@ -386,14 +388,14 @@ impl Explorer {
                         let status = if ready { CF_PROVIDER_STATUS_IDLE } else { CF_PROVIDER_STATUS_CONNECTIVITY_LOST };
                         let _ = unsafe { CfUpdateSyncProviderStatus(mounted.connection_key, status) };
                     }
-                    let last_sync = *mounted._context.last_sync.lock().unwrap();
-                    self.status_registry.update(&phone.id, status_ui::StatusSnapshot::from_spec(&phone, last_sync));
                     let (outline, is_tablet) = icon::phone_outline(phone.look.as_ref(), &phone.model, &phone.name);
                     let look_key = icon::look_hash(&outline, is_tablet);
                     let wp_id = phone.look.as_ref().and_then(|l| l.wallpaper);
                     if phone.online && !was_online {
                         if let Some(id) = mounted.photo_done {
-                            if !icon::icon_path(&self.icons_dir, &phone.id, &mounted.look_key, Some(id)).is_file() {
+                            let ico_ok = icon::icon_path(&self.icons_dir, &phone.id, &mounted.look_key, Some(id)).is_file();
+                            let svg_ok = icon::status_svg_paths(&self.icons_dir, &phone.id, &mounted.look_key, Some(id)).exists();
+                            if !ico_ok || !svg_ok {
                                 mounted.photo_done = None;
                             }
                         }
@@ -401,10 +403,12 @@ impl Explorer {
                     if mounted.look_key != look_key || wp_id != mounted.photo_done {
                         if let Some(id) = wp_id {
                             let photo_path = icon::icon_path(&self.icons_dir, &phone.id, &look_key, Some(id));
-                            if photo_path.is_file() {
+                            let svg_paths = icon::status_svg_paths(&self.icons_dir, &phone.id, &look_key, Some(id));
+                            if photo_path.is_file() && svg_paths.exists() {
                                 mounted.look_key = look_key;
                                 mounted.photo_done = Some(id);
                                 mounted.photo_fetching = None;
+                                mounted.status_svgs = Some(svg_paths);
                                 let loc = photo_path.display().to_string();
                                 if mounted.icon_location != loc {
                                     mounted.icon_location = loc.clone();
@@ -420,11 +424,12 @@ impl Explorer {
                                     }
                                 }
                             } else {
-                                if mounted.look_key != look_key {
+                                if mounted.look_key != look_key || mounted.status_svgs.is_none() {
                                     mounted.look_key = look_key.clone();
                                     mounted.photo_done = None;
                                     mounted.photo_fetching = None;
-                                    let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+                                    let (grad, svgs) = self.ensure_gradient_assets(&phone.id, &look_key, &outline, is_tablet);
+                                    mounted.status_svgs = svgs;
                                     if mounted.icon_location != grad {
                                         mounted.icon_location = grad.clone();
                                         if self.register_shell {
@@ -455,7 +460,8 @@ impl Explorer {
                             mounted.look_key = look_key.clone();
                             mounted.photo_done = None;
                             mounted.photo_fetching = None;
-                            let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+                            let (grad, svgs) = self.ensure_gradient_assets(&phone.id, &look_key, &outline, is_tablet);
+                            mounted.status_svgs = svgs;
                             if mounted.icon_location != grad {
                                 mounted.icon_location = grad.clone();
                                 if self.register_shell {
@@ -471,6 +477,11 @@ impl Explorer {
                             }
                         }
                     }
+                    let last_sync = *mounted._context.last_sync.lock().unwrap();
+                    self.status_registry.update(
+                        &phone.id,
+                        status_ui::StatusSnapshot::from_spec(&phone, last_sync, mounted.status_svgs.clone()),
+                    );
                     if self.register_shell && mounted.display_name != phone.name && !phone.name.trim().is_empty() {
                         mounted.display_name = phone.name.clone();
                         if mounted.sync_root_id.is_some() {
@@ -495,7 +506,10 @@ impl Explorer {
                 match self.mount_phone(&phone, root) {
                     Ok((mounted, job)) => {
                         let last_sync = *mounted._context.last_sync.lock().unwrap();
-                        self.status_registry.update(&phone.id, status_ui::StatusSnapshot::from_spec(&phone, last_sync));
+                        self.status_registry.update(
+                            &phone.id,
+                            status_ui::StatusSnapshot::from_spec(&phone, last_sync, mounted.status_svgs.clone()),
+                        );
                         state.mounted.insert(phone.id.clone(), mounted);
                         changed = true;
                         if let Some(job) = job {
@@ -573,31 +587,46 @@ impl Explorer {
         let _ = fs::remove_dir(&self.base_dir);
     }
 
-    fn ensure_gradient_icon(&self, phone_id: &str, look_key: &str, outline: &crate::ui::device::Outline, is_tablet: bool) -> String {
+    fn ensure_gradient_assets(
+        &self,
+        phone_id: &str,
+        look_key: &str,
+        outline: &crate::ui::device::Outline,
+        is_tablet: bool,
+    ) -> (String, Option<icon::StatusSvgs>) {
         let path = icon::icon_path(&self.icons_dir, phone_id, look_key, None);
-        if path.is_file() {
-            return path.display().to_string();
-        }
-        match icon::write_phone_icon(&self.icons_dir, phone_id, look_key, None, outline, is_tablet, None) {
-            Ok(written) => written.display().to_string(),
-            Err(error) => {
-                log::debug!("Could not write Explorer phone icon for {phone_id}: {error}");
-                exe_icon_location()
+        let ico = if path.is_file() {
+            path.display().to_string()
+        } else {
+            match icon::write_phone_icon(&self.icons_dir, phone_id, look_key, None, outline, is_tablet, None) {
+                Ok(written) => written.display().to_string(),
+                Err(error) => {
+                    log::debug!("Could not write Explorer phone icon for {phone_id}: {error}");
+                    exe_icon_location()
+                }
             }
-        }
+        };
+        let svgs_path = icon::status_svg_paths(&self.icons_dir, phone_id, look_key, None);
+        let svgs = if svgs_path.exists() {
+            Some(svgs_path)
+        } else {
+            icon::write_phone_status_svgs(&self.icons_dir, phone_id, look_key, None, outline, None).ok()
+        };
+        (ico, svgs)
     }
 
-    fn prepare_phone_icon(&self, phone: &PhoneSpec) -> (String, String, Option<u32>, Option<PhotoJob>) {
+    fn prepare_phone_icon(&self, phone: &PhoneSpec) -> (String, Option<icon::StatusSvgs>, String, Option<u32>, Option<PhotoJob>) {
         let (outline, is_tablet) = icon::phone_outline(phone.look.as_ref(), &phone.model, &phone.name);
         let look_key = icon::look_hash(&outline, is_tablet);
         let wp_id = phone.look.as_ref().and_then(|l| l.wallpaper);
         if let Some(id) = wp_id {
             let photo_path = icon::icon_path(&self.icons_dir, &phone.id, &look_key, Some(id));
-            if photo_path.is_file() {
-                return (photo_path.display().to_string(), look_key, Some(id), None);
+            let svg_paths = icon::status_svg_paths(&self.icons_dir, &phone.id, &look_key, Some(id));
+            if photo_path.is_file() && svg_paths.exists() {
+                return (photo_path.display().to_string(), Some(svg_paths), look_key, Some(id), None);
             }
         }
-        let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+        let (grad, grad_svgs) = self.ensure_gradient_assets(&phone.id, &look_key, &outline, is_tablet);
         let job = wp_id.filter(|_| phone.online).map(|id| PhotoJob {
             phone_id: phone.id.clone(),
             look_key: look_key.clone(),
@@ -606,7 +635,7 @@ impl Explorer {
             model: phone.model.clone(),
             name: phone.name.clone(),
         });
-        (grad, look_key, None, job)
+        (grad, grad_svgs, look_key, None, job)
     }
 
     async fn fetch_and_apply_wallpaper_icon(self: Arc<Self>, job: PhotoJob) {
@@ -650,10 +679,12 @@ impl Explorer {
         let name = job.name.clone();
         let written = tokio::task::spawn_blocking(move || {
             let (outline, is_tablet) = icon::phone_outline(look.as_ref(), &model, &name);
-            icon::write_phone_icon(&icons_dir, &phone_id, &look_key, Some(wp_id), &outline, is_tablet, Some(&bytes))
+            let ico = icon::write_phone_icon(&icons_dir, &phone_id, &look_key, Some(wp_id), &outline, is_tablet, Some(&bytes))?;
+            let svgs = icon::write_phone_status_svgs(&icons_dir, &phone_id, &look_key, Some(wp_id), &outline, Some(&bytes))?;
+            Ok::<_, String>((ico, svgs))
         })
         .await;
-        let Ok(Ok(path)) = written else {
+        let Ok(Ok((path, svgs))) = written else {
             self.clear_photo_fetching(&job);
             return;
         };
@@ -663,23 +694,38 @@ impl Explorer {
             if !state.enabled {
                 drop(state);
                 let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(&svgs.linked);
+                let _ = fs::remove_file(&svgs.warning);
+                let _ = fs::remove_file(&svgs.offline);
                 return;
             }
             let Some(mounted) = state.mounted.get_mut(&job.phone_id) else {
                 drop(state);
                 let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(&svgs.linked);
+                let _ = fs::remove_file(&svgs.warning);
+                let _ = fs::remove_file(&svgs.offline);
                 return;
             };
             if mounted.look_key != job.look_key || mounted.photo_fetching != Some(job.wp_id) {
                 drop(state);
                 let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(&svgs.linked);
+                let _ = fs::remove_file(&svgs.warning);
+                let _ = fs::remove_file(&svgs.offline);
                 return;
             }
             let loc = path.display().to_string();
             mounted.photo_fetching = None;
             mounted.photo_done = Some(job.wp_id);
             mounted.icon_location = loc.clone();
+            mounted.status_svgs = Some(svgs.clone());
             let spec = mounted._context.spec.lock().unwrap().clone();
+            let last_sync = *mounted._context.last_sync.lock().unwrap();
+            self.status_registry.update(
+                &job.phone_id,
+                status_ui::StatusSnapshot::from_spec(&spec, last_sync, Some(svgs)),
+            );
             self.register_shell.then(|| (spec, mounted.clsid.clone(), mounted.sync_root_id.clone(), mounted.display_name.clone(), loc, mounted.root.clone()))
         };
         if let Some((spec, clsid, sync_root_id, display_name, loc, root)) = update {
@@ -707,7 +753,7 @@ impl Explorer {
         fs::create_dir_all(&root).map_err(|e| format!("create dir {}: {e}", root.display()))?;
         let (clsid_bytes, clsid) = phone_clsid(&phone.id);
         let provider_id = guid_from_bytes(clsid_bytes);
-        let (icon_location, look_key, photo_done, photo_job) = self.prepare_phone_icon(phone);
+        let (icon_location, status_svgs, look_key, photo_done, photo_job) = self.prepare_phone_icon(phone);
         let photo_fetching = photo_job.as_ref().map(|job| job.wp_id);
         let display = if phone.name.trim().is_empty() { "Phone" } else { phone.name.trim() };
         let root_h = HSTRING::from(root.as_os_str());
@@ -775,6 +821,8 @@ impl Explorer {
             }
         }
 
+        clean_stale_non_placeholder_dirs(&root);
+
         let context = Arc::new(PhoneContext {
             phone_id: phone.id.clone(),
             root: root.clone(),
@@ -782,7 +830,6 @@ impl Explorer {
             doors: Arc::clone(&self.doors),
             spec: Mutex::new(phone.clone()),
             cancels: Mutex::new(HashMap::new()),
-            shortcuts_done: AtomicBool::new(false),
             uploads_pending: Mutex::new(HashSet::new()),
             last_sync: Mutex::new(Some(SystemTime::now())),
             status_registry: Arc::clone(&self.status_registry),
@@ -838,6 +885,7 @@ impl Explorer {
                 root,
                 display_name: phone.name.clone(),
                 icon_location,
+                status_svgs,
                 look_key,
                 photo_done,
                 photo_fetching,
@@ -961,7 +1009,11 @@ fn transfer_placeholders_empty(connection_key: CF_CONNECTION_KEY, transfer_key: 
         ParamSize: op_param_size::<CF_OPERATION_PARAMETERS_0_4>(),
         ..Default::default()
     };
-    op_params.Anonymous.TransferPlaceholders.Flags = CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION;
+    op_params.Anonymous.TransferPlaceholders.Flags = if status == STATUS_SUCCESS {
+        CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION
+    } else {
+        CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_NONE
+    };
     op_params.Anonymous.TransferPlaceholders.CompletionStatus = status;
     op_params.Anonymous.TransferPlaceholders.PlaceholderTotalCount = 0;
     op_params.Anonymous.TransferPlaceholders.PlaceholderArray = ptr::null_mut();
@@ -1060,24 +1112,6 @@ unsafe extern "system" fn on_fetch_placeholders(info_ptr: *const CF_CALLBACK_INF
         let at = SystemTime::now();
         *context.last_sync.lock().unwrap() = Some(at);
         context.status_registry.set_last_sync(&context.phone_id, at);
-
-        // Populate root shortcuts once when the primary storage folder is discovered.
-        if android_path.is_empty() && !context.shortcuts_done.swap(true, Ordering::Relaxed) {
-            if let Some((vol_name, vol_entry)) = deduped.iter().find(|(_, e)| e.folder) {
-                let vol_local = context.root.join(vol_name);
-                let vol_android = vol_entry.path.clone();
-                let root = context.root.clone();
-                let ctx = Arc::clone(&context);
-                let rt = ctx.runtime.clone();
-                rt.spawn(async move {
-                    let Some(door) = (ctx.doors)(&ctx.phone_id) else { return };
-                    if let Ok(children) = fetch_folder(&door, &vol_android).await {
-                        let names: Vec<String> = children.into_iter().filter(|e| e.folder).map(|e| e.name).collect();
-                        shell::sync_shortcuts(&root, &vol_local, &names);
-                    }
-                });
-            }
-        }
     });
 }
 
@@ -1556,14 +1590,46 @@ async fn reconcile_tree(context: &PhoneContext) {
     if !context.spec.lock().unwrap().storage {
         return;
     }
-    let dirs = populated_dirs(&context.root);
-    for (local_dir, android_dir) in dirs {
-        let Ok(entries) = fetch_folder(&door, &android_dir).await else { continue };
-        reconcile_dir(&local_dir, &entries);
+    let mut visited = HashSet::new();
+    visited.insert(context.root.clone());
+
+    if let Ok(root_entries) = fetch_folder(&door, "").await {
+        reconcile_dir(&context.root, &root_entries, true);
+        if let Some(vol) = root_entries.iter().find(|e| e.folder) {
+            let vol_local = context.root.join(safe_windows_name(&vol.name));
+            visited.insert(vol_local.clone());
+            if vol_local.is_dir() && is_placeholder(&vol_local) {
+                if let Ok(vol_entries) = fetch_folder(&door, &vol.path).await {
+                    reconcile_dir(&vol_local, &vol_entries, false);
+                    mark_dir_populated(&vol_local);
+                    if let Some(dcim) = vol_entries.iter().find(|e| e.folder && e.name.eq_ignore_ascii_case("DCIM")) {
+                        let dcim_local = vol_local.join(safe_windows_name(&dcim.name));
+                        visited.insert(dcim_local.clone());
+                        if dcim_local.is_dir() && is_placeholder(&dcim_local) {
+                            if let Ok(dcim_entries) = fetch_folder(&door, &dcim.path).await {
+                                reconcile_dir(&dcim_local, &dcim_entries, false);
+                                mark_dir_populated(&dcim_local);
+                            }
+                        }
+                    }
+                }
+            }
+            shell::sync_shortcuts(&context.root, &vol_local);
+        }
     }
+
+    for (local_dir, android_dir) in populated_dirs(&context.root) {
+        if visited.contains(&local_dir) {
+            continue;
+        }
+        let Ok(entries) = fetch_folder(&door, &android_dir).await else { continue };
+        reconcile_dir(&local_dir, &entries, false);
+    }
+
     let at = SystemTime::now();
     *context.last_sync.lock().unwrap() = Some(at);
     context.status_registry.set_last_sync(&context.phone_id, at);
+    shell::notify_dir_updated(&context.root);
 }
 
 fn populated_dirs(root: &Path) -> Vec<(PathBuf, String)> {
@@ -1585,7 +1651,7 @@ fn populated_dirs(root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-fn reconcile_dir(local_dir: &Path, entries: &[Entry]) {
+fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
     let deduped = dedup_windows_names(entries);
     let mut remote_map: HashMap<String, (String, &Entry)> = HashMap::new();
     for (win_name, entry) in deduped {
@@ -1598,11 +1664,15 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry]) {
         let lower = item.name.to_lowercase();
         existing_lower.insert(lower.clone());
         let item_path = local_dir.join(&item.name);
-        if item_path.parent().is_some_and(|p| p == local_dir) && !item.is_dir && lower.ends_with(".lnk") {
+        if is_root && !item.is_dir && lower.ends_with(".lnk") {
             continue;
         }
         if let Some((_, remote)) = remote_map.get(&lower) {
-            if item.is_placeholder && !item.is_dir && !remote.folder {
+            if item.is_dir && remote.folder && !item.is_placeholder {
+                if let Err(err) = convert_to_placeholder(&item_path, &remote.path) {
+                    log::debug!("Could not restore placeholder tag for {}: {err}", item_path.display());
+                }
+            } else if item.is_placeholder && !item.is_dir && !remote.folder {
                 let expected_size = remote.size as i64;
                 let expected_ft = unix_ms_to_filetime(remote.modified);
                 if item.size != expected_size || (expected_ft != 0 && item.write_time != expected_ft) {
@@ -1661,6 +1731,50 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry]) {
         })
         .collect();
     let _ = unsafe { CfCreatePlaceholders(&HSTRING::from(local_dir.as_os_str()), &mut create_info, CF_CREATE_FLAG_NONE, None) };
+}
+
+fn clean_stale_non_placeholder_dirs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            clean_stale_non_placeholder_dirs(&path);
+            let is_empty = fs::read_dir(&path).is_ok_and(|mut it| it.next().is_none());
+            if is_empty && !is_placeholder(&path) {
+                let _ = fs::remove_dir(&path);
+            }
+        }
+    }
+}
+
+fn mark_dir_populated(path: &Path) {
+    let path_wide = wide_os(path.as_os_str());
+    let Ok(handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(path_wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }) else {
+        return;
+    };
+    let _ = unsafe {
+        CfUpdatePlaceholder(
+            handle,
+            None,
+            None,
+            0,
+            None,
+            CF_UPDATE_FLAG_MARK_IN_SYNC | CF_UPDATE_FLAG_DISABLE_ON_DEMAND_POPULATION,
+            None,
+            None,
+        )
+    };
+    let _ = unsafe { CloseHandle(handle) };
 }
 
 // ---------------------------------------------------------------------- Win32 placeholder helpers

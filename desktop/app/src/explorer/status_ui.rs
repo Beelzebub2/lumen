@@ -11,9 +11,12 @@ use std::time::SystemTime;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use windows::core::{
-    implement, IInspectable, IUnknown, Interface, Ref, Result as WinResult, GUID, HSTRING,
+    implement, Array, IInspectable, IUnknown, Interface, Ref, Result as WinResult, GUID, HSTRING,
 };
-use windows::Foundation::{TypedEventHandler, Uri};
+use windows::Foundation::{
+    DateTime, IPropertyValue, IPropertyValue_Impl, IReference, IReference_Impl, Point,
+    PropertyType, Rect, Size, TimeSpan, TypedEventHandler, Uri,
+};
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Provider::{
     IStorageProviderStatusUISource, IStorageProviderStatusUISourceFactory,
@@ -26,9 +29,10 @@ use windows::Storage::Provider::{
     StorageProviderUICommandState,
 };
 use windows::Storage::StorageFolder;
+use windows::UI::Color;
 use windows::Win32::Foundation::{
     CloseHandle, LocalFree, CLASS_E_NOAGGREGATION, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS,
-    E_POINTER, HANDLE, HLOCAL, WAIT_OBJECT_0,
+    E_NOTIMPL, E_POINTER, HANDLE, HLOCAL, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
@@ -41,9 +45,16 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
-use windows_registry::LOCAL_MACHINE;
+use windows_collections::{
+    IIterable, IIterable_Impl, IIterator, IIterator_Impl, IVector, IVectorView, IVectorView_Impl,
+    IVector_Impl,
+};
+use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
+use super::icon::StatusSvgs;
 use super::{format_quota_label, parse_phone_id_from_sync_root_id, ExplorerAction, PhoneSpec};
+
+const E_BOUNDS: windows::core::HRESULT = windows::core::HRESULT(0x8000_000Bu32 as i32);
 
 /// COM CLSID registered under `windows.cloudFiles/StorageProviderStatusUISourceFactory` in `AppxManifest.xml`.
 pub const STATUS_UI_FACTORY_CLSID: GUID = GUID::from_u128(0x7c9e4a21_8b3f_4d56_9e12_6a8f3c2d1e45);
@@ -148,10 +159,11 @@ pub struct StatusSnapshot {
     pub storage_used: Option<u64>,
     pub storage_total: Option<u64>,
     pub last_sync: Option<SystemTime>,
+    pub status_svgs: Option<StatusSvgs>,
 }
 
 impl StatusSnapshot {
-    pub fn from_spec(spec: &PhoneSpec, last_sync: Option<SystemTime>) -> Self {
+    pub fn from_spec(spec: &PhoneSpec, last_sync: Option<SystemTime>, status_svgs: Option<StatusSvgs>) -> Self {
         Self {
             name: if spec.name.trim().is_empty() { "Phone".into() } else { spec.name.clone() },
             online: spec.online,
@@ -160,6 +172,7 @@ impl StatusSnapshot {
             storage_used: spec.storage_used,
             storage_total: spec.storage_total,
             last_sync,
+            status_svgs,
         }
     }
 }
@@ -248,6 +261,7 @@ impl StatusRegistry {
                 storage_used: None,
                 storage_total: None,
                 last_sync: None,
+                status_svgs: None,
             })
     }
 
@@ -316,6 +330,220 @@ fn asset_uri(file_name: &str) -> String {
     path_to_file_uri(&dir.join(file_name))
 }
 
+fn is_light_theme() -> bool {
+    CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|v| v == 1)
+}
+
+#[implement(IReference<Color>, IPropertyValue)]
+struct ColorRef(Color);
+
+impl IReference_Impl<Color> for ColorRef_Impl {
+    fn Value(&self) -> WinResult<Color> {
+        Ok(self.0)
+    }
+}
+
+impl IPropertyValue_Impl for ColorRef_Impl {
+    fn Type(&self) -> WinResult<PropertyType> {
+        Ok(PropertyType::OtherType)
+    }
+    fn IsNumericScalar(&self) -> WinResult<bool> {
+        Ok(false)
+    }
+    fn GetUInt8(&self) -> WinResult<u8> { Err(E_NOTIMPL.into()) }
+    fn GetInt16(&self) -> WinResult<i16> { Err(E_NOTIMPL.into()) }
+    fn GetUInt16(&self) -> WinResult<u16> { Err(E_NOTIMPL.into()) }
+    fn GetInt32(&self) -> WinResult<i32> { Err(E_NOTIMPL.into()) }
+    fn GetUInt32(&self) -> WinResult<u32> { Err(E_NOTIMPL.into()) }
+    fn GetInt64(&self) -> WinResult<i64> { Err(E_NOTIMPL.into()) }
+    fn GetUInt64(&self) -> WinResult<u64> { Err(E_NOTIMPL.into()) }
+    fn GetSingle(&self) -> WinResult<f32> { Err(E_NOTIMPL.into()) }
+    fn GetDouble(&self) -> WinResult<f64> { Err(E_NOTIMPL.into()) }
+    fn GetChar16(&self) -> WinResult<u16> { Err(E_NOTIMPL.into()) }
+    fn GetBoolean(&self) -> WinResult<bool> { Err(E_NOTIMPL.into()) }
+    fn GetString(&self) -> WinResult<HSTRING> { Err(E_NOTIMPL.into()) }
+    fn GetGuid(&self) -> WinResult<GUID> { Err(E_NOTIMPL.into()) }
+    fn GetDateTime(&self) -> WinResult<DateTime> { Err(E_NOTIMPL.into()) }
+    fn GetTimeSpan(&self) -> WinResult<TimeSpan> { Err(E_NOTIMPL.into()) }
+    fn GetPoint(&self) -> WinResult<Point> { Err(E_NOTIMPL.into()) }
+    fn GetSize(&self) -> WinResult<Size> { Err(E_NOTIMPL.into()) }
+    fn GetRect(&self) -> WinResult<Rect> { Err(E_NOTIMPL.into()) }
+    fn GetUInt8Array(&self, _value: &mut Array<u8>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetInt16Array(&self, _value: &mut Array<i16>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetUInt16Array(&self, _value: &mut Array<u16>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetInt32Array(&self, _value: &mut Array<i32>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetUInt32Array(&self, _value: &mut Array<u32>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetInt64Array(&self, _value: &mut Array<i64>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetUInt64Array(&self, _value: &mut Array<u64>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetSingleArray(&self, _value: &mut Array<f32>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetDoubleArray(&self, _value: &mut Array<f64>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetChar16Array(&self, _value: &mut Array<u16>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetBooleanArray(&self, _value: &mut Array<bool>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetStringArray(&self, _value: &mut Array<HSTRING>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetInspectableArray(&self, _value: &mut Array<IInspectable>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetGuidArray(&self, _value: &mut Array<GUID>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetDateTimeArray(&self, _value: &mut Array<DateTime>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetTimeSpanArray(&self, _value: &mut Array<TimeSpan>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetPointArray(&self, _value: &mut Array<Point>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetSizeArray(&self, _value: &mut Array<Size>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+    fn GetRectArray(&self, _value: &mut Array<Rect>) -> WinResult<()> { Err(E_NOTIMPL.into()) }
+}
+
+#[implement(IIterator<IStorageProviderUICommand>)]
+struct CommandIterator {
+    items: Vec<IStorageProviderUICommand>,
+    index: Mutex<usize>,
+}
+
+impl IIterator_Impl<IStorageProviderUICommand> for CommandIterator_Impl {
+    fn Current(&self) -> WinResult<IStorageProviderUICommand> {
+        let idx = *self.index.lock().unwrap();
+        self.items.get(idx).cloned().ok_or_else(|| E_BOUNDS.into())
+    }
+    fn HasCurrent(&self) -> WinResult<bool> {
+        Ok(*self.index.lock().unwrap() < self.items.len())
+    }
+    fn MoveNext(&self) -> WinResult<bool> {
+        let mut idx = self.index.lock().unwrap();
+        if *idx < self.items.len() {
+            *idx += 1;
+        }
+        Ok(*idx < self.items.len())
+    }
+    fn GetMany(&self, items: &mut [Option<IStorageProviderUICommand>]) -> WinResult<u32> {
+        let mut idx = self.index.lock().unwrap();
+        let mut copied = 0usize;
+        for slot in items.iter_mut() {
+            let Some(item) = self.items.get(*idx) else { break };
+            *slot = Some(item.clone());
+            *idx += 1;
+            copied += 1;
+        }
+        Ok(copied as u32)
+    }
+}
+
+#[implement(IVectorView<IStorageProviderUICommand>, IIterable<IStorageProviderUICommand>)]
+struct CommandVectorView(Vec<IStorageProviderUICommand>);
+
+impl IIterable_Impl<IStorageProviderUICommand> for CommandVectorView_Impl {
+    fn First(&self) -> WinResult<IIterator<IStorageProviderUICommand>> {
+        Ok(CommandIterator { items: self.0.clone(), index: Mutex::new(0) }.into())
+    }
+}
+
+impl IVectorView_Impl<IStorageProviderUICommand> for CommandVectorView_Impl {
+    fn GetAt(&self, index: u32) -> WinResult<IStorageProviderUICommand> {
+        self.0.get(index as usize).cloned().ok_or_else(|| E_BOUNDS.into())
+    }
+    fn Size(&self) -> WinResult<u32> {
+        Ok(self.0.len() as u32)
+    }
+    fn IndexOf(&self, value: Ref<IStorageProviderUICommand>, index: &mut u32) -> WinResult<bool> {
+        let Ok(target) = value.ok() else { return Ok(false) };
+        if let Some(pos) = self.0.iter().position(|item| item == target) {
+            *index = pos as u32;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    fn GetMany(&self, start: u32, items: &mut [Option<IStorageProviderUICommand>]) -> WinResult<u32> {
+        let mut copied = 0usize;
+        for (offset, slot) in items.iter_mut().enumerate() {
+            let Some(item) = self.0.get(start as usize + offset) else { break };
+            *slot = Some(item.clone());
+            copied += 1;
+        }
+        Ok(copied as u32)
+    }
+}
+
+#[implement(IVector<IStorageProviderUICommand>, IIterable<IStorageProviderUICommand>)]
+struct CommandVector(Mutex<Vec<IStorageProviderUICommand>>);
+
+impl IIterable_Impl<IStorageProviderUICommand> for CommandVector_Impl {
+    fn First(&self) -> WinResult<IIterator<IStorageProviderUICommand>> {
+        Ok(CommandIterator { items: self.0.lock().unwrap().clone(), index: Mutex::new(0) }.into())
+    }
+}
+
+impl IVector_Impl<IStorageProviderUICommand> for CommandVector_Impl {
+    fn GetAt(&self, index: u32) -> WinResult<IStorageProviderUICommand> {
+        self.0.lock().unwrap().get(index as usize).cloned().ok_or_else(|| E_BOUNDS.into())
+    }
+    fn Size(&self) -> WinResult<u32> {
+        Ok(self.0.lock().unwrap().len() as u32)
+    }
+    fn GetView(&self) -> WinResult<IVectorView<IStorageProviderUICommand>> {
+        Ok(CommandVectorView(self.0.lock().unwrap().clone()).into())
+    }
+    fn IndexOf(&self, value: Ref<IStorageProviderUICommand>, index: &mut u32) -> WinResult<bool> {
+        let Ok(target) = value.ok() else { return Ok(false) };
+        if let Some(pos) = self.0.lock().unwrap().iter().position(|item| item == target) {
+            *index = pos as u32;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    fn SetAt(&self, index: u32, value: Ref<IStorageProviderUICommand>) -> WinResult<()> {
+        let item = value.ok()?.clone();
+        let mut items = self.0.lock().unwrap();
+        let slot = items.get_mut(index as usize).ok_or_else(|| windows::core::Error::from(E_BOUNDS))?;
+        *slot = item;
+        Ok(())
+    }
+    fn InsertAt(&self, index: u32, value: Ref<IStorageProviderUICommand>) -> WinResult<()> {
+        let item = value.ok()?.clone();
+        let mut items = self.0.lock().unwrap();
+        if index as usize > items.len() {
+            return Err(E_BOUNDS.into());
+        }
+        items.insert(index as usize, item);
+        Ok(())
+    }
+    fn RemoveAt(&self, index: u32) -> WinResult<()> {
+        let mut items = self.0.lock().unwrap();
+        if index as usize >= items.len() {
+            return Err(E_BOUNDS.into());
+        }
+        items.remove(index as usize);
+        Ok(())
+    }
+    fn Append(&self, value: Ref<IStorageProviderUICommand>) -> WinResult<()> {
+        let item = value.ok()?.clone();
+        self.0.lock().unwrap().push(item);
+        Ok(())
+    }
+    fn RemoveAtEnd(&self) -> WinResult<()> {
+        self.0.lock().unwrap().pop().map(|_| ()).ok_or_else(|| E_BOUNDS.into())
+    }
+    fn Clear(&self) -> WinResult<()> {
+        self.0.lock().unwrap().clear();
+        Ok(())
+    }
+    fn GetMany(&self, start: u32, items: &mut [Option<IStorageProviderUICommand>]) -> WinResult<u32> {
+        let list = self.0.lock().unwrap();
+        let mut copied = 0usize;
+        for (offset, slot) in items.iter_mut().enumerate() {
+            let Some(item) = list.get(start as usize + offset) else { break };
+            *slot = Some(item.clone());
+            copied += 1;
+        }
+        Ok(copied as u32)
+    }
+    fn ReplaceAll(&self, items: &[Option<IStorageProviderUICommand>]) -> WinResult<()> {
+        let mut list = self.0.lock().unwrap();
+        list.clear();
+        list.extend(items.iter().filter_map(Clone::clone));
+        Ok(())
+    }
+}
+
 #[implement(IStorageProviderUICommand)]
 struct UiCommand {
     label: String,
@@ -361,13 +589,14 @@ impl StatusUISource {
         label: impl Into<String>,
         description: impl Into<String>,
         icon_uri: &str,
+        state: StorageProviderUICommandState,
         action: ExplorerAction,
     ) -> IStorageProviderUICommand {
         UiCommand {
             label: label.into(),
             description: description.into(),
             icon_uri: icon_uri.to_string(),
-            state: StorageProviderUICommandState::Enabled,
+            state,
             action,
             on_action: Arc::clone(&self.state.registry.on_action),
         }
@@ -381,54 +610,91 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         let snap = self.state.registry.snapshot(phone_id);
         let ui = StorageProviderStatusUI::new()?;
 
-        let linked_icon = asset_uri("status-linked.svg");
-        let warning_icon = asset_uri("status-warning.svg");
-        let offline_icon = asset_uri("status-offline.svg");
+        let linked_flyout = asset_uri("status-linked.svg");
+        let warning_flyout = asset_uri("status-warning.svg");
+        let offline_flyout = asset_uri("status-offline.svg");
         let open_icon = asset_uri("icon-open.svg");
+        let theme = if is_light_theme() { "light" } else { "dark" };
 
-        let (state, label, icon_uri, status_cmd_label, status_cmd_desc, status_action) = if snap.online && snap.storage {
-            (
-                StorageProviderState::InSync,
-                "Linked",
-                linked_icon.as_str(),
-                format!("{} · Linked", snap.name),
-                "Open Lumen to manage this phone",
-                ExplorerAction::OpenLumen(phone_id.clone()),
-            )
-        } else if snap.online {
-            (
-                StorageProviderState::Warning,
-                "Storage off",
-                warning_icon.as_str(),
-                "Phone storage access is off".to_string(),
-                "Allow storage access on your phone to browse files",
-                ExplorerAction::OpenLumen(phone_id.clone()),
-            )
-        } else {
-            (
-                StorageProviderState::Offline,
-                "Offline",
-                offline_icon.as_str(),
-                format!("{} is offline", snap.name),
-                "Look for your phone on the local network",
-                ExplorerAction::Reconnect(phone_id.clone()),
-            )
-        };
+        let (state, label, pill_icon, flyout_icon, status_cmd_label, status_cmd_desc, status_action) =
+            if snap.online && snap.storage {
+                let pill = snap
+                    .status_svgs
+                    .as_ref()
+                    .filter(|s| s.linked.is_file())
+                    .map(|s| path_to_file_uri(&s.linked))
+                    .unwrap_or_else(|| linked_flyout.clone());
+                (
+                    StorageProviderState::InSync,
+                    "Linked",
+                    pill,
+                    linked_flyout.as_str(),
+                    format!("{} · Linked", snap.name),
+                    "Open Lumen to manage this phone",
+                    ExplorerAction::OpenFiles(phone_id.clone()),
+                )
+            } else if snap.online {
+                let pill = snap
+                    .status_svgs
+                    .as_ref()
+                    .filter(|s| s.warning.is_file())
+                    .map(|s| path_to_file_uri(&s.warning))
+                    .unwrap_or_else(|| warning_flyout.clone());
+                (
+                    StorageProviderState::Warning,
+                    "Storage off",
+                    pill,
+                    warning_flyout.as_str(),
+                    "Phone storage access is off".to_string(),
+                    "Allow storage access on your phone to browse files",
+                    ExplorerAction::OpenFiles(phone_id.clone()),
+                )
+            } else {
+                let pill = snap
+                    .status_svgs
+                    .as_ref()
+                    .filter(|s| s.offline.is_file())
+                    .map(|s| path_to_file_uri(&s.offline))
+                    .unwrap_or_else(|| offline_flyout.clone());
+                (
+                    StorageProviderState::Offline,
+                    "Offline",
+                    pill,
+                    offline_flyout.as_str(),
+                    format!("{} is offline", snap.name),
+                    "Look for your phone on the local network",
+                    ExplorerAction::Reconnect(phone_id.clone()),
+                )
+            };
 
-        log::info!("Explorer GetStatusUI: phone_id={phone_id} state={state:?} label={label} icon={icon_uri}");
+        log::info!("Explorer GetStatusUI: phone_id={phone_id} state={state:?} label={label} icon={pill_icon}");
         ui.SetProviderState(state)?;
         ui.SetProviderStateLabel(&HSTRING::from(label))?;
-        ui.SetProviderStateIcon(&Uri::CreateUri(&HSTRING::from(icon_uri))?)?;
+        ui.SetProviderStateIcon(&Uri::CreateUri(&HSTRING::from(&pill_icon))?)?;
         // Mandatory so Windows 11 keeps the address-bar status pill visible.
-        let status_cmd = self.make_command(status_cmd_label, status_cmd_desc, icon_uri, status_action);
+        let status_cmd = self.make_command(
+            status_cmd_label,
+            status_cmd_desc,
+            flyout_icon,
+            StorageProviderUICommandState::Enabled,
+            status_action,
+        );
         ui.SetSyncStatusCommand(&status_cmd)?;
 
         if let (Some(used), Some(total)) = (snap.storage_used, snap.storage_total) {
             if total > 0 {
+                let clamped = used.min(total);
                 let quota = StorageProviderQuotaUI::new()?;
                 quota.SetQuotaTotalInBytes(total)?;
-                quota.SetQuotaUsedInBytes(used.min(total))?;
+                quota.SetQuotaUsedInBytes(clamped)?;
                 quota.SetQuotaUsedLabel(&HSTRING::from(format_quota_label(used, total)))?;
+                let bar_color = if clamped as f64 / total as f64 >= 0.90 {
+                    Color { A: 255, R: 220, G: 38, B: 38 }
+                } else {
+                    Color { A: 255, R: 245, G: 158, B: 11 }
+                };
+                let color_ref: IReference<Color> = ColorRef(bar_color).into();
+                quota.SetQuotaUsedColor(&color_ref)?;
                 ui.SetQuotaUI(&quota)?;
             }
         }
@@ -453,14 +719,16 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
             self.make_command(
                 "Refresh",
                 "Refresh this phone's folder listing",
-                &linked_icon,
+                &linked_flyout,
+                StorageProviderUICommandState::Enabled,
                 ExplorerAction::Refresh(phone_id.clone()),
             )
         } else {
             self.make_command(
                 "Reconnect",
                 "Search for your phone on the network",
-                &offline_icon,
+                &offline_flyout,
+                StorageProviderUICommandState::Enabled,
                 ExplorerAction::Reconnect(phone_id.clone()),
             )
         };
@@ -471,9 +739,41 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
             "Open Lumen",
             "Open Lumen on the Files page",
             &open_icon,
-            ExplorerAction::OpenLumen(phone_id.clone()),
+            StorageProviderUICommandState::Enabled,
+            ExplorerAction::OpenFiles(phone_id.clone()),
         );
         ui.SetProviderPrimaryCommand(&primary)?;
+
+        let online_state = if snap.online {
+            StorageProviderUICommandState::Enabled
+        } else {
+            StorageProviderUICommandState::Disabled
+        };
+        let secondary: IVector<IStorageProviderUICommand> = CommandVector(Mutex::new(vec![
+            self.make_command(
+                "Photos",
+                "Open phone photos in Lumen",
+                &asset_uri(&format!("icon-photos-{theme}.svg")),
+                online_state,
+                ExplorerAction::OpenPhotos(phone_id.clone()),
+            ),
+            self.make_command(
+                "Ring phone",
+                "Make your phone ring",
+                &asset_uri(&format!("icon-ring-{theme}.svg")),
+                online_state,
+                ExplorerAction::Ring(phone_id.clone()),
+            ),
+            self.make_command(
+                "Settings",
+                "Open Lumen settings",
+                &asset_uri(&format!("icon-settings-{theme}.svg")),
+                StorageProviderUICommandState::Enabled,
+                ExplorerAction::OpenSettings(phone_id.clone()),
+            ),
+        ]))
+        .into();
+        ui.SetProviderSecondaryCommands(&secondary)?;
         Ok(ui)
     }
 
@@ -628,6 +928,17 @@ mod tests {
     fn status_ui_source_populates_fields_and_invokes_commands() {
         let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         {
+            let tmp = std::env::temp_dir().join(format!("lumen-status-ui-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).unwrap();
+            let linked_svg = tmp.join("phone-linked.svg");
+            std::fs::write(&linked_svg, "<svg/>").unwrap();
+            let svgs = StatusSvgs {
+                linked: linked_svg,
+                warning: tmp.join("phone-warning.svg"),
+                offline: tmp.join("phone-offline.svg"),
+            };
+
             let recorded = Arc::new(Mutex::new(Vec::new()));
             let sink = Arc::clone(&recorded);
             let registry = StatusRegistry::new(Arc::new(move |action| sink.lock().unwrap().push(action)));
@@ -641,6 +952,7 @@ mod tests {
                     storage_used: Some(128 * 1024 * 1024 * 1024),
                     storage_total: Some(512 * 1024 * 1024 * 1024),
                     last_sync: Some(SystemTime::now()),
+                    status_svgs: Some(svgs.clone()),
                 },
             );
             let factory: IStorageProviderStatusUISourceFactory =
@@ -651,21 +963,60 @@ mod tests {
             let ui = source.GetStatusUI().expect("status UI");
             assert_eq!(ui.ProviderState().unwrap(), StorageProviderState::InSync);
             assert_eq!(ui.ProviderStateLabel().unwrap().to_string_lossy(), "Linked");
-            assert!(ui.ProviderStateIcon().unwrap().AbsoluteUri().unwrap().to_string_lossy().starts_with("file:///"));
+            assert!(ui
+                .ProviderStateIcon()
+                .unwrap()
+                .AbsoluteUri()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("phone-linked.svg"));
             let quota = ui.QuotaUI().unwrap();
             assert_eq!(quota.QuotaUsedLabel().unwrap().to_string_lossy(), "128.0 GB used of 512.0 GB (25.0%)");
+            assert_eq!(
+                quota.QuotaUsedColor().unwrap().Value().unwrap(),
+                Color { A: 255, R: 245, G: 158, B: 11 }
+            );
+            let secondary = ui.ProviderSecondaryCommands().unwrap();
+            assert_eq!(secondary.Size().unwrap(), 3);
             ui.SyncStatusCommand().unwrap().Invoke().unwrap();
             ui.MoreInfoUI().unwrap().Command().unwrap().Invoke().unwrap();
             ui.ProviderPrimaryCommand().unwrap().Invoke().unwrap();
+            for i in 0..3 {
+                secondary.GetAt(i).unwrap().Invoke().unwrap();
+            }
             let got = recorded.lock().unwrap().clone();
             assert_eq!(
                 got,
                 vec![
-                    ExplorerAction::OpenLumen("phone-1".into()),
+                    ExplorerAction::OpenFiles("phone-1".into()),
                     ExplorerAction::Refresh("phone-1".into()),
-                    ExplorerAction::OpenLumen("phone-1".into()),
+                    ExplorerAction::OpenFiles("phone-1".into()),
+                    ExplorerAction::OpenPhotos("phone-1".into()),
+                    ExplorerAction::Ring("phone-1".into()),
+                    ExplorerAction::OpenSettings("phone-1".into()),
                 ]
             );
+
+            // Near-full storage switches quota bar to red.
+            registry.update(
+                "phone-1",
+                StatusSnapshot {
+                    name: "Test Phone".into(),
+                    online: true,
+                    storage: true,
+                    battery: Some(88),
+                    storage_used: Some(490 * 1024 * 1024 * 1024),
+                    storage_total: Some(512 * 1024 * 1024 * 1024),
+                    last_sync: Some(SystemTime::now()),
+                    status_svgs: Some(svgs),
+                },
+            );
+            let full_ui = source.GetStatusUI().expect("status UI full");
+            assert_eq!(
+                full_ui.QuotaUI().unwrap().QuotaUsedColor().unwrap().Value().unwrap(),
+                Color { A: 255, R: 220, G: 38, B: 38 }
+            );
+            let _ = std::fs::remove_dir_all(&tmp);
         }
         if ro.is_ok() {
             unsafe { RoUninitialize() };
