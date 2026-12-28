@@ -233,6 +233,11 @@ pub struct Status {
     pub charging: bool,
     /// Do Not Disturb is on.
     pub dnd: bool,
+    /// Used and total bytes of primary phone storage, when the phone reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,8 +571,19 @@ mod tests {
         assert_eq!(text, r#"{"type":"dismiss","key":"0|a|1"}"#);
         let text = serde_json::to_string(&Message::NotificationRemoved { key: "k".into() }).unwrap();
         assert_eq!(text, r#"{"type":"notification-removed","key":"k"}"#);
-        let text = serde_json::to_string(&Message::Status(Status { battery: Some(80), charging: true, dnd: false })).unwrap();
+        let text = serde_json::to_string(&Message::Status(Status { battery: Some(80), charging: true, dnd: false, ..Status::default() })).unwrap();
         assert_eq!(text, r#"{"type":"status","battery":80,"charging":true,"dnd":false}"#);
+        let legacy: Message = serde_json::from_str(r#"{"type":"status","battery":80,"charging":true,"dnd":false}"#).unwrap();
+        assert_eq!(legacy, Message::Status(Status { battery: Some(80), charging: true, dnd: false, storage_used: None, storage_total: None }));
+        let with_storage = Message::Status(Status {
+            battery: Some(95),
+            charging: false,
+            dnd: false,
+            storage_used: Some(128_000_000_000),
+            storage_total: Some(512_000_000_000),
+        });
+        let roundtrip: Message = serde_json::from_str(&serde_json::to_string(&with_storage).unwrap()).unwrap();
+        assert_eq!(roundtrip, with_storage);
     }
 
     #[test]

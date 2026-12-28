@@ -24,6 +24,41 @@ fn start_module() {
     fs::write(packed, []).expect("write an empty panel");
 }
 
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn manifest_file() -> PathBuf {
+    println!("cargo:rerun-if-env-changed=LUMEN_MSIX_NAME");
+    println!("cargo:rerun-if-env-changed=LUMEN_MSIX_PUBLISHER");
+    println!("cargo:rerun-if-env-changed=LUMEN_MSIX_APP_ID");
+    let base = PathBuf::from("../kit/assets/lumen.manifest");
+    let (Ok(name), Ok(publisher)) = (env::var("LUMEN_MSIX_NAME"), env::var("LUMEN_MSIX_PUBLISHER")) else {
+        return base;
+    };
+    if name.trim().is_empty() || publisher.trim().is_empty() {
+        return base;
+    }
+    let app_id = env::var("LUMEN_MSIX_APP_ID").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "Lumen".into());
+    let xml = fs::read_to_string(&base).expect("read lumen.manifest");
+    let msix_tag = format!(
+        "  <msix xmlns=\"urn:schemas-microsoft-com:msix.v1\" publisher=\"{}\" packageName=\"{}\" applicationId=\"{}\" />\n</assembly>",
+        xml_escape(publisher.trim()),
+        xml_escape(name.trim()),
+        xml_escape(app_id.trim()),
+    );
+    let patched = xml.replace("</assembly>", &msix_tag);
+    assert!(patched != xml, "lumen.manifest missing </assembly>");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by Cargo")).join("lumen.manifest");
+    fs::write(&out, patched).expect("write patched lumen.manifest");
+    out
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=../kit/assets/icon.ico");
     println!("cargo:rerun-if-changed=../kit/assets/lumen.manifest");
@@ -31,10 +66,11 @@ fn main() {
         return;
     }
     start_module();
+    let manifest = manifest_file();
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../kit/assets/icon.ico")
-        .set_manifest_file("../kit/assets/lumen.manifest")
+        .set_manifest_file(manifest.to_str().expect("utf-8 manifest path"))
         .set("ProductName", "PhoneDeskSync")
         .set("FileDescription", "PhoneDeskSync")
         .set("CompanyName", "PhoneDeskSync")

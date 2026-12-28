@@ -7,6 +7,8 @@ mod icon;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
+mod status_ui;
+#[cfg(windows)]
 mod sync;
 #[cfg(target_os = "linux")]
 #[path = "../linux/explorer.rs"]
@@ -17,6 +19,15 @@ use lumen_link::message::Look;
 use sha2::{Digest, Sha256};
 
 pub use sync::{available, Explorer};
+
+/// Action triggered from Windows 11 File Explorer's native status flyout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ExplorerAction {
+    OpenLumen(String),
+    Refresh(String),
+    Reconnect(String),
+}
 
 /// What Explorer needs to know about a saved phone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +41,39 @@ pub struct PhoneSpec {
     /// Phone model and look for rendering its sidebar icon.
     pub model: String,
     pub look: Option<Look>,
+    /// Battery percentage reported by the phone (`0..=100`).
+    pub battery: Option<u8>,
+    /// External storage bytes used and total reported by the phone.
+    pub storage_used: Option<u64>,
+    pub storage_total: Option<u64>,
+}
+
+/// Sync root ID stored by `StorageProviderSyncRootManager` for a packaged Explorer entry.
+#[allow(dead_code)]
+pub fn sync_root_id(user_sid: &str, phone_id: &str) -> String {
+    format!("Lumen!{user_sid}!{phone_id}")
+}
+
+/// Extracts the phone ID from a Lumen sync root ID (`Lumen!<SID>!<phone_id>`).
+#[allow(dead_code)]
+pub fn parse_phone_id_from_sync_root_id(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("Lumen!")?;
+    let (_, phone_id) = rest.split_once('!')?;
+    (!phone_id.is_empty()).then_some(phone_id)
+}
+
+/// Formats phone storage usage for the Windows 11 File Explorer quota bar.
+#[allow(dead_code)]
+pub fn format_quota_label(used: u64, total: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let clamped = used.min(total);
+    let pct = if total == 0 { 0.0 } else { (clamped as f64 / total as f64) * 100.0 };
+    if total >= (GIB as u64) {
+        format!("{:.1} GB used of {:.1} GB ({:.1}%)", clamped as f64 / GIB, total as f64 / GIB, pct)
+    } else {
+        format!("{:.0} MB used of {:.0} MB ({:.1}%)", clamped as f64 / MIB, total as f64 / MIB, pct)
+    }
 }
 
 /// Deterministic CLSID/ProviderId bytes (RFC 4122 v5-style) and uppercase braced GUID string.
@@ -227,5 +271,19 @@ mod tests {
         assert_eq!(sidebar_target(clsid, &[]), format!("shell:::{clsid}"));
         let sub = vec!["Internal storage".into(), "".into(), "DCIM".into(), "a:b".into()];
         assert_eq!(sidebar_target(clsid, &sub), format!(r"shell:::{clsid}\Internal storage\DCIM\a_b"));
+    }
+
+    #[test]
+    fn sync_root_id_and_quota_label_round_trip() {
+        let id = sync_root_id("S-1-5-21-1001", "phone!abc");
+        assert_eq!(id, "Lumen!S-1-5-21-1001!phone!abc");
+        assert_eq!(parse_phone_id_from_sync_root_id(&id), Some("phone!abc"));
+        assert_eq!(parse_phone_id_from_sync_root_id("Other!S-1!p"), None);
+        assert_eq!(parse_phone_id_from_sync_root_id("Lumen!S-1!"), None);
+
+        let gib = 1024u64 * 1024 * 1024;
+        assert_eq!(format_quota_label(375 * gib, 512 * gib), "375.0 GB used of 512.0 GB (73.2%)");
+        assert_eq!(format_quota_label(600 * gib, 512 * gib), "512.0 GB used of 512.0 GB (100.0%)");
+        assert_eq!(format_quota_label(128 * 1024 * 1024, 512 * 1024 * 1024), "128 MB used of 512 MB (25.0%)");
     }
 }

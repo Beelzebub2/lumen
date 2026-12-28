@@ -10,7 +10,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lumen_link::data::{Answer, Ask, Entry, Place, What, Why};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Storage::CloudFilters::{
     CfConnectSyncRoot, CfConvertToPlaceholder, CfCreatePlaceholders, CfDisconnectSyncRoot, CfExecute,
     CfGetPlaceholderInfo, CfGetPlaceholderStateFromAttributeTag, CfGetSyncRootInfoByPath,
-    CfRegisterSyncRoot, CfReportProviderProgress2, CfUpdatePlaceholder,
+    CfRegisterSyncRoot, CfReportProviderProgress2, CfUnregisterSyncRoot, CfUpdatePlaceholder,
     CF_CALLBACK_INFO, CF_CALLBACK_PARAMETERS, CF_CALLBACK_REGISTRATION,
     CF_CALLBACK_TYPE_CANCEL_FETCH_DATA, CF_CALLBACK_TYPE_FETCH_DATA,
     CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS, CF_CALLBACK_TYPE_NONE, CF_CALLBACK_TYPE_NOTIFY_DELETE,
@@ -58,7 +58,8 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 
 use super::{
     align_down_4k, align_up_4k, dedup_windows_names, icon, ignored_upload_name, join_android_path,
-    phone_clsid, safe_windows_name, shell, unix_ms_to_filetime, PhoneSpec,
+    phone_clsid, safe_windows_name, shell, status_ui, unix_ms_to_filetime, ExplorerAction,
+    PhoneSpec,
 };
 use crate::store;
 use crate::sync::data::{Data, Door, Trouble};
@@ -97,6 +98,9 @@ pub struct Explorer {
     base_dir: PathBuf,
     icons_dir: PathBuf,
     register_shell: bool,
+    packaged: bool,
+    status_registry: Arc<status_ui::StatusRegistry>,
+    status_server: Mutex<Option<status_ui::StatusUiServer>>,
     state: Mutex<ExplorerState>,
 }
 
@@ -118,6 +122,7 @@ struct ExplorerState {
 
 struct MountedPhone {
     clsid: String,
+    sync_root_id: Option<String>,
     root: PathBuf,
     display_name: String,
     icon_location: String,
@@ -173,6 +178,8 @@ struct PhoneContext {
     cancels: Mutex<HashMap<(i64, i64), Arc<AtomicBool>>>,
     shortcuts_done: AtomicBool,
     uploads_pending: Mutex<HashSet<PathBuf>>,
+    last_sync: Mutex<Option<SystemTime>>,
+    status_registry: Arc<status_ui::StatusRegistry>,
 }
 
 impl PhoneContext {
@@ -194,9 +201,27 @@ impl PhoneContext {
 }
 
 impl Explorer {
-    pub fn new(runtime: tokio::runtime::Handle, doors: Doors, changed: Arc<dyn Fn() + Send + Sync>) -> Arc<Explorer> {
+    pub fn new(
+        runtime: tokio::runtime::Handle,
+        doors: Doors,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        action: Arc<dyn Fn(ExplorerAction) + Send + Sync>,
+    ) -> Arc<Explorer> {
         let base_dir = default_base_dir();
         let icons_dir = store::data_dir().unwrap_or_else(|| base_dir.clone()).join("explorer-icons");
+        let packaged = status_ui::has_package_identity();
+        let status_registry = status_ui::StatusRegistry::new(action);
+        let status_server = if packaged {
+            match status_ui::StatusUiServer::start(Arc::clone(&status_registry)) {
+                Ok(server) => Some(server),
+                Err(error) => {
+                    log::warn!("Could not start Explorer Status UI COM server: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Arc::new(Explorer {
             runtime,
             doors,
@@ -204,6 +229,9 @@ impl Explorer {
             base_dir,
             icons_dir,
             register_shell: true,
+            packaged,
+            status_registry,
+            status_server: Mutex::new(status_server),
             state: Mutex::new(ExplorerState {
                 enabled: false,
                 mounted: HashMap::new(),
@@ -222,6 +250,9 @@ impl Explorer {
             base_dir,
             icons_dir,
             register_shell: false,
+            packaged: false,
+            status_registry: status_ui::StatusRegistry::new(Arc::new(|_| {})),
+            status_server: Mutex::new(None),
             state: Mutex::new(ExplorerState {
                 enabled: false,
                 mounted: HashMap::new(),
@@ -238,7 +269,14 @@ impl Explorer {
         let (clsid, root) = {
             let state = self.state.lock().unwrap();
             let mounted = state.mounted.get(phone_id).ok_or_else(|| "phone is not mounted in File Explorer".to_string())?;
-            (self.register_shell.then(|| mounted.clsid.clone()), mounted.root.clone())
+            let clsid = self.register_shell.then(|| {
+                mounted
+                    .sync_root_id
+                    .as_deref()
+                    .and_then(status_ui::namespace_clsid_for)
+                    .unwrap_or_else(|| mounted.clsid.clone())
+            });
+            (clsid, mounted.root.clone())
         };
         if let Some(clsid) = clsid {
             if shell::open_sidebar(&clsid, subpath).is_ok() {
@@ -274,13 +312,14 @@ impl Explorer {
                 drop(state);
                 for (phone_id, mounted) in removed {
                     let clsid = mounted.clsid.clone();
+                    let sync_root_id = mounted.sync_root_id.clone();
                     let root = mounted.root.clone();
                     drop(mounted);
-                    self.unregister_and_clean(&phone_id, &clsid, &root);
+                    self.unregister_and_clean(&phone_id, &clsid, sync_root_id.as_deref(), &root);
                 }
                 if self.register_shell {
                     for (phone_id, clsid, path) in shell::tracked_roots() {
-                        self.unregister_and_clean(&phone_id, &clsid, &path);
+                        self.unregister_and_clean(&phone_id, &clsid, None, &path);
                     }
                 }
                 if changed {
@@ -301,16 +340,17 @@ impl Explorer {
             }
             drop(removed.into_iter().map(|(id, mounted)| {
                 let clsid = mounted.clsid.clone();
+                let sync_root_id = mounted.sync_root_id.clone();
                 let root = mounted.root.clone();
                 drop(mounted);
-                self.unregister_and_clean(&id, &clsid, &root);
+                self.unregister_and_clean(&id, &clsid, sync_root_id.as_deref(), &root);
             }).collect::<Vec<_>>());
 
             // Clean up any orphaned tracked roots from previously forgotten phones.
             if self.register_shell {
                 for (phone_id, clsid, path) in shell::tracked_roots() {
                     if !wanted_ids.contains(&phone_id) {
-                        self.unregister_and_clean(&phone_id, &clsid, &path);
+                        self.unregister_and_clean(&phone_id, &clsid, None, &path);
                     }
                 }
             }
@@ -346,6 +386,8 @@ impl Explorer {
                         let status = if ready { CF_PROVIDER_STATUS_IDLE } else { CF_PROVIDER_STATUS_CONNECTIVITY_LOST };
                         let _ = unsafe { CfUpdateSyncProviderStatus(mounted.connection_key, status) };
                     }
+                    let last_sync = *mounted._context.last_sync.lock().unwrap();
+                    self.status_registry.update(&phone.id, status_ui::StatusSnapshot::from_spec(&phone, last_sync));
                     let (outline, is_tablet) = icon::phone_outline(phone.look.as_ref(), &phone.model, &phone.name);
                     let look_key = icon::look_hash(&outline, is_tablet);
                     let wp_id = phone.look.as_ref().and_then(|l| l.wallpaper);
@@ -367,7 +409,14 @@ impl Explorer {
                                 if mounted.icon_location != loc {
                                     mounted.icon_location = loc.clone();
                                     if self.register_shell {
-                                        icon_updates.push((mounted.clsid.clone(), loc, mounted.root.clone()));
+                                        icon_updates.push((
+                                            phone.clone(),
+                                            mounted.clsid.clone(),
+                                            mounted.sync_root_id.clone(),
+                                            mounted.display_name.clone(),
+                                            loc,
+                                            mounted.root.clone(),
+                                        ));
                                     }
                                 }
                             } else {
@@ -379,7 +428,14 @@ impl Explorer {
                                     if mounted.icon_location != grad {
                                         mounted.icon_location = grad.clone();
                                         if self.register_shell {
-                                            icon_updates.push((mounted.clsid.clone(), grad, mounted.root.clone()));
+                                            icon_updates.push((
+                                                phone.clone(),
+                                                mounted.clsid.clone(),
+                                                mounted.sync_root_id.clone(),
+                                                mounted.display_name.clone(),
+                                                grad,
+                                                mounted.root.clone(),
+                                            ));
                                         }
                                     }
                                 }
@@ -403,14 +459,33 @@ impl Explorer {
                             if mounted.icon_location != grad {
                                 mounted.icon_location = grad.clone();
                                 if self.register_shell {
-                                    icon_updates.push((mounted.clsid.clone(), grad, mounted.root.clone()));
+                                    icon_updates.push((
+                                        phone.clone(),
+                                        mounted.clsid.clone(),
+                                        mounted.sync_root_id.clone(),
+                                        mounted.display_name.clone(),
+                                        grad,
+                                        mounted.root.clone(),
+                                    ));
                                 }
                             }
                         }
                     }
                     if self.register_shell && mounted.display_name != phone.name && !phone.name.trim().is_empty() {
                         mounted.display_name = phone.name.clone();
-                        let _ = shell::pin_sidebar(&phone.id, &mounted.clsid, &phone.name, &mounted.root, &mounted.icon_location);
+                        if mounted.sync_root_id.is_some() {
+                            let (bytes, _) = phone_clsid(&phone.id);
+                            let _ = status_ui::register_packaged_sync_root(
+                                &phone,
+                                &mounted.root,
+                                guid_from_bytes(bytes),
+                                &phone.name,
+                                &mounted.icon_location,
+                            );
+                            shell::notify_shell_item(&mounted.root);
+                        } else {
+                            let _ = shell::pin_sidebar(&phone.id, &mounted.clsid, &phone.name, &mounted.root, &mounted.icon_location);
+                        }
                     }
                     if phone.online && !was_online {
                         to_refresh.push(phone.id.clone());
@@ -421,6 +496,8 @@ impl Explorer {
                 let root = self.base_dir.join(folder_name);
                 match self.mount_phone(&phone, root) {
                     Ok((mounted, job)) => {
+                        let last_sync = *mounted._context.last_sync.lock().unwrap();
+                        self.status_registry.update(&phone.id, status_ui::StatusSnapshot::from_spec(&phone, last_sync));
                         state.mounted.insert(phone.id.clone(), mounted);
                         changed = true;
                         if let Some(job) = job {
@@ -436,8 +513,14 @@ impl Explorer {
                 }
             }
         }
-        for (clsid, icon_loc, root) in icon_updates {
-            if let Err(error) = shell::set_sidebar_icon(&clsid, &icon_loc, &root) {
+        for (phone, clsid, sync_root_id, display_name, icon_loc, root) in icon_updates {
+            if sync_root_id.is_some() {
+                let (bytes, _) = phone_clsid(&phone.id);
+                if let Err(error) = status_ui::register_packaged_sync_root(&phone, &root, guid_from_bytes(bytes), &display_name, &icon_loc) {
+                    log::debug!("Could not refresh packaged Explorer icon for {clsid}: {error}");
+                }
+                shell::notify_shell_item(&root);
+            } else if let Err(error) = shell::set_sidebar_icon(&clsid, &icon_loc, &root) {
                 log::debug!("Could not update Explorer icon for {clsid}: {error}");
             }
         }
@@ -469,9 +552,22 @@ impl Explorer {
         let mut state = self.state.lock().unwrap();
         state.mounted.clear();
         state.online.clear();
+        drop(state);
+        if let Some(mut server) = self.status_server.lock().unwrap().take() {
+            server.stop();
+        }
     }
 
-    fn unregister_and_clean(&self, phone_id: &str, clsid: &str, root: &Path) {
+    fn unregister_and_clean(&self, phone_id: &str, clsid: &str, sync_root_id: Option<&str>, root: &Path) {
+        self.status_registry.remove(phone_id);
+        let packaged_id = sync_root_id.map(str::to_string).or_else(|| {
+            (self.register_shell && self.packaged)
+                .then(|| status_ui::current_user_sid().ok().map(|sid| super::sync_root_id(&sid, phone_id)))
+                .flatten()
+        });
+        if let Some(id) = packaged_id {
+            status_ui::unregister_packaged_sync_root(&id);
+        }
         shell::unregister_and_remove_placeholders(root);
         if self.register_shell {
             shell::unpin_sidebar(phone_id, clsid);
@@ -586,10 +682,17 @@ impl Explorer {
             mounted.photo_fetching = None;
             mounted.photo_done = Some(job.wp_id);
             mounted.icon_location = loc.clone();
-            self.register_shell.then(|| (mounted.clsid.clone(), loc, mounted.root.clone()))
+            let spec = mounted._context.spec.lock().unwrap().clone();
+            self.register_shell.then(|| (spec, mounted.clsid.clone(), mounted.sync_root_id.clone(), mounted.display_name.clone(), loc, mounted.root.clone()))
         };
-        if let Some((clsid, loc, root)) = update {
-            if let Err(error) = shell::set_sidebar_icon(&clsid, &loc, &root) {
+        if let Some((spec, clsid, sync_root_id, display_name, loc, root)) = update {
+            if sync_root_id.is_some() {
+                let (bytes, _) = phone_clsid(&spec.id);
+                if let Err(error) = status_ui::register_packaged_sync_root(&spec, &root, guid_from_bytes(bytes), &display_name, &loc) {
+                    log::debug!("Could not refresh packaged Explorer wallpaper icon for {clsid}: {error}");
+                }
+                shell::notify_shell_item(&root);
+            } else if let Err(error) = shell::set_sidebar_icon(&clsid, &loc, &root) {
                 log::debug!("Could not update Explorer wallpaper icon for {clsid}: {error}");
             }
         }
@@ -608,46 +711,71 @@ impl Explorer {
         fs::create_dir_all(&root).map_err(|e| format!("create dir {}: {e}", root.display()))?;
         let (clsid_bytes, clsid) = phone_clsid(&phone.id);
         let provider_id = guid_from_bytes(clsid_bytes);
-        let version = HSTRING::from(env!("CARGO_PKG_VERSION"));
-        let registration = CF_SYNC_REGISTRATION {
-            StructSize: std::mem::size_of::<CF_SYNC_REGISTRATION>() as u32,
-            ProviderName: w!("Lumen"),
-            ProviderVersion: PCWSTR(version.as_ptr()),
-            SyncRootIdentity: phone.id.as_ptr().cast(),
-            SyncRootIdentityLength: phone.id.len() as u32,
-            FileIdentity: ptr::null(),
-            FileIdentityLength: 0,
-            ProviderId: provider_id,
-        };
-        let policies = CF_SYNC_POLICIES {
-            StructSize: std::mem::size_of::<CF_SYNC_POLICIES>() as u32,
-            Hydration: CF_HYDRATION_POLICY {
-                Primary: CF_HYDRATION_POLICY_FULL,
-                Modifier: CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED,
-            },
-            Population: CF_POPULATION_POLICY {
-                Primary: CF_POPULATION_POLICY_FULL,
-                Modifier: CF_POPULATION_POLICY_MODIFIER_NONE,
-            },
-            InSync: CF_INSYNC_POLICY_NONE,
-            HardLink: CF_HARDLINK_POLICY_NONE,
-            PlaceholderManagement: CF_PLACEHOLDER_MANAGEMENT_POLICY_DEFAULT,
-        };
+        let (icon_location, look_key, photo_done, photo_job) = self.prepare_phone_icon(phone);
+        let photo_fetching = photo_job.as_ref().map(|job| job.wp_id);
+        let display = if phone.name.trim().is_empty() { "Phone" } else { phone.name.trim() };
         let root_h = HSTRING::from(root.as_os_str());
-        let already = is_registered(&root_h);
-        let reg_flags = if already {
-            CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT | CF_REGISTER_FLAG_UPDATE
-        } else {
-            CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT
-        };
-        let reg = unsafe { CfRegisterSyncRoot(&root_h, &registration, &policies, reg_flags) };
-        if let Err(err) = reg {
-            // If update failed due to stale state, try clean register once.
-            if already {
-                unsafe { CfRegisterSyncRoot(&root_h, &registration, &policies, CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT) }
-                    .map_err(|e| format!("CfRegisterSyncRoot: {e}"))?;
+        let mut sync_root_id = None;
+
+        if self.register_shell && self.packaged {
+            shell::unpin_sidebar(&phone.id, &clsid);
+            if let Ok(sid) = status_ui::current_user_sid() {
+                let candidate_id = super::sync_root_id(&sid, &phone.id);
+                if is_registered(&root_h) && status_ui::namespace_clsid_for(&candidate_id).is_none() {
+                    let _ = unsafe { CfUnregisterSyncRoot(&root_h) };
+                }
+            }
+            match status_ui::register_packaged_sync_root(phone, &root, provider_id, display, &icon_location) {
+                Ok(id) => {
+                    log::info!("Registered packaged Explorer sync root {id} for {}", phone.name);
+                    sync_root_id = Some(id);
+                }
+                Err(error) => {
+                    log::warn!("Packaged sync root registration failed for {}: {error}; falling back to unpackaged", phone.name);
+                }
+            }
+        }
+
+        if sync_root_id.is_none() {
+            let version = HSTRING::from(env!("CARGO_PKG_VERSION"));
+            let registration = CF_SYNC_REGISTRATION {
+                StructSize: std::mem::size_of::<CF_SYNC_REGISTRATION>() as u32,
+                ProviderName: w!("Lumen"),
+                ProviderVersion: PCWSTR(version.as_ptr()),
+                SyncRootIdentity: phone.id.as_ptr().cast(),
+                SyncRootIdentityLength: phone.id.len() as u32,
+                FileIdentity: ptr::null(),
+                FileIdentityLength: 0,
+                ProviderId: provider_id,
+            };
+            let policies = CF_SYNC_POLICIES {
+                StructSize: std::mem::size_of::<CF_SYNC_POLICIES>() as u32,
+                Hydration: CF_HYDRATION_POLICY {
+                    Primary: CF_HYDRATION_POLICY_FULL,
+                    Modifier: CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED,
+                },
+                Population: CF_POPULATION_POLICY {
+                    Primary: CF_POPULATION_POLICY_FULL,
+                    Modifier: CF_POPULATION_POLICY_MODIFIER_NONE,
+                },
+                InSync: CF_INSYNC_POLICY_NONE,
+                HardLink: CF_HARDLINK_POLICY_NONE,
+                PlaceholderManagement: CF_PLACEHOLDER_MANAGEMENT_POLICY_DEFAULT,
+            };
+            let already = is_registered(&root_h);
+            let reg_flags = if already {
+                CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT | CF_REGISTER_FLAG_UPDATE
             } else {
-                return Err(format!("CfRegisterSyncRoot: {err}"));
+                CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT
+            };
+            let reg = unsafe { CfRegisterSyncRoot(&root_h, &registration, &policies, reg_flags) };
+            if let Err(err) = reg {
+                if already {
+                    unsafe { CfRegisterSyncRoot(&root_h, &registration, &policies, CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT) }
+                        .map_err(|e| format!("CfRegisterSyncRoot: {e}"))?;
+                } else {
+                    return Err(format!("CfRegisterSyncRoot: {err}"));
+                }
             }
         }
 
@@ -660,6 +788,8 @@ impl Explorer {
             cancels: Mutex::new(HashMap::new()),
             shortcuts_done: AtomicBool::new(false),
             uploads_pending: Mutex::new(HashSet::new()),
+            last_sync: Mutex::new(Some(SystemTime::now())),
+            status_registry: Arc::clone(&self.status_registry),
         });
         let context_ptr = Box::into_raw(Box::new(Arc::clone(&context)));
         let table = [
@@ -687,10 +817,7 @@ impl Explorer {
         let status = if phone.online && phone.storage { CF_PROVIDER_STATUS_IDLE } else { CF_PROVIDER_STATUS_CONNECTIVITY_LOST };
         let _ = unsafe { CfUpdateSyncProviderStatus(connection_key, status) };
 
-        let (icon_location, look_key, photo_done, photo_job) = self.prepare_phone_icon(phone);
-        let photo_fetching = photo_job.as_ref().map(|job| job.wp_id);
-        if self.register_shell {
-            let display = if phone.name.trim().is_empty() { "Phone" } else { phone.name.trim() };
+        if self.register_shell && sync_root_id.is_none() {
             if let Err(error) = shell::pin_sidebar(&phone.id, &clsid, display, &root, &icon_location) {
                 log::warn!("Could not pin {display} in File Explorer sidebar: {error}");
             }
@@ -711,6 +838,7 @@ impl Explorer {
         Ok((
             MountedPhone {
                 clsid,
+                sync_root_id,
                 root,
                 display_name: phone.name.clone(),
                 icon_location,
@@ -933,6 +1061,9 @@ unsafe extern "system" fn on_fetch_placeholders(info_ptr: *const CF_CALLBACK_INF
             return;
         }
         guard.finish();
+        let at = SystemTime::now();
+        *context.last_sync.lock().unwrap() = Some(at);
+        context.status_registry.set_last_sync(&context.phone_id, at);
 
         // Populate root shortcuts once when the primary storage folder is discovered.
         if android_path.is_empty() && !context.shortcuts_done.swap(true, Ordering::Relaxed) {
@@ -1434,6 +1565,9 @@ async fn reconcile_tree(context: &PhoneContext) {
         let Ok(entries) = fetch_folder(&door, &android_dir).await else { continue };
         reconcile_dir(&local_dir, &entries);
     }
+    let at = SystemTime::now();
+    *context.last_sync.lock().unwrap() = Some(at);
+    context.status_registry.set_last_sync(&context.phone_id, at);
 }
 
 fn populated_dirs(root: &Path) -> Vec<(PathBuf, String)> {
@@ -1740,6 +1874,9 @@ mod tests {
                 colors: vec![0x3080c0],
                 wallpaper: Some(7),
             }),
+            battery: Some(90),
+            storage_used: Some(100),
+            storage_total: Some(500),
         };
         explorer.sync(true, vec![spec]);
 

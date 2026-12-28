@@ -624,7 +624,7 @@ mod tests {
         let both = |long: &str, short: &str| (long.to_string(), short.to_string());
         let mut linked = link(LinkState::Linked);
         assert_eq!(said(Some(&linked)), both("Linked with this PC", "Linked"));
-        linked.status = Some(Status { battery: Some(81), charging: true, dnd: true });
+        linked.status = Some(Status { battery: Some(81), charging: true, dnd: true, ..Status::default() });
         assert_eq!(said(Some(&linked)), both("Linked with this PC", "Linked · 81%"));
         linked.speaker = true;
         assert_eq!(said(Some(&linked)), both("Linked with this PC · playing this PC's sound", "Playing this PC"));

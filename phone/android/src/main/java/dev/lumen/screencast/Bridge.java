@@ -727,7 +727,7 @@ public final class Bridge {
 
     static native void notificationRemoved(String key);
 
-    static native void status(int battery, boolean charging, boolean dnd);
+    static native void status(int battery, boolean charging, boolean dnd, long storageUsed, long storageTotal);
 
     /** Whether a copy made now would go to a PC: 0 when not, 1 unless it is sensitive, 2 in any case. */
     public static native int clipWanted();

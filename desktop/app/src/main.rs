@@ -98,6 +98,8 @@ pub enum UserEvent {
     Chosen { phone: String, to: Option<String>, files: Result<Vec<PathBuf>, String> },
     /// A photo that the person wants to copy is here.
     Photo(Arc<Vec<u8>>),
+    /// Action requested from Windows 11 File Explorer's native status flyout.
+    ExplorerAction(explorer::ExplorerAction),
 }
 
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
@@ -239,6 +241,7 @@ impl App {
                     .filter(|model| !model.is_empty())
                     .unwrap_or(&saved.model);
                 let look = hello.and_then(|hello| hello.look.clone()).or_else(|| saved.look.clone());
+                let status = link.and_then(|link| link.status.as_ref());
                 PhoneSpec {
                     id: id.clone(),
                     name: if name.is_empty() { "Phone".into() } else { name.into() },
@@ -246,6 +249,9 @@ impl App {
                     storage: link.is_some_and(|link| link.can(features::STORAGE)),
                     model: model.into(),
                     look,
+                    battery: status.and_then(|s| s.battery),
+                    storage_used: status.and_then(|s| s.storage_used),
+                    storage_total: status.and_then(|s| s.storage_total),
                 }
             })
             .collect();
@@ -796,6 +802,14 @@ impl ApplicationHandler<UserEvent> for App {
                     hub.copy_picture(&file);
                 }
             }
+            UserEvent::ExplorerAction(action) => match action {
+                explorer::ExplorerAction::OpenLumen(_) => self.show_main(event_loop, Some(Tab::Files)),
+                explorer::ExplorerAction::Refresh(id) => self.shared.explorer.refresh(&id),
+                explorer::ExplorerAction::Reconnect(_) => {
+                    self.shared.discovery.set_active(true);
+                    self.shared.links.look();
+                }
+            },
             UserEvent::Tray(event) => match event {
                 TrayEvent::Open => self.show_main(event_loop, None),
                 TrayEvent::Menu { x, y } => self.open_menu(event_loop, PhysicalPosition::new(x, y)),
@@ -1041,7 +1055,13 @@ fn main() {
         Files::new(runtime.handle().clone(), Arc::clone(&doors), events)
     };
     let shelf = Shelf::new(runtime.handle().clone(), Arc::clone(&doors), Arc::clone(&draw));
-    let explorer = Explorer::new(runtime.handle().clone(), doors, Arc::clone(&draw));
+    let explorer_action: Arc<dyn Fn(explorer::ExplorerAction) + Send + Sync> = {
+        let proxy = proxy.clone();
+        Arc::new(move |action| {
+            let _ = proxy.send_event(UserEvent::ExplorerAction(action));
+        })
+    };
+    let explorer = Explorer::new(runtime.handle().clone(), doors, Arc::clone(&draw), explorer_action);
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();

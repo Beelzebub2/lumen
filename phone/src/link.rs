@@ -999,9 +999,28 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_notificationRemoved(mut env:
 }
 
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_status(_env: JNIEnv, _class: JClass, battery: jint, charging: jboolean, dnd: jboolean) {
+extern "system" fn Java_dev_lumen_screencast_Bridge_status(
+    _env: JNIEnv,
+    _class: JClass,
+    battery: jint,
+    charging: jboolean,
+    dnd: jboolean,
+    storage_used: jni::sys::jlong,
+    storage_total: jni::sys::jlong,
+) {
     let Some(core) = core::get() else { return };
-    let status = Status { battery: (0..=100).contains(&battery).then_some(battery as u8), charging: charging != 0, dnd: dnd != 0 };
+    let (storage_used, storage_total) = if storage_total > 0 && storage_used >= 0 {
+        (Some(storage_used as u64), Some(storage_total as u64))
+    } else {
+        (None, None)
+    };
+    let status = Status {
+        battery: (0..=100).contains(&battery).then_some(battery as u8),
+        charging: charging != 0,
+        dnd: dnd != 0,
+        storage_used,
+        storage_total,
+    };
     let changed = core.link_state_mut(|state| {
         let changed = state.status != Some(status);
         state.status = Some(status);

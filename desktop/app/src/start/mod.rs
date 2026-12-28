@@ -176,7 +176,7 @@ mod tests {
 
     fn link(state: LinkState, can: &[&str], speaker: bool) -> PhoneLink {
         let hello = Hello { name: "Rui's phone".into(), features: can.iter().map(|feature| feature.to_string()).collect(), ..Hello::default() };
-        let status = PhoneStatus { battery: Some(54), charging: true, dnd: false };
+        let status = PhoneStatus { battery: Some(54), charging: true, dnd: false, ..PhoneStatus::default() };
         PhoneLink { state, remote: false, limited: false, trouble: None, hello: Some(hello), status: Some(status), speaker }
     }
 

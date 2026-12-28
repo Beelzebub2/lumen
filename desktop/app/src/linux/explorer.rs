@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::PhoneSpec;
+use super::{ExplorerAction, PhoneSpec};
 use crate::sync::data::Door;
 
 type Doors = Arc<dyn Fn(&str) -> Option<Door> + Send + Sync>;
@@ -15,7 +15,12 @@ pub fn available() -> bool {
 pub struct Explorer;
 
 impl Explorer {
-    pub fn new(_runtime: tokio::runtime::Handle, _doors: Doors, _changed: Arc<dyn Fn() + Send + Sync>) -> Arc<Explorer> {
+    pub fn new(
+        _runtime: tokio::runtime::Handle,
+        _doors: Doors,
+        _changed: Arc<dyn Fn() + Send + Sync>,
+        _action: Arc<dyn Fn(ExplorerAction) + Send + Sync>,
+    ) -> Arc<Explorer> {
         Arc::new(Explorer)
     }
 

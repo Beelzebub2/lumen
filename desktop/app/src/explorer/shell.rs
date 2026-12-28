@@ -144,7 +144,7 @@ fn notify_shell() {
     }
 }
 
-fn notify_shell_item(path: &Path) {
+pub fn notify_shell_item(path: &Path) {
     let wide = wide_str(&path.display().to_string());
     unsafe {
         SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
