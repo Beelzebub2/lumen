@@ -19,7 +19,7 @@ impl Explorer {
         Arc::new(Explorer)
     }
 
-    pub fn sync(&self, _enabled: bool, _phones: Vec<PhoneSpec>) {}
+    pub fn sync(self: &Arc<Self>, _enabled: bool, _phones: Vec<PhoneSpec>) {}
 
     pub fn path(&self, _phone_id: &str) -> Option<PathBuf> {
         None

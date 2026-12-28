@@ -229,16 +229,23 @@ impl App {
             .iter()
             .map(|(id, saved)| {
                 let link = links.get(id);
-                let name = link
-                    .and_then(|link| link.hello.as_ref())
+                let hello = link.and_then(|link| link.hello.as_ref());
+                let name = hello
                     .map(|hello| hello.name.as_str())
                     .filter(|name| !name.is_empty())
                     .unwrap_or(&saved.name);
+                let model = hello
+                    .map(|hello| hello.model.as_str())
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or(&saved.model);
+                let look = hello.and_then(|hello| hello.look.clone()).or_else(|| saved.look.clone());
                 PhoneSpec {
                     id: id.clone(),
                     name: if name.is_empty() { "Phone".into() } else { name.into() },
                     online: link.is_some_and(|link| link.state == sync::link::State::Linked && !link.remote),
                     storage: link.is_some_and(|link| link.can(features::STORAGE)),
+                    model: model.into(),
+                    look,
                 }
             })
             .collect();

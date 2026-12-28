@@ -18,7 +18,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+use windows::Win32::UI::Shell::{IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW};
 use windows_registry::CURRENT_USER;
 
 const TRACK_KEY: &str = r"Software\Lumen\Explorer";
@@ -68,6 +68,14 @@ pub fn pin_sidebar(phone_id: &str, clsid: &str, display_name: &str, root_path: &
     Ok(())
 }
 
+/// Updates the phone's Explorer sidebar icon and asks Shell to refresh it immediately.
+pub fn set_sidebar_icon(clsid: &str, icon_location: &str, root_path: &Path) -> Result<(), String> {
+    let icon_key = format!(r"Software\Classes\CLSID\{clsid}\DefaultIcon");
+    CURRENT_USER.create(&icon_key).map_err(|e| e.to_string())?.set_string("", icon_location).map_err(|e| e.to_string())?;
+    notify_shell_item(root_path);
+    Ok(())
+}
+
 /// Removes the phone's Explorer sidebar entry and tracking metadata.
 pub fn unpin_sidebar(phone_id: &str, clsid: &str) {
     remove_tree(&format!(r"{NAMESPACE_KEY}\{clsid}"));
@@ -114,6 +122,14 @@ fn remove_if_empty(path: &str) {
 
 fn notify_shell() {
     unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+}
+
+fn notify_shell_item(path: &Path) {
+    let wide = wide_str(&path.display().to_string());
+    unsafe {
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide.as_ptr().cast()), None);
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 }

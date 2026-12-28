@@ -2,6 +2,8 @@
 //! Phones stay read + upload only, matching Lumen's storage policy: files stay on the phone until opened,
 //! and copying a file into a phone folder sends it there.
 
+#[cfg(any(windows, test))]
+mod icon;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
@@ -11,6 +13,7 @@ mod sync;
 mod sync;
 
 use lumen_link::data::Entry;
+use lumen_link::message::Look;
 use sha2::{Digest, Sha256};
 
 pub use sync::{available, Explorer};
@@ -24,6 +27,9 @@ pub struct PhoneSpec {
     pub online: bool,
     /// The phone allows browsing its storage (`features::STORAGE`).
     pub storage: bool,
+    /// Phone model and look for rendering its sidebar icon.
+    pub model: String,
+    pub look: Option<Look>,
 }
 
 /// Deterministic CLSID/ProviderId bytes (RFC 4122 v5-style) and uppercase braced GUID string.

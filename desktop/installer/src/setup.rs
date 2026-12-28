@@ -309,7 +309,7 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
 
     let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
     remove_start_panel(&data);
-    remove_explorer_roots();
+    remove_explorer_roots(&data);
     if remove_data {
         report(Progress::new("data", 0.75));
         if data.is_dir() {
@@ -372,7 +372,7 @@ fn remove_start_panel(data: &Path) {
 }
 
 /// Unregisters any Cloud Files sync roots and removes per-user File Explorer sidebar entries created by Lumen.
-fn remove_explorer_roots() {
+fn remove_explorer_roots(data: &Path) {
     use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 
     const TRACK_KEY: &str = r"Software\Lumen\Explorer";
@@ -417,6 +417,13 @@ fn remove_explorer_roots() {
     for parent in parents {
         let _ = fs::remove_dir(parent);
     }
+    let icons_dir = data.join("explorer-icons");
+    for file in fs::read_dir(&icons_dir).into_iter().flatten().flatten() {
+        if fs::remove_file(file.path()).is_err() {
+            let _ = fs::rename(file.path(), env::temp_dir().join(file.file_name()));
+        }
+    }
+    let _ = fs::remove_dir(&icons_dir);
 }
 
 /// Collects Lumen-managed files before unregistering (since `CfUnregisterSyncRoot` strips placeholder tags from hydrated

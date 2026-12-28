@@ -57,11 +57,14 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 
 use super::{
-    align_down_4k, align_up_4k, dedup_windows_names, ignored_upload_name, join_android_path,
+    align_down_4k, align_up_4k, dedup_windows_names, icon, ignored_upload_name, join_android_path,
     phone_clsid, safe_windows_name, shell, unix_ms_to_filetime, PhoneSpec,
 };
 use crate::store;
 use crate::sync::data::{Data, Door, Trouble};
+
+const MAX_WALLPAPER_BYTES: usize = 4 * 1024 * 1024;
+const WALLPAPER_ICON_SIDE: u32 = 256;
 
 const STATUS_SUCCESS: NTSTATUS = NTSTATUS(0);
 const STATUS_ACCESS_DENIED: NTSTATUS = NTSTATUS(0xC000_0022u32 as i32);
@@ -92,8 +95,18 @@ pub struct Explorer {
     doors: Doors,
     changed: Arc<dyn Fn() + Send + Sync>,
     base_dir: PathBuf,
+    icons_dir: PathBuf,
     register_shell: bool,
     state: Mutex<ExplorerState>,
+}
+
+struct PhotoJob {
+    phone_id: String,
+    look_key: String,
+    wp_id: u32,
+    look: Option<lumen_link::message::Look>,
+    model: String,
+    name: String,
 }
 
 struct ExplorerState {
@@ -107,6 +120,10 @@ struct MountedPhone {
     clsid: String,
     root: PathBuf,
     display_name: String,
+    icon_location: String,
+    look_key: String,
+    photo_done: Option<u32>,
+    photo_fetching: Option<u32>,
     connection_key: CF_CONNECTION_KEY,
     context_ptr: *mut Arc<PhoneContext>,
     stop_event: HANDLE,
@@ -179,11 +196,13 @@ impl PhoneContext {
 impl Explorer {
     pub fn new(runtime: tokio::runtime::Handle, doors: Doors, changed: Arc<dyn Fn() + Send + Sync>) -> Arc<Explorer> {
         let base_dir = default_base_dir();
+        let icons_dir = store::data_dir().unwrap_or_else(|| base_dir.clone()).join("explorer-icons");
         Arc::new(Explorer {
             runtime,
             doors,
             changed,
             base_dir,
+            icons_dir,
             register_shell: true,
             state: Mutex::new(ExplorerState {
                 enabled: false,
@@ -195,11 +214,13 @@ impl Explorer {
 
     #[cfg(test)]
     pub(crate) fn new_for_test(runtime: tokio::runtime::Handle, doors: Doors, base_dir: PathBuf) -> Arc<Explorer> {
+        let icons_dir = base_dir.join("icons");
         Arc::new(Explorer {
             runtime,
             doors,
             changed: Arc::new(|| {}),
             base_dir,
+            icons_dir,
             register_shell: false,
             state: Mutex::new(ExplorerState {
                 enabled: false,
@@ -213,11 +234,13 @@ impl Explorer {
         self.state.lock().unwrap().mounted.get(phone_id).map(|m| m.root.clone())
     }
 
-    pub fn sync(&self, enabled: bool, phones: Vec<PhoneSpec>) {
+    pub fn sync(self: &Arc<Self>, enabled: bool, phones: Vec<PhoneSpec>) {
         if !available() {
             return;
         }
         let mut to_refresh = Vec::new();
+        let mut photo_jobs = Vec::new();
+        let mut icon_updates = Vec::new();
         let mut changed = false;
         {
             let mut state = self.state.lock().unwrap();
@@ -302,10 +325,71 @@ impl Explorer {
                         let status = if ready { CF_PROVIDER_STATUS_IDLE } else { CF_PROVIDER_STATUS_CONNECTIVITY_LOST };
                         let _ = unsafe { CfUpdateSyncProviderStatus(mounted.connection_key, status) };
                     }
+                    let (outline, is_tablet) = icon::phone_outline(phone.look.as_ref(), &phone.model, &phone.name);
+                    let look_key = icon::look_hash(&outline, is_tablet);
+                    let wp_id = phone.look.as_ref().and_then(|l| l.wallpaper);
+                    if phone.online && !was_online {
+                        if let Some(id) = mounted.photo_done {
+                            if !icon::icon_path(&self.icons_dir, &phone.id, &mounted.look_key, Some(id)).is_file() {
+                                mounted.photo_done = None;
+                            }
+                        }
+                    }
+                    if mounted.look_key != look_key || wp_id != mounted.photo_done {
+                        if let Some(id) = wp_id {
+                            let photo_path = icon::icon_path(&self.icons_dir, &phone.id, &look_key, Some(id));
+                            if photo_path.is_file() {
+                                mounted.look_key = look_key;
+                                mounted.photo_done = Some(id);
+                                mounted.photo_fetching = None;
+                                let loc = photo_path.display().to_string();
+                                if mounted.icon_location != loc {
+                                    mounted.icon_location = loc.clone();
+                                    if self.register_shell {
+                                        icon_updates.push((mounted.clsid.clone(), loc, mounted.root.clone()));
+                                    }
+                                }
+                            } else {
+                                if mounted.look_key != look_key {
+                                    mounted.look_key = look_key.clone();
+                                    mounted.photo_done = None;
+                                    mounted.photo_fetching = None;
+                                    let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+                                    if mounted.icon_location != grad {
+                                        mounted.icon_location = grad.clone();
+                                        if self.register_shell {
+                                            icon_updates.push((mounted.clsid.clone(), grad, mounted.root.clone()));
+                                        }
+                                    }
+                                }
+                                if phone.online && mounted.photo_done != Some(id) && mounted.photo_fetching != Some(id) {
+                                    mounted.photo_fetching = Some(id);
+                                    photo_jobs.push(PhotoJob {
+                                        phone_id: phone.id.clone(),
+                                        look_key,
+                                        wp_id: id,
+                                        look: phone.look.clone(),
+                                        model: phone.model.clone(),
+                                        name: phone.name.clone(),
+                                    });
+                                }
+                            }
+                        } else {
+                            mounted.look_key = look_key.clone();
+                            mounted.photo_done = None;
+                            mounted.photo_fetching = None;
+                            let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+                            if mounted.icon_location != grad {
+                                mounted.icon_location = grad.clone();
+                                if self.register_shell {
+                                    icon_updates.push((mounted.clsid.clone(), grad, mounted.root.clone()));
+                                }
+                            }
+                        }
+                    }
                     if self.register_shell && mounted.display_name != phone.name && !phone.name.trim().is_empty() {
                         mounted.display_name = phone.name.clone();
-                        let icon = exe_icon_location();
-                        let _ = shell::pin_sidebar(&phone.id, &mounted.clsid, &phone.name, &mounted.root, &icon);
+                        let _ = shell::pin_sidebar(&phone.id, &mounted.clsid, &phone.name, &mounted.root, &mounted.icon_location);
                     }
                     if phone.online && !was_online {
                         to_refresh.push(phone.id.clone());
@@ -315,9 +399,12 @@ impl Explorer {
                 let folder_name = folder_names.get(&phone.id).cloned().unwrap_or_else(|| "Phone".into());
                 let root = self.base_dir.join(folder_name);
                 match self.mount_phone(&phone, root) {
-                    Ok(mounted) => {
+                    Ok((mounted, job)) => {
                         state.mounted.insert(phone.id.clone(), mounted);
                         changed = true;
+                        if let Some(job) = job {
+                            photo_jobs.push(job);
+                        }
                         if phone.online {
                             to_refresh.push(phone.id.clone());
                         }
@@ -327,6 +414,15 @@ impl Explorer {
                     }
                 }
             }
+        }
+        for (clsid, icon_loc, root) in icon_updates {
+            if let Err(error) = shell::set_sidebar_icon(&clsid, &icon_loc, &root) {
+                log::debug!("Could not update Explorer icon for {clsid}: {error}");
+            }
+        }
+        for job in photo_jobs {
+            let explorer = Arc::clone(self);
+            self.runtime.spawn(explorer.fetch_and_apply_wallpaper_icon(job));
         }
         for phone_id in to_refresh {
             self.refresh(&phone_id);
@@ -359,10 +455,135 @@ impl Explorer {
         if self.register_shell {
             shell::unpin_sidebar(phone_id, clsid);
         }
+        icon::remove_phone_icons(&self.icons_dir, phone_id);
         let _ = fs::remove_dir(&self.base_dir);
     }
 
-    fn mount_phone(&self, phone: &PhoneSpec, root: PathBuf) -> Result<MountedPhone, String> {
+    fn ensure_gradient_icon(&self, phone_id: &str, look_key: &str, outline: &crate::ui::device::Outline, is_tablet: bool) -> String {
+        let path = icon::icon_path(&self.icons_dir, phone_id, look_key, None);
+        if path.is_file() {
+            return path.display().to_string();
+        }
+        match icon::write_phone_icon(&self.icons_dir, phone_id, look_key, None, outline, is_tablet, None) {
+            Ok(written) => written.display().to_string(),
+            Err(error) => {
+                log::debug!("Could not write Explorer phone icon for {phone_id}: {error}");
+                exe_icon_location()
+            }
+        }
+    }
+
+    fn prepare_phone_icon(&self, phone: &PhoneSpec) -> (String, String, Option<u32>, Option<PhotoJob>) {
+        let (outline, is_tablet) = icon::phone_outline(phone.look.as_ref(), &phone.model, &phone.name);
+        let look_key = icon::look_hash(&outline, is_tablet);
+        let wp_id = phone.look.as_ref().and_then(|l| l.wallpaper);
+        if let Some(id) = wp_id {
+            let photo_path = icon::icon_path(&self.icons_dir, &phone.id, &look_key, Some(id));
+            if photo_path.is_file() {
+                return (photo_path.display().to_string(), look_key, Some(id), None);
+            }
+        }
+        let grad = self.ensure_gradient_icon(&phone.id, &look_key, &outline, is_tablet);
+        let job = wp_id.filter(|_| phone.online).map(|id| PhotoJob {
+            phone_id: phone.id.clone(),
+            look_key: look_key.clone(),
+            wp_id: id,
+            look: phone.look.clone(),
+            model: phone.model.clone(),
+            name: phone.name.clone(),
+        });
+        (grad, look_key, None, job)
+    }
+
+    async fn fetch_and_apply_wallpaper_icon(self: Arc<Self>, job: PhotoJob) {
+        let Some(door) = (self.doors)(&job.phone_id) else {
+            self.clear_photo_fetching(&job);
+            return;
+        };
+        let mut data = match Data::open(&door).await {
+            Ok(data) => data,
+            Err(_) => {
+                self.clear_photo_fetching(&job);
+                return;
+            }
+        };
+        let result = data.whole(What::Wallpaper { id: job.wp_id, side: WALLPAPER_ICON_SIDE }, MAX_WALLPAPER_BYTES).await;
+        data.close().await;
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(Trouble::Refused(..)) => {
+                let mut state = self.state.lock().unwrap();
+                if let Some(mounted) = state.mounted.get_mut(&job.phone_id) {
+                    if mounted.look_key == job.look_key && mounted.photo_fetching == Some(job.wp_id) {
+                        mounted.photo_fetching = None;
+                        mounted.photo_done = Some(job.wp_id);
+                    }
+                }
+                return;
+            }
+            Err(_) => {
+                self.clear_photo_fetching(&job);
+                return;
+            }
+        };
+
+        let icons_dir = self.icons_dir.clone();
+        let phone_id = job.phone_id.clone();
+        let look_key = job.look_key.clone();
+        let wp_id = job.wp_id;
+        let look = job.look.clone();
+        let model = job.model.clone();
+        let name = job.name.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            let (outline, is_tablet) = icon::phone_outline(look.as_ref(), &model, &name);
+            icon::write_phone_icon(&icons_dir, &phone_id, &look_key, Some(wp_id), &outline, is_tablet, Some(&bytes))
+        })
+        .await;
+        let Ok(Ok(path)) = written else {
+            self.clear_photo_fetching(&job);
+            return;
+        };
+
+        let update = {
+            let mut state = self.state.lock().unwrap();
+            if !state.enabled {
+                drop(state);
+                let _ = fs::remove_file(&path);
+                return;
+            }
+            let Some(mounted) = state.mounted.get_mut(&job.phone_id) else {
+                drop(state);
+                let _ = fs::remove_file(&path);
+                return;
+            };
+            if mounted.look_key != job.look_key || mounted.photo_fetching != Some(job.wp_id) {
+                drop(state);
+                let _ = fs::remove_file(&path);
+                return;
+            }
+            let loc = path.display().to_string();
+            mounted.photo_fetching = None;
+            mounted.photo_done = Some(job.wp_id);
+            mounted.icon_location = loc.clone();
+            self.register_shell.then(|| (mounted.clsid.clone(), loc, mounted.root.clone()))
+        };
+        if let Some((clsid, loc, root)) = update {
+            if let Err(error) = shell::set_sidebar_icon(&clsid, &loc, &root) {
+                log::debug!("Could not update Explorer wallpaper icon for {clsid}: {error}");
+            }
+        }
+    }
+
+    fn clear_photo_fetching(&self, job: &PhotoJob) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(mounted) = state.mounted.get_mut(&job.phone_id) {
+            if mounted.look_key == job.look_key && mounted.photo_fetching == Some(job.wp_id) {
+                mounted.photo_fetching = None;
+            }
+        }
+    }
+
+    fn mount_phone(&self, phone: &PhoneSpec, root: PathBuf) -> Result<(MountedPhone, Option<PhotoJob>), String> {
         fs::create_dir_all(&root).map_err(|e| format!("create dir {}: {e}", root.display()))?;
         let (clsid_bytes, clsid) = phone_clsid(&phone.id);
         let provider_id = guid_from_bytes(clsid_bytes);
@@ -445,10 +666,11 @@ impl Explorer {
         let status = if phone.online && phone.storage { CF_PROVIDER_STATUS_IDLE } else { CF_PROVIDER_STATUS_CONNECTIVITY_LOST };
         let _ = unsafe { CfUpdateSyncProviderStatus(connection_key, status) };
 
+        let (icon_location, look_key, photo_done, photo_job) = self.prepare_phone_icon(phone);
+        let photo_fetching = photo_job.as_ref().map(|job| job.wp_id);
         if self.register_shell {
             let display = if phone.name.trim().is_empty() { "Phone" } else { phone.name.trim() };
-            let icon = exe_icon_location();
-            if let Err(error) = shell::pin_sidebar(&phone.id, &clsid, display, &root, &icon) {
+            if let Err(error) = shell::pin_sidebar(&phone.id, &clsid, display, &root, &icon_location) {
                 log::warn!("Could not pin {display} in File Explorer sidebar: {error}");
             }
         }
@@ -465,16 +687,23 @@ impl Explorer {
             None
         };
 
-        Ok(MountedPhone {
-            clsid,
-            root,
-            display_name: phone.name.clone(),
-            connection_key,
-            context_ptr,
-            stop_event,
-            watcher,
-            _context: context,
-        })
+        Ok((
+            MountedPhone {
+                clsid,
+                root,
+                display_name: phone.name.clone(),
+                icon_location,
+                look_key,
+                photo_done,
+                photo_fetching,
+                connection_key,
+                context_ptr,
+                stop_event,
+                watcher,
+                _context: context,
+            },
+            photo_job,
+        ))
     }
 }
 
@@ -1471,11 +1700,26 @@ mod tests {
         fs::write(phone_root.join("empty.txt"), b"").unwrap();
         fs::create_dir_all(phone_root.join("DCIM/Camera")).unwrap();
         fs::write(phone_root.join("DCIM/Camera/big.bin"), &big_bytes).unwrap();
+        image::RgbImage::from_pixel(90, 200, image::Rgb([20, 210, 230])).save(phone_root.join("wallpaper-7.jpg")).unwrap();
 
         let (_pretend, door) = rt.block_on(pretend_phone(&phone_root));
         let doors: Doors = Arc::new(move |id| (id == "phone-1").then(|| door.clone()));
         let explorer = Explorer::new_for_test(rt.handle().clone(), doors, sync_base.clone());
-        let spec = PhoneSpec { id: "phone-1".into(), name: "Test Phone".into(), online: true, storage: true };
+        let spec = PhoneSpec {
+            id: "phone-1".into(),
+            name: "Test Phone".into(),
+            online: true,
+            storage: true,
+            model: "SM-S938B".into(),
+            look: Some(lumen_link::message::Look {
+                width: 1440,
+                height: 3120,
+                corner: Some(108),
+                cutouts: vec![[672, 0, 768, 120]],
+                colors: vec![0x3080c0],
+                wallpaper: Some(7),
+            }),
+        };
         explorer.sync(true, vec![spec]);
 
         let Some(root) = explorer.path("phone-1") else {
@@ -1544,10 +1788,28 @@ mod tests {
         assert!(uploaded, "upload did not land on pretend phone or convert to placeholder");
         assert_eq!(fs::read(&upload_remote).unwrap(), b"uploaded via explorer");
 
+        // 5b. Wallpaper icon renders asynchronously into icons dir.
+        let icons_dir = sync_base.join("icons");
+        let mut got_wp_icon = false;
+        for _ in 0..40 {
+            let found = fs::read_dir(&icons_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with("-w7.ico"));
+            if found {
+                got_wp_icon = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(got_wp_icon, "expected wallpaper icon (-w7.ico) in {}", icons_dir.display());
+
         // 6. Clean unmount & cleanup.
         explorer.sync(false, vec![]);
         assert!(explorer.path("phone-1").is_none());
         assert!(!root.exists(), "unmount should remove empty sync root");
+        assert!(!icons_dir.exists(), "unmount should remove cached icons directory");
         let _ = fs::remove_dir_all(&scratch);
     }
 }
