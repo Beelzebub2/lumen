@@ -9,6 +9,7 @@
 mod desk;
 mod discovery;
 mod events;
+mod explorer;
 #[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
 mod instance;
 #[cfg(windows)]
@@ -47,6 +48,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use discovery::Discovery;
+use explorer::{Explorer, PhoneSpec};
 use gfx::Gpu;
 use lumen_link::message::features;
 use notes::cards::{Cards, Job};
@@ -166,6 +168,7 @@ impl App {
     fn refresh(&mut self) {
         self.redraw_main();
         self.update_tray();
+        self.sync_explorer();
         if self.menu.is_open() {
             let contents = self.menu_contents();
             self.menu.set(contents);
@@ -216,6 +219,30 @@ impl App {
                 }
             }
         }
+    }
+
+    fn sync_explorer(&self) {
+        let settings = self.shared.store.get();
+        let links = self.saved_links(&settings);
+        let specs = settings
+            .phones
+            .iter()
+            .map(|(id, saved)| {
+                let link = links.get(id);
+                let name = link
+                    .and_then(|link| link.hello.as_ref())
+                    .map(|hello| hello.name.as_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&saved.name);
+                PhoneSpec {
+                    id: id.clone(),
+                    name: if name.is_empty() { "Phone".into() } else { name.into() },
+                    online: link.is_some_and(|link| link.state == sync::link::State::Linked && !link.remote),
+                    storage: link.is_some_and(|link| link.can(features::STORAGE)),
+                }
+            })
+            .collect();
+        self.shared.explorer.sync(settings.link && settings.explorer_folder, specs);
     }
 
     /// The saved phones and what can be done with each now.
@@ -526,6 +553,13 @@ impl App {
                     system::choose_files(&title, move |files| {
                         let _ = proxy.send_event(UserEvent::Chosen { phone, to, files });
                     });
+                }
+                Request::OpenExplorer(phone) => {
+                    if let Some(path) = self.shared.explorer.path(&phone) {
+                        if let Err(error) = system::open_file(&path) {
+                            log::warn!("Could not open File Explorer: {error}");
+                        }
+                    }
                 }
                 Request::OpenPage(phone, url) => {
                     if let Some(hub) = &self.hub {
@@ -1001,7 +1035,8 @@ fn main() {
         });
         Files::new(runtime.handle().clone(), Arc::clone(&doors), events)
     };
-    let shelf = Shelf::new(runtime.handle().clone(), doors, Arc::clone(&draw));
+    let shelf = Shelf::new(runtime.handle().clone(), Arc::clone(&doors), Arc::clone(&draw));
+    let explorer = Explorer::new(runtime.handle().clone(), doors, Arc::clone(&draw));
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();
@@ -1025,6 +1060,7 @@ fn main() {
         links,
         files,
         shelf,
+        explorer,
         remote,
         desk,
         runtime: runtime.handle().clone(),
@@ -1050,6 +1086,7 @@ fn main() {
         log::error!("Window loop ended: {error}");
     }
     // Closing the windows says goodbye to each phone; give those messages a moment to leave.
+    app.shared.explorer.shutdown();
     app.viewers.clear();
     drop(app);
     runtime.shutdown_timeout(Duration::from_millis(500));

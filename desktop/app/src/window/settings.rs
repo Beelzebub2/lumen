@@ -473,6 +473,12 @@ impl Pages {
                 self.change(requests, |settings| settings.start_panel = on);
             }
         }
+        if crate::explorer::available() {
+            let detail = "Adds linked phones to File Explorer's sidebar. Files stay on the phone until you open them, and files you copy in are sent to that folder.";
+            if let Some(on) = card.icon(&icons::FOLDER, false).switch(ui, "explorer-folder", "Show your phones in File Explorer", detail, settings.explorer_folder, true) {
+                self.change(requests, |settings| settings.explorer_folder = on);
+            }
+        }
         card.end(ui);
         if let Some(problem) = &self.problem {
             page.note(ui, problem, DANGER);

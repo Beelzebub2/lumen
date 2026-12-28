@@ -105,6 +105,8 @@ pub struct Settings {
     pub background: bool,
     /// Lumen's phone panel stands in for Phone Link's in the Start menu.
     pub start_panel: bool,
+    /// Show linked phones inside File Explorer's navigation pane (Windows Cloud Files API).
+    pub explorer_folder: bool,
 
     /// Keep in touch with saved phones at all; each saved phone can also be left out.
     pub link: bool,
@@ -203,6 +205,7 @@ impl Default for Settings {
             start_at_sign_in: false,
             background: true,
             start_panel: false,
+            explorer_folder: false,
             link: true,
             notifications: true,
             notification_text: true,

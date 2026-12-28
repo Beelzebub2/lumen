@@ -309,6 +309,7 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
 
     let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
     remove_start_panel(&data);
+    remove_explorer_roots();
     if remove_data {
         report(Progress::new("data", 0.75));
         if data.is_dir() {
@@ -368,6 +369,146 @@ fn remove_start_panel(data: &Path) {
         }
     }
     let _ = fs::remove_dir(&dir);
+}
+
+/// Unregisters any Cloud Files sync roots and removes per-user File Explorer sidebar entries created by Lumen.
+fn remove_explorer_roots() {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+    const TRACK_KEY: &str = r"Software\Lumen\Explorer";
+    const NAMESPACE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace";
+    const HIDE_DESKTOP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+
+    let remove_tree = |path: &str| match CURRENT_USER.remove_tree(path) {
+        Err(error) if error.code() != ERROR_FILE_NOT_FOUND.to_hresult() => {}
+        _ => {}
+    };
+
+    let Ok(track) = CURRENT_USER.open(TRACK_KEY) else { return };
+    let Ok(ids) = track.keys() else { return };
+    let mut parents = Vec::new();
+    for phone_id in ids {
+        let Ok(entry) = track.open(&phone_id) else { continue };
+        let clsid = entry.get_string("Clsid").ok();
+        let path = entry.get_string("Path").ok().map(PathBuf::from);
+        if let Some(ref root) = path {
+            unregister_and_remove_placeholders(root);
+            if let Some(parent) = root.parent() {
+                parents.push(parent.to_path_buf());
+            }
+        }
+        if let Some(clsid) = clsid {
+            remove_tree(&format!(r"{NAMESPACE_KEY}\{clsid}"));
+            if let Ok(hide) = CURRENT_USER.open(HIDE_DESKTOP_KEY) {
+                let _ = hide.remove_value(&clsid);
+            }
+            remove_tree(&format!(r"Software\Classes\CLSID\{clsid}"));
+        }
+    }
+    drop(track);
+    remove_tree(TRACK_KEY);
+    let empty_lumen = CURRENT_USER
+        .open(r"Software\Lumen")
+        .and_then(|key| Ok(key.keys()?.next().is_none() && key.values()?.next().is_none()))
+        .unwrap_or(false);
+    if empty_lumen {
+        remove_tree(r"Software\Lumen");
+    }
+    for parent in parents {
+        let _ = fs::remove_dir(parent);
+    }
+}
+
+/// Collects Lumen-managed files before unregistering (since `CfUnregisterSyncRoot` strips placeholder tags from hydrated
+/// files), unregisters the sync root so `cldflt.sys` allows deletion, then deletes only those files and empty dirs.
+fn unregister_and_remove_placeholders(root: &Path) {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::CloudFilters::CfUnregisterSyncRoot;
+
+    let mut files = Vec::new();
+    collect_managed_files(root, true, &mut files);
+    let _ = unsafe { CfUnregisterSyncRoot(&HSTRING::from(root.as_os_str())) };
+    for file in files {
+        let _ = fs::remove_file(file);
+    }
+    remove_empty_dirs(root);
+}
+
+fn collect_managed_files(dir: &Path, is_root: bool, files: &mut Vec<PathBuf>) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::CloudFilters::{CfGetPlaceholderStateFromAttributeTag, CF_PLACEHOLDER_STATE_PLACEHOLDER};
+    use windows::Win32::Storage::FileSystem::{
+        FindClose, FindFirstFileW, FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, WIN32_FIND_DATAW,
+    };
+
+    let pattern: Vec<u16> = format!(r"{}\*", dir.display()).encode_utf16().chain(std::iter::once(0)).collect();
+    let mut data = WIN32_FIND_DATAW::default();
+    let Ok(handle) = (unsafe { FindFirstFileW(PCWSTR(pattern.as_ptr()), &mut data) }) else { return };
+    loop {
+        let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
+        let name = String::from_utf16_lossy(&data.cFileName[..len]);
+        if name != "." && name != ".." {
+            let path = dir.join(&name);
+            let is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+            if is_dir {
+                collect_managed_files(&path, false, files);
+            } else {
+                let state = unsafe { CfGetPlaceholderStateFromAttributeTag(data.dwFileAttributes, data.dwReserved0) };
+                let placeholder = state.contains(CF_PLACEHOLDER_STATE_PLACEHOLDER)
+                    || (data.dwFileAttributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_OFFLINE.0)) != 0
+                    || has_placeholder_info(&path);
+                let root_lnk = is_root && name.to_lowercase().ends_with(".lnk");
+                if placeholder || root_lnk {
+                    files.push(path);
+                }
+            }
+        }
+        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+            break;
+        }
+    }
+    let _ = unsafe { FindClose(handle) };
+}
+
+fn has_placeholder_info(path: &Path) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::CloudFilters::{CfGetPlaceholderInfo, CF_PLACEHOLDER_BASIC_INFO, CF_PLACEHOLDER_INFO_BASIC};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path.display().to_string().encode_utf16().chain(std::iter::once(0)).collect();
+    let Ok(handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let mut buf = vec![0u8; std::mem::size_of::<CF_PLACEHOLDER_BASIC_INFO>() + 4096];
+    let ok = unsafe { CfGetPlaceholderInfo(handle, CF_PLACEHOLDER_INFO_BASIC, buf.as_mut_ptr().cast(), buf.len() as u32, None) }.is_ok();
+    let _ = unsafe { CloseHandle(handle) };
+    ok
+}
+
+fn remove_empty_dirs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            remove_empty_dirs(&path);
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 fn remove_file_if_present(file: &Path) -> io::Result<()> {
@@ -451,5 +592,20 @@ mod tests {
     fn compares_paths_like_windows() {
         assert!(same_path(Path::new(r"C:\Apps\Lumen\"), Path::new("c:/apps/lumen")));
         assert!(!same_path(Path::new(r"C:\Apps\Lumen"), Path::new(r"C:\Apps\Lumen2")));
+    }
+
+    #[test]
+    fn explorer_cleanup_removes_shortcuts_and_empty_dirs_but_keeps_regular_files() {
+        let root = env::temp_dir().join(format!("lumen-explorer-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::create_dir_all(root.join("keep")).unwrap();
+        fs::write(root.join("Downloads.lnk"), b"lnk").unwrap();
+        fs::write(root.join("keep/mine.txt"), b"user data").unwrap();
+        unregister_and_remove_placeholders(&root);
+        assert!(!root.join("Downloads.lnk").exists());
+        assert!(!root.join("empty").exists());
+        assert!(root.join("keep/mine.txt").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 }
