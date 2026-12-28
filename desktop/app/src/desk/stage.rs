@@ -95,14 +95,16 @@ fn work(store: &Store, gpu: &Arc<Gpu>, mut quality: Quality, queue: &Receiver<Jo
     let mut result = Ok(());
     let mut waiting: Option<Job> = None;
     while let Some(mut job) = waiting.take().or_else(|| queue.recv().ok()) {
-        // Only the last of several places the pointer was sent to matters.
-        while let Job::Touch(Asked::At { .. }) = job {
+        // Coalesce queued pointer updates: keep only the newest absolute position and sum relative moves.
+        while matches!(job, Job::Touch(Asked::At { .. } | Asked::Move { .. })) {
             match queue.try_recv() {
-                Ok(next @ Job::Touch(Asked::At { .. })) => job = next,
-                Ok(next) => {
-                    waiting = Some(next);
-                    break;
-                }
+                Ok(next) => match coalesce(&mut job, next) {
+                    None => {}
+                    Some(other) => {
+                        waiting = Some(other);
+                        break;
+                    }
+                },
                 Err(_) => break,
             }
         }
@@ -139,4 +141,39 @@ fn begin(gpu: &Arc<Gpu>, item: crate::present::capture::Item, quality: Quality, 
     let picture = move |data, time| pictures.send(News::Picture(data, time)).is_ok();
     let gone = move || drop(over.send(News::Over("the screen went away".into())));
     Presenter::start(gpu, item, quality, picture, gone).map_err(|failure| format!("{}: {}", failure.message, failure.detail))
+}
+
+/// Folds `next` into `job` when both are the same kind of pointer update; otherwise returns `next` to run after.
+fn coalesce(job: &mut Job, next: Job) -> Option<Job> {
+    match (&mut *job, next) {
+        (current @ Job::Touch(Asked::At { .. }), next @ Job::Touch(Asked::At { .. })) => {
+            *current = next;
+            None
+        }
+        (Job::Touch(Asked::Move { dx, dy }), Job::Touch(Asked::Move { dx: nx, dy: ny })) => {
+            *dx += nx;
+            *dy += ny;
+            None
+        }
+        (_, other) => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_absolute_and_relative_pointer_jobs() {
+        let mut at = Job::Touch(Asked::At { x: 0.1, y: 0.2 });
+        assert!(coalesce(&mut at, Job::Touch(Asked::At { x: 0.8, y: 0.9 })).is_none());
+        assert!(matches!(at, Job::Touch(Asked::At { x, y }) if (x - 0.8).abs() < 1e-6 && (y - 0.9).abs() < 1e-6));
+
+        let mut mv = Job::Touch(Asked::Move { dx: 3.5, dy: -2.0 });
+        assert!(coalesce(&mut mv, Job::Touch(Asked::Move { dx: 1.5, dy: 5.0 })).is_none());
+        assert!(matches!(mv, Job::Touch(Asked::Move { dx, dy }) if (dx - 5.0).abs() < 1e-6 && (dy - 3.0).abs() < 1e-6));
+
+        assert!(coalesce(&mut mv, Job::Touch(Asked::At { x: 0.5, y: 0.5 })).is_some());
+        assert!(coalesce(&mut mv, Job::Keyframe).is_some());
+    }
 }

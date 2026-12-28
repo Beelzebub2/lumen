@@ -183,6 +183,11 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_deskPoint(_env: JNIEnv, _cla
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_deskMove(_env: JNIEnv, _class: JClass, dx: f32, dy: f32) {
+    ask(Ask::Touch(Remote::Move { dx, dy }));
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_deskScroll(_env: JNIEnv, _class: JClass, dx: f32, dy: f32) {
     ask(Ask::Touch(Remote::Scroll { dx, dy }));
 }

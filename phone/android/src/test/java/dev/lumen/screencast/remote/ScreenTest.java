@@ -168,4 +168,148 @@ public class ScreenTest {
         zoom.fit(1080, 1920, 1280, 1024);
         assertEquals(1, zoom.factor(), 0.0001);
     }
+
+    private TrackpadGestures newTrackpad(List<String> events, float[] moved, float[] scrolled) {
+        return new TrackpadGestures(new TrackpadGestures.Pad() {
+            @Override
+            public void move(float dx, float dy) {
+                moved[0] += dx;
+                moved[1] += dy;
+                if (events.isEmpty() || !events.get(events.size() - 1).equals("move")) events.add("move");
+            }
+
+            @Override
+            public void scroll(float dx, float dy) {
+                scrolled[0] += dx;
+                scrolled[1] += dy;
+                if (events.isEmpty() || !events.get(events.size() - 1).equals("scroll")) events.add("scroll");
+            }
+
+            @Override
+            public void button(String button, boolean down) {
+                events.add(button + (down ? " down" : " up"));
+            }
+
+            @Override
+            public void zoom(float factor, float x, float y, float dx, float dy) {
+                events.add("zoom " + (Math.round(factor * 100) / 100f) + " by " + Math.round(dx) + " " + Math.round(dy));
+            }
+
+            @Override
+            public void held() {
+                events.add("held");
+            }
+        }, 8);
+    }
+
+    @Test
+    public void trackpadOneFingerClicksDoubleClicksAndMovesRelatively() {
+        List<String> events = new ArrayList<>();
+        float[] moved = new float[2];
+        TrackpadGestures pad = newTrackpad(events, moved, new float[2]);
+
+        // Single tap and quick double tap.
+        pad.down(100, 100, 0);
+        pad.move(103, 102, 0, 20);
+        pad.up(80);
+        assertEquals(List.of("left down", "left up"), events);
+        events.clear();
+        pad.down(100, 100, 180);
+        pad.up(240);
+        assertEquals(List.of("left down", "left up"), events);
+
+        // Relative move with acceleration after slop is crossed.
+        events.clear();
+        pad.down(100, 100, 2_000);
+        for (int step = 1; step <= 6; step++) pad.move(100 + step * 10, 100, 0, 2_000 + step * 10);
+        pad.up(2_120);
+        assertEquals(List.of("move"), events);
+        assertTrue("expected accelerated relative move > 50, got " + moved[0], moved[0] > 50);
+    }
+
+    @Test
+    public void trackpadTapDragAndHoldDragReleaseCleanly() {
+        List<String> events = new ArrayList<>();
+        float[] moved = new float[2];
+        TrackpadGestures pad = newTrackpad(events, moved, new float[2]);
+
+        // Double-tap and drag.
+        pad.down(50, 50, 0);
+        pad.up(40);
+        pad.down(50, 50, 150);
+        pad.move(65, 50, 0, 180);
+        pad.move(90, 50, 0, 200);
+        pad.up(260);
+        assertEquals(List.of("left down", "left up", "left down", "move", "left up"), events);
+
+        // Hold drag released when a second finger lands.
+        events.clear();
+        pad.down(50, 50, 2_000);
+        pad.rested(2_000 + TrackpadGestures.HOLD_MS);
+        pad.move(70, 50, 0, 2_500);
+        pad.move(90, 50, 0, 2_520);
+        pad.fingers(2, 80, 50, 40);
+        pad.up(2_600);
+        assertEquals(List.of("left down", "held", "move", "left up"), events);
+
+        // Hold drag released on cancel.
+        events.clear();
+        pad.down(50, 50, 4_000);
+        pad.rested(4_000 + TrackpadGestures.HOLD_MS);
+        pad.cancel();
+        assertEquals(List.of("left down", "held", "left up"), events);
+    }
+
+    @Test
+    public void trackpadMultiFingerTapsScrollPinchAndPan() {
+        List<String> events = new ArrayList<>();
+        float[] scrolled = new float[2];
+        TrackpadGestures pad = newTrackpad(events, new float[2], scrolled);
+
+        // Two-finger tap -> right click.
+        pad.down(100, 100, 0);
+        pad.fingers(2, 120, 100, 60);
+        pad.fingers(1, 100, 100, 0);
+        pad.up(120);
+        assertEquals(List.of("right down", "right up"), events);
+
+        // Three-finger tap -> middle click.
+        events.clear();
+        pad.down(100, 100, 1_000);
+        pad.fingers(2, 120, 100, 60);
+        pad.fingers(3, 140, 100, 60);
+        pad.up(1_120);
+        assertEquals(List.of("middle down", "middle up"), events);
+
+        // Two-finger parallel scroll; lifting one finger does not move cursor.
+        events.clear();
+        pad.down(100, 100, 2_000);
+        pad.fingers(2, 120, 100, 60);
+        pad.move(120, 120, 60, 2_020);
+        pad.move(120, 172, 60, 2_040);
+        pad.fingers(1, 100, 172, 0);
+        pad.move(140, 172, 0, 2_060);
+        pad.up(2_080);
+        assertEquals(List.of("scroll"), events);
+        assertEquals(-2f, scrolled[1], 0.01f);
+
+        // Two-finger pinch zoom.
+        events.clear();
+        pad.down(100, 100, 3_000);
+        pad.fingers(2, 150, 100, 100);
+        pad.move(150, 100, 130, 3_020);
+        pad.move(160, 100, 195, 3_040);
+        pad.up(3_060);
+        assertEquals(List.of("zoom 1.5 by 10 0"), events);
+
+        // Three-finger viewport pan.
+        events.clear();
+        pad.down(100, 100, 4_000);
+        pad.fingers(2, 120, 100, 60);
+        pad.fingers(3, 140, 100, 60);
+        pad.move(160, 100, 60, 4_020);
+        pad.move(190, 120, 60, 4_040);
+        pad.up(4_060);
+        assertEquals(List.of("zoom 1.0 by 30 20"), events);
+    }
 }

@@ -62,6 +62,10 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         fingers.release();
     }
 
+    void setTrackpad(boolean on) {
+        fingers.setTrackpad(on);
+    }
+
     /** The keyboard covers this much from below: what was touched last stays in sight. */
     void cover(int height) {
         if (covered == height) return;
@@ -119,16 +123,27 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
     }
 
     /** Lies over the picture, reads the fingers on it, and is what the phone's keyboard writes into. */
-    private final class Fingers extends TypingView implements TouchGestures.Screen {
+    private final class Fingers extends TypingView implements TouchGestures.Screen, TrackpadGestures.Pad {
 
         private final float density = getResources().getDisplayMetrics().density;
         private final TouchGestures touch = new TouchGestures(this, 8);
+        private final TrackpadGestures pad = new TrackpadGestures(this, 8);
         private final PcKeys keys;
-        private final Runnable rest = () -> touch.rested(SystemClock.uptimeMillis());
+        private boolean trackpad;
+        private final Runnable rest = () -> {
+            long now = SystemClock.uptimeMillis();
+            if (trackpad) {
+                pad.rested(now);
+            } else {
+                touch.rested(now);
+            }
+        };
         /** Where on the PC's screen the finger was last. */
         private float lastX = 0.5f;
         private float lastY = 0.5f;
         private boolean moved;
+        private float moveX;
+        private float moveY;
         private float scrollX;
         private float scrollY;
         private boolean waiting;
@@ -139,10 +154,19 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             setContentDescription(context.getString(R.string.desk_picture));
         }
 
+        void setTrackpad(boolean on) {
+            if (trackpad == on) return;
+            release();
+            trackpad = on;
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             long now = event.getEventTime();
+            if (trackpad) {
+                return onTrackpadTouch(event, now);
+            }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     // Beside the picture there is nothing to touch.
@@ -179,6 +203,71 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             return true;
         }
 
+        private boolean onTrackpadTouch(MotionEvent event, long now) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    requestUnbufferedDispatch(event);
+                    pad.down(event.getX() / density, event.getY() / density, now);
+                    removeCallbacks(rest);
+                    postDelayed(rest, TrackpadGestures.HOLD_MS + 5);
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    removeCallbacks(rest);
+                    multi(event, -1, true, now);
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    multi(event, event.getActionIndex(), true, now);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (event.getPointerCount() > 1) removeCallbacks(rest);
+                    multi(event, -1, false, now);
+                    break;
+                case MotionEvent.ACTION_UP:
+                    removeCallbacks(rest);
+                    pad.up(now);
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    release();
+                    break;
+                default:
+            }
+            return true;
+        }
+
+        private void multi(MotionEvent event, int without, boolean changed, long now) {
+            float x = 0;
+            float y = 0;
+            float firstX = 0;
+            float firstY = 0;
+            float secondX = 0;
+            float secondY = 0;
+            int count = 0;
+            for (int finger = 0; finger < event.getPointerCount(); finger++) {
+                if (finger == without) continue;
+                float fx = event.getX(finger) / density;
+                float fy = event.getY(finger) / density;
+                if (count == 0) {
+                    firstX = fx;
+                    firstY = fy;
+                } else if (count == 1) {
+                    secondX = fx;
+                    secondY = fy;
+                }
+                x += fx;
+                y += fy;
+                count++;
+            }
+            if (count == 0) return;
+            x /= count;
+            y /= count;
+            float apart = count >= 2 ? (float) Math.hypot(secondX - firstX, secondY - firstY) : 0;
+            if (changed) {
+                pad.fingers(count, x, y, apart);
+            } else {
+                pad.move(x, y, apart, now);
+            }
+        }
+
         /** The first two fingers there are, without one that goes up. */
         private void two(MotionEvent event, boolean begins) {
             int without = event.getActionMasked() == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1;
@@ -203,6 +292,7 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         void release() {
             removeCallbacks(rest);
             touch.cancel();
+            pad.cancel();
             flush();
         }
 
@@ -216,8 +306,10 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         private void flush() {
             waiting = false;
             if (moved) Bridge.deskPoint(lastX, lastY);
+            if (moveX != 0 || moveY != 0) Bridge.deskMove(moveX, moveY);
             if (scrollX != 0 || scrollY != 0) Bridge.deskScroll(scrollX, scrollY);
             moved = false;
+            moveX = moveY = 0;
             scrollX = scrollY = 0;
         }
 
@@ -226,6 +318,13 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             lastX = Math.max(0, Math.min(1, zoom.x(x * density)));
             lastY = Math.max(0, Math.min(1, zoom.y(y * density)));
             moved = true;
+            soon();
+        }
+
+        @Override
+        public void move(float dx, float dy) {
+            moveX += dx;
+            moveY += dy;
             soon();
         }
 

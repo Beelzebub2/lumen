@@ -36,6 +36,8 @@ import org.json.JSONObject;
 public final class ScreenActivity extends Activity {
 
     private static final String PC = "pc";
+    private static final String PREFS = "desk_controls";
+    private static final String PREF_TRACKPAD = "trackpad";
     private static final long BAR_FOR_MS = 5_000;
     private static final PathInterpolator EASE = new PathInterpolator(0.05f, 0.7f, 0.1f, 1f);
 
@@ -54,12 +56,19 @@ public final class ScreenActivity extends Activity {
     private TextView title;
     private TextView status;
     private View screens;
+    private ImageButton inputButton;
+    private View modeOverlay;
+    private View trackpadOption;
+    private View touchOption;
+    private View trackpadDot;
+    private View touchDot;
     private View message;
     private TextView words;
     private View again;
     private JSONArray list = new JSONArray();
     private String current = "";
     private String state = "";
+    private boolean trackpad;
     /** The person turned the picture, which the PC's shape no longer decides then. */
     private boolean turned;
 
@@ -94,9 +103,11 @@ public final class ScreenActivity extends Activity {
         window.setNavigationBarColor(Color.TRANSPARENT);
         // The list of recent apps shows nothing of the PC.
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
+        trackpad = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_TRACKPAD, false);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         screen = new ScreenView(this, keys);
+        screen.setTrackpad(trackpad);
         root.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         message = message();
         root.addView(message, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
@@ -109,6 +120,9 @@ public final class ScreenActivity extends Activity {
         root.addView(handle, new FrameLayout.LayoutParams(look.dp(64), look.dp(36), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         bar = bar();
         root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        modeOverlay = modePicker();
+        modeOverlay.setVisibility(View.GONE);
+        root.addView(modeOverlay, new FrameLayout.LayoutParams(-1, -1));
         root.setOnApplyWindowInsetsListener(this::inset);
         setContentView(root);
         fullScreen();
@@ -167,7 +181,7 @@ public final class ScreenActivity extends Activity {
             again.setVisibility(over ? View.VISIBLE : View.GONE);
             words.setText(over ? why(about.getString("why")) : state.equals("waiting") ? R.string.desk_waiting : R.string.desk_connecting);
             screens.setVisibility(list.length() > 1 ? View.VISIBLE : View.GONE);
-            status.setText(!live ? "" : list.length() > 1 ? getString(R.string.desk_which, which() + 1, list.length()) : getString(R.string.desk_live));
+            updateStatus();
             if (over) screen.hideKeyboard();
             // It goes a while after the picture came, and comes back with bad news.
             if (over || live && !before) showBar(true);
@@ -255,6 +269,8 @@ public final class ScreenActivity extends Activity {
         screens = icon(R.drawable.ic_screens, R.string.desk_screens, view -> nextScreen());
         screens.setVisibility(View.GONE);
         bar.addView(screens);
+        inputButton = iconButton(trackpad ? R.drawable.ic_trackpad : R.drawable.ic_touch, R.string.desk_input, view -> showModePicker(true));
+        bar.addView(inputButton);
         bar.addView(icon(R.drawable.ic_turn, R.string.desk_turn, view -> {
             turned = true;
             turn(getResources().getConfiguration().orientation != Configuration.ORIENTATION_LANDSCAPE);
@@ -268,6 +284,10 @@ public final class ScreenActivity extends Activity {
     }
 
     private View icon(int drawable, int label, View.OnClickListener pressed) {
+        return iconButton(drawable, label, pressed);
+    }
+
+    private ImageButton iconButton(int drawable, int label, View.OnClickListener pressed) {
         ImageButton button = new ImageButton(this);
         button.setImageResource(drawable);
         button.setContentDescription(getString(label));
@@ -276,6 +296,128 @@ public final class ScreenActivity extends Activity {
         button.setOnClickListener(pressed);
         button.setLayoutParams(new LinearLayout.LayoutParams(look.dp(48), look.dp(48)));
         return button;
+    }
+
+    private void updateStatus() {
+        boolean live = state.equals("live");
+        status.setText(!live ? "" : list.length() > 1 ? getString(R.string.desk_which, which() + 1, list.length()) : getString(trackpad ? R.string.desk_live_trackpad : R.string.desk_live));
+    }
+
+    private void setMode(boolean useTrackpad) {
+        trackpad = useTrackpad;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_TRACKPAD, trackpad).apply();
+        screen.setTrackpad(trackpad);
+        inputButton.setImageResource(trackpad ? R.drawable.ic_trackpad : R.drawable.ic_touch);
+        inputButton.setContentDescription(getString(trackpad ? R.string.desk_mode_trackpad : R.string.desk_mode_touch));
+        inputButton.setTooltipText(getString(trackpad ? R.string.desk_mode_trackpad : R.string.desk_mode_touch));
+        updateModePicker();
+        updateStatus();
+        showModePicker(false);
+        showBar(true);
+    }
+
+    private void showModePicker(boolean open) {
+        if (open) {
+            root.removeCallbacks(hideBar);
+            updateModePicker();
+            modeOverlay.setVisibility(View.VISIBLE);
+        } else {
+            modeOverlay.setVisibility(View.GONE);
+            if (state.equals("live")) {
+                root.removeCallbacks(hideBar);
+                root.postDelayed(hideBar, BAR_FOR_MS);
+            }
+        }
+    }
+
+    private void updateModePicker() {
+        styleOption(trackpadOption, trackpadDot, trackpad);
+        styleOption(touchOption, touchDot, !trackpad);
+    }
+
+    private void styleOption(View row, View dot, boolean selected) {
+        GradientDrawable card = new GradientDrawable();
+        card.setCornerRadius(look.dp(14));
+        card.setColor(selected ? Look.RAISED : 0xFF13120F);
+        card.setStroke(look.dp(selected ? 2 : 1), selected ? Look.AMBER : Look.HAIRLINE);
+        row.setBackground(card);
+        row.setSelected(selected);
+
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(selected ? Look.AMBER : Color.TRANSPARENT);
+        ring.setStroke(look.dp(2), selected ? Look.AMBER : Look.MUTED);
+        dot.setBackground(ring);
+    }
+
+    private View modePicker() {
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(0x99000000);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(view -> showModePicker(false));
+
+        LinearLayout card = look.column();
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(look.dp(20));
+        bg.setColor(Look.SURFACE);
+        bg.setStroke(look.dp(1), Look.HAIRLINE);
+        card.setBackground(bg);
+        card.setPadding(look.dp(20), look.dp(16), look.dp(20), look.dp(20));
+        card.setClickable(true);
+
+        LinearLayout header = look.row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = look.text(getString(R.string.desk_input), 18, Look.TEXT);
+        heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(icon(R.drawable.ic_close, R.string.desk_close, view -> showModePicker(false)));
+        card.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        View[] trackpadBuilt = modeOption(R.string.desk_mode_trackpad, R.string.desk_mode_trackpad_detail, true);
+        trackpadOption = trackpadBuilt[0];
+        trackpadDot = trackpadBuilt[1];
+        LinearLayout.LayoutParams firstParams = new LinearLayout.LayoutParams(-1, -2);
+        firstParams.topMargin = look.dp(12);
+        card.addView(trackpadOption, firstParams);
+
+        View[] touchBuilt = modeOption(R.string.desk_mode_touch, R.string.desk_mode_touch_detail, false);
+        touchOption = touchBuilt[0];
+        touchDot = touchBuilt[1];
+        LinearLayout.LayoutParams secondParams = new LinearLayout.LayoutParams(-1, -2);
+        secondParams.topMargin = look.dp(10);
+        card.addView(touchOption, secondParams);
+
+        FrameLayout.LayoutParams centered = new FrameLayout.LayoutParams(look.dp(348), -2, Gravity.CENTER);
+        centered.leftMargin = look.dp(24);
+        centered.rightMargin = look.dp(24);
+        scrim.addView(card, centered);
+        updateModePicker();
+        return scrim;
+    }
+
+    private View[] modeOption(int titleRes, int detailRes, boolean useTrackpad) {
+        LinearLayout row = look.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(look.dp(14), look.dp(14), look.dp(14), look.dp(14));
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setOnClickListener(view -> setMode(useTrackpad));
+
+        View dot = new View(this);
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(look.dp(18), look.dp(18));
+        dotParams.rightMargin = look.dp(14);
+        row.addView(dot, dotParams);
+
+        LinearLayout texts = look.column();
+        TextView name = look.text(getString(titleRes), 15, Look.TEXT);
+        name.setTypeface(null, android.graphics.Typeface.BOLD);
+        TextView detail = look.text(getString(detailRes), 13, Look.MUTED);
+        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = look.dp(3);
+        texts.addView(name);
+        texts.addView(detail, detailParams);
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+        return new View[] { row, dot };
     }
 
     /** What is left of the bar while it is away. It slides along the edge, off whatever it covers on the PC. */
@@ -375,6 +517,10 @@ public final class ScreenActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        if (modeOverlay != null && modeOverlay.getVisibility() == View.VISIBLE) {
+            if (code == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) showModePicker(false);
+            return true;
+        }
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) keys.key(code == KeyEvent.KEYCODE_VOLUME_UP ? "volume-up" : "volume-down");
             return true;

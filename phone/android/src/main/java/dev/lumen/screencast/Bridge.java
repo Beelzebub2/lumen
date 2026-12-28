@@ -891,6 +891,9 @@ public final class Bridge {
     /** Puts the PC's pointer on this part of its screen: 0 to 1 from its left and from its top. */
     public static native void deskPoint(float x, float y);
 
+    /** Moves the PC's pointer by this many pixels relative to where it is now. */
+    public static native void deskMove(float dx, float dy);
+
     public static native void deskScroll(float dx, float dy);
 
     /** A key, a button or text for the PC, as the link writes it. */
