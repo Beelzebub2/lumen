@@ -76,6 +76,16 @@ pub fn set_sidebar_icon(clsid: &str, icon_location: &str, root_path: &Path) -> R
     Ok(())
 }
 
+/// Opens the phone's navigation pane namespace item directly (`shell:::{clsid}`),
+/// rather than navigating into the raw backing folder path.
+pub fn open_sidebar(clsid: &str) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(format!("shell:::{clsid}"))
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// Removes the phone's Explorer sidebar entry and tracking metadata.
 pub fn unpin_sidebar(phone_id: &str, clsid: &str) {
     remove_tree(&format!(r"{NAMESPACE_KEY}\{clsid}"));

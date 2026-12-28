@@ -40,7 +40,7 @@ pub fn safe_id_prefix(phone_id: &str) -> String {
 /// Stable 8-hex-char hash of the phone's shape, cameras, colors, and tablet flag.
 pub fn look_hash(outline: &Outline, is_tablet: bool) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"v1");
+    hasher.update(b"v2");
     for value in [outline.height, outline.corner, outline.round, outline.side, outline.ends] {
         hasher.update(value.to_bits().to_le_bytes());
     }
@@ -151,41 +151,70 @@ fn crop_to_aspect(img: &RgbaImage, target_aspect: f32) -> RgbaImage {
 
 fn render_size(size: u32, outline: &Outline, is_tablet: bool, cropped_wp: Option<&RgbaImage>) -> Vec<u8> {
     let s = size as f32;
-    let pad = (s * 0.04).max(0.5);
-    let body_w = 1.0 + 2.0 * outline.side;
-    let body_h = outline.height + 2.0 * outline.ends;
-    let extra_w = if !is_tablet && size >= 32 { 0.045 } else { 0.0 };
-    let unit = ((s - 2.0 * pad) / body_h).min((s - 2.0 * pad) / (body_w + extra_w));
-    let bw = body_w * unit;
-    let bh = body_h * unit;
-    let cx = s * 0.5;
-    let cy = s * 0.5;
-    let body_left = cx - bw * 0.5;
-    let body_top = cy - bh * 0.5;
-    let body_right = cx + bw * 0.5;
-    let rim = (s * 0.025).clamp(0.85, 3.5);
-    let side_px = (outline.side * unit).max(rim * 1.15);
-    let ends_px = (outline.ends * unit).max(rim * 1.15);
-    let sw = (bw - 2.0 * side_px).max(2.0);
-    let sh = (bh - 2.0 * ends_px).max(2.0);
+    let small = size <= 32;
+    let pad = if small { 0.0 } else { (s * 0.02).round() };
+    let body_w_u = 1.0 + 2.0 * outline.side;
+    let body_h_u = outline.height + 2.0 * outline.ends;
+    let eff_h_u = if small && !is_tablet { body_h_u.min(body_w_u * 1.78) } else { body_h_u };
+    let bh = (s - 2.0 * pad).floor();
+    let bw_raw = (bh * (body_w_u / eff_h_u)).min(s - 2.0 * pad - if !is_tablet && size >= 48 { s * 0.03 } else { 0.0 });
+    let mut bw = bw_raw.round().max(8.0);
+    if size.is_multiple_of(2) && !(bw as u32).is_multiple_of(2) {
+        bw += 1.0;
+    }
+    bw = bw.min(s);
+    let body_left = ((s - bw) * 0.5).floor();
+    let body_top = ((s - bh) * 0.5).floor();
+    let body_right = body_left + bw;
+    let cx = body_left + bw * 0.5;
+    let cy = body_top + bh * 0.5;
+    let (bezel_x, bezel_y, rim) = if size <= 24 {
+        (1.0, 1.0, 0.75)
+    } else if size <= 32 {
+        (1.0, 1.0, 0.85)
+    } else {
+        let unit = bw / body_w_u;
+        let rim = (s * 0.012).clamp(1.0, 2.8);
+        ((outline.side * unit).max(rim + 0.8).round(), (outline.ends * unit).max(rim + 0.8).round(), rim)
+    };
+    let sw = (bw - 2.0 * bezel_x).max(4.0);
+    let sh = (bh - 2.0 * bezel_y).max(6.0);
     let screen_left = cx - sw * 0.5;
     let screen_top = cy - sh * 0.5;
-    let body_r = (outline.round * unit).clamp(1.1, bw * 0.45);
-    let screen_r = (outline.corner * unit).min((body_r - rim * 0.5).max(0.4)).max(0.0);
+    let body_r = if size <= 24 {
+        (s * 0.085).clamp(1.2, 2.2)
+    } else {
+        (outline.round * (bw / body_w_u)).clamp(2.0, bw * 0.28)
+    };
+    let screen_r = (body_r - bezel_x * 0.65).max(0.5);
     let bezels = outline.ends > outline.side;
-    let draw_buttons = !is_tablet && size >= 32;
-    let draw_cameras = size >= 24;
-    let draw_speaker = bezels && size >= 48;
+    let draw_buttons = !is_tablet && size >= 48;
+    let draw_cameras = size >= 48;
+    let draw_speaker = bezels && size >= 64;
+    let unit = bw / body_w_u;
 
-    let wp_scaled = cropped_wp.map(|img| resize(img, sw.ceil().max(1.0) as u32, sh.ceil().max(1.0) as u32, FilterType::Triangle));
+    let wp_scaled = cropped_wp.map(|img| resize(img, sw.ceil().max(1.0) as u32, sh.ceil().max(1.0) as u32, FilterType::CatmullRom));
+    let (luma_lift, contrast) = wp_scaled.as_ref().map_or((0.0, 1.0), |img| {
+        let pixels = img.pixels();
+        let count = (img.width() * img.height()).max(1) as f32;
+        let sum: f32 = pixels
+            .map(|p| (0.299 * p.0[0] as f32 + 0.587 * p.0[1] as f32 + 0.114 * p.0[2] as f32) / 255.0)
+            .sum();
+        let avg = sum / count;
+        if avg < 0.30 {
+            (((0.30 - avg) * 0.45).clamp(0.0, 0.11) * 255.0, 1.08)
+        } else {
+            (0.0, 1.0)
+        }
+    });
 
-    let metal_hi = [0x9au8, 0x92, 0x84];
-    let metal_lo = [0x6eu8, 0x68, 0x5d];
-    let chassis = [0x0cu8, 0x0c, 0x0b];
-    let speaker_col = [0x36u8, 0x34, 0x2f];
+    let rim_hi = if size <= 24 { [0x38u8, 0x3b, 0x43] } else { [0x46u8, 0x49, 0x52] };
+    let rim_lo = if size <= 24 { [0x1bu8, 0x1d, 0x22] } else { [0x24u8, 0x26, 0x2c] };
+    let chassis = [0x0du8, 0x0e, 0x11];
+    let speaker_col = [0x2cu8, 0x2f, 0x36];
     let [c_top, c_mid, c_bot] = outline.colors.map(|c: Color32| [c.r(), c.g(), c.b()]);
 
-    let btn_w = (0.022 * unit).clamp(1.0, 3.2);
+    let btn_w = (0.022 * unit).clamp(1.0, 2.8);
     let btn_r = btn_w * 0.5;
     let btn_ranges = [(0.21f32, 0.33f32), (0.375f32, 0.445f32)];
     let sub = if size <= 32 { 4usize } else { 2usize };
@@ -215,7 +244,7 @@ fn render_size(size: u32, outline: &Outline, is_tablet: bool, cropped_wp: Option
                             let d = sd_rounded_box(px - (body_right + btn_w * 0.4), py - (y0 + y1) * 0.5, btn_w * 0.55, (y1 - y0) * 0.5, btn_r);
                             if d <= 0.0 {
                                 let t = ((py - body_top) / bh).clamp(0.0, 1.0);
-                                sample = Some(lerp_rgb(metal_hi, metal_lo, t));
+                                sample = Some(lerp_rgb(rim_hi, rim_lo, t));
                                 break;
                             }
                         }
@@ -228,7 +257,18 @@ fn render_size(size: u32, outline: &Outline, is_tablet: bool, cropped_wp: Option
                             let u = ((px - screen_left) / sw).clamp(0.0, 1.0);
                             let v = ((py - screen_top) / sh).clamp(0.0, 1.0);
                             let mut rgb = match &wp_scaled {
-                                Some(img) => sample_bilinear(img, u, v),
+                                Some(img) => {
+                                    let raw = sample_bilinear(img, u, v);
+                                    if luma_lift > 0.0 {
+                                        [
+                                            ((raw[0] - 128.0) * contrast + 128.0 + luma_lift).clamp(0.0, 255.0),
+                                            ((raw[1] - 128.0) * contrast + 128.0 + luma_lift).clamp(0.0, 255.0),
+                                            ((raw[2] - 128.0) * contrast + 128.0 + luma_lift).clamp(0.0, 255.0),
+                                        ]
+                                    } else {
+                                        raw
+                                    }
+                                }
                                 None => {
                                     let at = (v * 0.8 + u * 0.2).clamp(0.0, 1.0) * 2.0;
                                     if at < 1.0 {
@@ -238,6 +278,12 @@ fn render_size(size: u32, outline: &Outline, is_tablet: bool, cropped_wp: Option
                                     }
                                 }
                             };
+                            let sheen = (1.0 - v / 0.14).max(0.0).powi(2) * 14.0;
+                            if sheen > 0.0 {
+                                rgb[0] = (rgb[0] + sheen).min(255.0);
+                                rgb[1] = (rgb[1] + sheen).min(255.0);
+                                rgb[2] = (rgb[2] + sheen).min(255.0);
+                            }
 
                             if draw_cameras {
                                 for cam in &outline.cameras {
@@ -269,7 +315,7 @@ fn render_size(size: u32, outline: &Outline, is_tablet: bool, cropped_wp: Option
                             sample = Some(rgb);
                         } else if d_body > -rim {
                             let t = (((px - body_left) / bw) * 0.35 + ((py - body_top) / bh) * 0.65).clamp(0.0, 1.0);
-                            sample = Some(lerp_rgb(metal_hi, metal_lo, t));
+                            sample = Some(lerp_rgb(rim_hi, rim_lo, t));
                         } else {
                             let mut rgb = [chassis[0] as f32, chassis[1] as f32, chassis[2] as f32];
                             if draw_speaker {

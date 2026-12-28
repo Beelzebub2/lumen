@@ -25,6 +25,10 @@ impl Explorer {
         None
     }
 
+    pub fn open(&self, _phone_id: &str) -> Result<(), String> {
+        Err("File Explorer integration is Windows-only".into())
+    }
+
     pub fn refresh(&self, _phone_id: &str) {}
 
     pub fn shutdown(&self) {}

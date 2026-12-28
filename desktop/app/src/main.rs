@@ -562,10 +562,8 @@ impl App {
                     });
                 }
                 Request::OpenExplorer(phone) => {
-                    if let Some(path) = self.shared.explorer.path(&phone) {
-                        if let Err(error) = system::open_file(&path) {
-                            log::warn!("Could not open File Explorer: {error}");
-                        }
+                    if let Err(error) = self.shared.explorer.open(&phone) {
+                        log::warn!("Could not open File Explorer: {error}");
                     }
                 }
                 Request::OpenPage(phone, url) => {
