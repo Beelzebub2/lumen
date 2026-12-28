@@ -14,7 +14,7 @@ use windows::core::{
     implement, Array, IInspectable, IUnknown, Interface, Ref, Result as WinResult, GUID, HSTRING,
 };
 use windows::Foundation::{
-    DateTime, IPropertyValue, IPropertyValue_Impl, IReference, IReference_Impl, Point,
+    DateTime, IPropertyValue, IPropertyValue_Impl, IReference, Point,
     PropertyType, Rect, Size, TimeSpan, TypedEventHandler, Uri,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
@@ -337,13 +337,74 @@ fn is_light_theme() -> bool {
         .is_ok_and(|v| v == 1)
 }
 
-#[implement(IReference<Color>, IPropertyValue)]
+// WinRT Metadata-Based Marshaling expects the closed generic name `IReference`1<Windows.UI.Color>`,
+// whereas `windows 0.62` sets `IReference<T>::NAME` to the unparameterized `"Windows.Foundation.IReference"`.
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct IColorReference(IUnknown);
+
+unsafe impl Interface for IColorReference {
+    type Vtable = IColorReference_Vtbl;
+    const IID: GUID = <IReference<Color> as Interface>::IID;
+}
+
+impl windows::core::RuntimeName for IColorReference {
+    const NAME: &'static str = "Windows.Foundation.IReference`1<Windows.UI.Color>";
+}
+
+#[allow(non_camel_case_types, non_snake_case)]
+trait IColorReference_Impl: IPropertyValue_Impl {
+    fn Value(&self) -> WinResult<Color>;
+}
+
+#[repr(C)]
+#[allow(non_camel_case_types, non_snake_case)]
+struct IColorReference_Vtbl {
+    base__: windows::core::IInspectable_Vtbl,
+    Value: unsafe extern "system" fn(*mut core::ffi::c_void, *mut Color) -> windows::core::HRESULT,
+}
+
+impl IColorReference_Vtbl {
+    const fn new<Identity: IColorReference_Impl, const OFFSET: isize>() -> Self {
+        #[allow(non_snake_case)]
+        unsafe extern "system" fn Value<Identity: IColorReference_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut Color,
+        ) -> windows::core::HRESULT {
+            unsafe {
+                let this: &Identity = &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IColorReference_Impl::Value(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows::core::HRESULT(0)
+                    }
+                    Err(err) => err.into(),
+                }
+            }
+        }
+        Self {
+            base__: windows::core::IInspectable_Vtbl::new::<Identity, IColorReference, OFFSET>(),
+            Value: Value::<Identity, OFFSET>,
+        }
+    }
+
+    fn matches(iid: &GUID) -> bool {
+        iid == &<IColorReference as Interface>::IID
+    }
+}
+
+#[implement(IColorReference, IPropertyValue)]
 struct ColorRef(Color);
 
-impl IReference_Impl<Color> for ColorRef_Impl {
+impl IColorReference_Impl for ColorRef_Impl {
     fn Value(&self) -> WinResult<Color> {
         Ok(self.0)
     }
+}
+
+fn box_color(color: Color) -> WinResult<IReference<Color>> {
+    let iface: IColorReference = ColorRef(color).into();
+    iface.cast()
 }
 
 impl IPropertyValue_Impl for ColorRef_Impl {
@@ -693,8 +754,7 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
                 } else {
                     Color { A: 255, R: 245, G: 158, B: 11 }
                 };
-                let color_ref: IReference<Color> = ColorRef(bar_color).into();
-                quota.SetQuotaUsedColor(&color_ref)?;
+                quota.SetQuotaUsedColor(&box_color(bar_color)?)?;
                 ui.SetQuotaUI(&quota)?;
             }
         }
@@ -1017,6 +1077,42 @@ mod tests {
                 Color { A: 255, R: 220, G: 38, B: 38 }
             );
             let _ = std::fs::remove_dir_all(&tmp);
+        }
+        if ro.is_ok() {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    #[test]
+    fn color_ref_reports_closed_runtime_name_and_marshals() {
+        use windows::Win32::System::Com::Marshal::{CoMarshalInterface, CoReleaseMarshalData};
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows::Win32::System::Com::{MSHCTX_LOCAL, MSHLFLAGS_NORMAL, STREAM_SEEK_SET};
+
+        let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        {
+            let color_ref = box_color(Color { A: 255, R: 245, G: 158, B: 11 }).expect("box color");
+            let inspectable: IInspectable = color_ref.cast().expect("IInspectable");
+            assert_eq!(
+                inspectable.GetRuntimeClassName().expect("GetRuntimeClassName").to_string_lossy(),
+                "Windows.Foundation.IReference`1<Windows.UI.Color>"
+            );
+            assert_eq!(color_ref.Value().expect("Value"), Color { A: 255, R: 245, G: 158, B: 11 });
+
+            let stream = unsafe { CreateStreamOnHGlobal(Default::default(), true) }.expect("CreateStreamOnHGlobal");
+            unsafe {
+                CoMarshalInterface(
+                    &stream,
+                    &<IReference<Color> as Interface>::IID,
+                    &color_ref,
+                    MSHCTX_LOCAL.0 as u32,
+                    None,
+                    MSHLFLAGS_NORMAL.0 as u32,
+                )
+            }
+            .expect("CoMarshalInterface(MSHCTX_LOCAL) for IReference<Color>");
+            let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
+            let _ = unsafe { CoReleaseMarshalData(&stream) };
         }
         if ro.is_ok() {
             unsafe { RoUninitialize() };
