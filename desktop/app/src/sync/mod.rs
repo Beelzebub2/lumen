@@ -854,6 +854,9 @@ impl Hub {
             // It was on its way when the person turned it off.
             return;
         }
+        if is_duplicate_plain(&self.history, &entry) {
+            return;
+        }
         self.history.retain(|known| !known.is(&entry.phone, &entry.notification.key));
         let known = self.live.iter().position(|known| known.is(&entry.phone, &entry.notification.key));
         match kind {
@@ -1658,4 +1661,35 @@ mod tests {
         state.record_outgoing(now, old, 42);
         assert_eq!(state.targets_for_pending(now + PENDING_CLIP_TTL, &with_p3), None);
     }
+
+    #[test]
+    fn silent_unchanged_plain_repost_is_suppressed() {
+        let mut history = VecDeque::new();
+        let entry = Entry { phone: "p1".into(), notification: notification(), arts: Arts::default() };
+        history.push_front(entry.clone());
+
+        let mut silent_same = entry.clone();
+        silent_same.notification.silent = true;
+        assert!(is_duplicate_plain(&history, &silent_same));
+
+        let mut silent_new = entry.clone();
+        silent_new.notification.silent = true;
+        silent_new.notification.text = "Actually at 1:30?".into();
+        assert!(!is_duplicate_plain(&history, &silent_new));
+
+        let mut loud_same = entry;
+        loud_same.notification.silent = false;
+        assert!(!is_duplicate_plain(&history, &loud_same));
+    }
+}
+
+/// Skips silent plain re-posts that carry the exact same title and text as the notification already listed.
+fn is_duplicate_plain(history: &VecDeque<Entry>, entry: &Entry) -> bool {
+    entry.notification.kind == Kind::Plain
+        && entry.notification.silent
+        && history.iter().any(|known| {
+            known.is(&entry.phone, &entry.notification.key)
+                && known.notification.title == entry.notification.title
+                && known.notification.text == entry.notification.text
+        })
 }
