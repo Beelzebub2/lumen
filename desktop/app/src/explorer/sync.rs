@@ -474,11 +474,9 @@ impl Explorer {
                     if self.register_shell && mounted.display_name != phone.name && !phone.name.trim().is_empty() {
                         mounted.display_name = phone.name.clone();
                         if mounted.sync_root_id.is_some() {
-                            let (bytes, _) = phone_clsid(&phone.id);
                             let _ = status_ui::register_packaged_sync_root(
                                 &phone,
                                 &mounted.root,
-                                guid_from_bytes(bytes),
                                 &phone.name,
                                 &mounted.icon_location,
                             );
@@ -515,8 +513,7 @@ impl Explorer {
         }
         for (phone, clsid, sync_root_id, display_name, icon_loc, root) in icon_updates {
             if sync_root_id.is_some() {
-                let (bytes, _) = phone_clsid(&phone.id);
-                if let Err(error) = status_ui::register_packaged_sync_root(&phone, &root, guid_from_bytes(bytes), &display_name, &icon_loc) {
+                if let Err(error) = status_ui::register_packaged_sync_root(&phone, &root, &display_name, &icon_loc) {
                     log::debug!("Could not refresh packaged Explorer icon for {clsid}: {error}");
                 }
                 shell::notify_shell_item(&root);
@@ -687,8 +684,7 @@ impl Explorer {
         };
         if let Some((spec, clsid, sync_root_id, display_name, loc, root)) = update {
             if sync_root_id.is_some() {
-                let (bytes, _) = phone_clsid(&spec.id);
-                if let Err(error) = status_ui::register_packaged_sync_root(&spec, &root, guid_from_bytes(bytes), &display_name, &loc) {
+                if let Err(error) = status_ui::register_packaged_sync_root(&spec, &root, &display_name, &loc) {
                     log::debug!("Could not refresh packaged Explorer wallpaper icon for {clsid}: {error}");
                 }
                 shell::notify_shell_item(&root);
@@ -725,7 +721,7 @@ impl Explorer {
                     let _ = unsafe { CfUnregisterSyncRoot(&root_h) };
                 }
             }
-            match status_ui::register_packaged_sync_root(phone, &root, provider_id, display, &icon_location) {
+            match status_ui::register_packaged_sync_root(phone, &root, display, &icon_location) {
                 Ok(id) => {
                     log::info!("Registered packaged Explorer sync root {id} for {}", phone.name);
                     sync_root_id = Some(id);
@@ -857,8 +853,8 @@ impl Explorer {
 }
 
 fn default_base_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LUMEN_DATA_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("explorer");
+    if let Some(dir) = store::configured_data_dir() {
+        return dir.join("explorer");
     }
     std::env::var_os("USERPROFILE")
         .map(PathBuf::from)

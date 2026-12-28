@@ -958,6 +958,7 @@ fn tip(linked: usize, speakers: usize, notifications: usize, seen: bool) -> Stri
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,str0m=warn,mdns_sd=warn")).init();
+    store::init_data_dir_from_args();
     let background = std::env::args().any(|arg| arg == "--background");
     let Some(_only) = instance::claim(!background) else { return };
     system::prepare();

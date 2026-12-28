@@ -93,7 +93,6 @@ pub fn current_user_sid() -> Result<String, String> {
 pub fn register_packaged_sync_root(
     phone: &PhoneSpec,
     root: &Path,
-    provider_id: GUID,
     display_name: &str,
     icon_location: &str,
 ) -> Result<String, String> {
@@ -112,13 +111,15 @@ pub fn register_packaged_sync_root(
     info.SetHydrationPolicyModifier(StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed)
         .map_err(|e| e.to_string())?;
     info.SetPopulationPolicy(StorageProviderPopulationPolicy::Full).map_err(|e| e.to_string())?;
-    info.SetInSyncPolicy(StorageProviderInSyncPolicy::Default).map_err(|e| e.to_string())?;
+    info.SetInSyncPolicy(
+        StorageProviderInSyncPolicy::FileCreationTime | StorageProviderInSyncPolicy::FileLastWriteTime,
+    )
+    .map_err(|e| e.to_string())?;
     info.SetHardlinkPolicy(StorageProviderHardlinkPolicy::None).map_err(|e| e.to_string())?;
     info.SetShowSiblingsAsGroup(false).map_err(|e| e.to_string())?;
     info.SetVersion(&HSTRING::from(env!("CARGO_PKG_VERSION"))).map_err(|e| e.to_string())?;
     info.SetAllowPinning(true).map_err(|e| e.to_string())?;
     info.SetProtectionMode(StorageProviderProtectionMode::Personal).map_err(|e| e.to_string())?;
-    info.SetProviderId(provider_id).map_err(|e| e.to_string())?;
     let context = CryptographicBuffer::CreateFromByteArray(phone.id.as_bytes()).map_err(|e| e.to_string())?;
     info.SetContext(&context).map_err(|e| e.to_string())?;
     StorageProviderSyncRootManager::Register(&info).map_err(|e| format!("StorageProviderSyncRootManager::Register: {e}"))?;
@@ -290,6 +291,31 @@ impl StatusRegistry {
     }
 }
 
+fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.display().to_string();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut uri = String::from("file:///");
+    for ch in stripped.chars() {
+        match ch {
+            '\\' => uri.push('/'),
+            ' ' => uri.push_str("%20"),
+            '%' => uri.push_str("%25"),
+            '#' => uri.push_str("%23"),
+            '?' => uri.push_str("%3F"),
+            _ => uri.push(ch),
+        }
+    }
+    uri
+}
+
+fn asset_uri(file_name: &str) -> String {
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("Assets")))
+        .unwrap_or_else(|| std::path::PathBuf::from("Assets"));
+    path_to_file_uri(&dir.join(file_name))
+}
+
 #[implement(IStorageProviderUICommand)]
 struct UiCommand {
     label: String,
@@ -318,6 +344,7 @@ impl IStorageProviderUICommand_Impl for UiCommand_Impl {
     }
 
     fn Invoke(&self) -> WinResult<()> {
+        log::info!("Explorer Status UI command invoked: label={:?} action={:?}", self.label, self.action);
         (self.on_action)(self.action.clone());
         Ok(())
     }
@@ -354,11 +381,16 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         let snap = self.state.registry.snapshot(phone_id);
         let ui = StorageProviderStatusUI::new()?;
 
+        let linked_icon = asset_uri("status-linked.svg");
+        let warning_icon = asset_uri("status-warning.svg");
+        let offline_icon = asset_uri("status-offline.svg");
+        let open_icon = asset_uri("icon-open.svg");
+
         let (state, label, icon_uri, status_cmd_label, status_cmd_desc, status_action) = if snap.online && snap.storage {
             (
                 StorageProviderState::InSync,
                 "Linked",
-                "ms-appx:///Assets/status-linked.svg",
+                linked_icon.as_str(),
                 format!("{} · Linked", snap.name),
                 "Open Lumen to manage this phone",
                 ExplorerAction::OpenLumen(phone_id.clone()),
@@ -367,7 +399,7 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
             (
                 StorageProviderState::Warning,
                 "Storage off",
-                "ms-appx:///Assets/status-warning.svg",
+                warning_icon.as_str(),
                 "Phone storage access is off".to_string(),
                 "Allow storage access on your phone to browse files",
                 ExplorerAction::OpenLumen(phone_id.clone()),
@@ -376,13 +408,14 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
             (
                 StorageProviderState::Offline,
                 "Offline",
-                "ms-appx:///Assets/status-offline.svg",
+                offline_icon.as_str(),
                 format!("{} is offline", snap.name),
                 "Look for your phone on the local network",
                 ExplorerAction::Reconnect(phone_id.clone()),
             )
         };
 
+        log::info!("Explorer GetStatusUI: phone_id={phone_id} state={state:?} label={label} icon={icon_uri}");
         ui.SetProviderState(state)?;
         ui.SetProviderStateLabel(&HSTRING::from(label))?;
         ui.SetProviderStateIcon(&Uri::CreateUri(&HSTRING::from(icon_uri))?)?;
@@ -420,14 +453,14 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
             self.make_command(
                 "Refresh",
                 "Refresh this phone's folder listing",
-                "ms-appx:///Assets/status-linked.svg",
+                &linked_icon,
                 ExplorerAction::Refresh(phone_id.clone()),
             )
         } else {
             self.make_command(
                 "Reconnect",
                 "Search for your phone on the network",
-                "ms-appx:///Assets/status-offline.svg",
+                &offline_icon,
                 ExplorerAction::Reconnect(phone_id.clone()),
             )
         };
@@ -437,7 +470,7 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         let primary = self.make_command(
             "Open Lumen",
             "Open Lumen on the Files page",
-            "ms-appx:///Assets/icon-open.svg",
+            &open_icon,
             ExplorerAction::OpenLumen(phone_id.clone()),
         );
         ui.SetProviderPrimaryCommand(&primary)?;
@@ -469,6 +502,7 @@ impl IStorageProviderStatusUISourceFactory_Impl for StatusUISourceFactory_Impl {
     fn GetStatusUISource(&self, sync_root_id: &HSTRING) -> WinResult<IStorageProviderStatusUISource> {
         let raw = sync_root_id.to_string_lossy();
         let phone_id = parse_phone_id_from_sync_root_id(&raw).unwrap_or(&raw).to_string();
+        log::info!("Explorer GetStatusUISource: sync_root_id={raw} phone_id={phone_id}");
         Ok(self.registry.register_source(phone_id))
     }
 }
@@ -495,6 +529,8 @@ impl IClassFactory_Impl for StatusUIClassFactory_Impl {
         let factory: IStorageProviderStatusUISourceFactory =
             StatusUISourceFactory { registry: Arc::clone(&self.registry) }.into();
         let hr = unsafe { factory.query(riid, ppvobject) };
+        let iid = if riid.is_null() { GUID::zeroed() } else { unsafe { *riid } };
+        log::info!("Explorer StatusUIClassFactory::CreateInstance: riid={iid:?} hr={hr:?}");
         hr.ok()
     }
 
@@ -615,6 +651,7 @@ mod tests {
             let ui = source.GetStatusUI().expect("status UI");
             assert_eq!(ui.ProviderState().unwrap(), StorageProviderState::InSync);
             assert_eq!(ui.ProviderStateLabel().unwrap().to_string_lossy(), "Linked");
+            assert!(ui.ProviderStateIcon().unwrap().AbsoluteUri().unwrap().to_string_lossy().starts_with("file:///"));
             let quota = ui.QuotaUI().unwrap();
             assert_eq!(quota.QuotaUsedLabel().unwrap().to_string_lossy(), "128.0 GB used of 512.0 GB (25.0%)");
             ui.SyncStatusCommand().unwrap().Invoke().unwrap();
@@ -633,5 +670,17 @@ mod tests {
         if ro.is_ok() {
             unsafe { RoUninitialize() };
         }
+    }
+
+    #[test]
+    fn path_to_file_uri_encodes_windows_paths() {
+        assert_eq!(
+            path_to_file_uri(Path::new(r"D:\AI\My Dir\Assets\status-linked.svg")),
+            "file:///D:/AI/My%20Dir/Assets/status-linked.svg"
+        );
+        assert_eq!(
+            path_to_file_uri(Path::new(r"\\?\C:\foo\a.svg")),
+            "file:///C:/foo/a.svg"
+        );
     }
 }
