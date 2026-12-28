@@ -2349,6 +2349,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -3374,6 +3375,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "windows",
+ "windows-collections 0.3.2",
  "windows-core 0.62.2",
  "windows-registry",
  "winit",
@@ -3389,6 +3391,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "egui_glow",
+ "epaint",
  "glutin",
  "glutin-winit",
  "log",
@@ -6292,6 +6295,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -6307,6 +6311,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.2",
+ "png",
  "vello_common",
 ]
 

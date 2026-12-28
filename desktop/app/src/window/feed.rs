@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use egui::{pos2, vec2, Color32, CornerRadius, FontId, Id, Rect, Role, Sense, TextureId, Ui, WidgetInfo};
+use egui::{pos2, vec2, Color32, CornerRadius, FontId, Id, Rect, Role, Sense, Stroke, TextureId, Ui, WidgetInfo};
 
 use super::Request;
 use crate::sync::Item;
@@ -73,27 +73,47 @@ fn one(ui: &mut Ui, page: &Page, card: &mut Card, item: &Item, phone: Option<Str
     let title = lay(ui, title, theme::semibold(14.5), TEXT, 1);
     let text = lay(ui, text, theme::regular(13.0), MUTED, 2);
     let words = source.size().y + 3.0 + title.size().y + if text.text().is_empty() { 0.0 } else { 2.0 + text.size().y };
-    let rect = card.row(ui, (words + 28.0).max(ICON + 28.0));
+    let picture_size = item.picture.as_ref().map(|picture| {
+        let pic_w = width.clamp(48.0, 280.0);
+        let size = picture.size();
+        (pic_w, (pic_w * size.y / size.x).clamp(48.0, 180.0))
+    });
+    let content = words + picture_size.map_or(0.0, |(_, h)| 10.0 + h);
+    let rect = card.row(ui, (content + 28.0).max(ICON + 28.0));
     let id = Id::unique(("notification", &item.phone, &item.key));
     ui.interact(rect, id, Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
 
     let tile = Rect::from_min_size(rect.min + vec2(SIDE - 2.0, 14.0), vec2(ICON, ICON));
-    match icon(ui, item) {
-        Some(picture) => {
+    match (&item.avatar, icon(ui, item)) {
+        (Some(avatar), app_icon) => {
+            avatar.paint(ui.painter(), tile, tile.width() / 2.0, Color32::WHITE);
+            if let Some(app_icon) = app_icon {
+                let side = (ICON * 0.44).round();
+                let badge = Rect::from_min_size(tile.max - vec2(side - 3.0, side - 3.0), vec2(side, side));
+                ui.painter().circle_filled(badge.center(), side / 2.0 + 2.0, surface());
+                ui.painter().image(app_icon, badge, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+        (None, Some(picture)) => {
             ui.painter().image(picture, tile, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
-        None => {
+        (None, None) => {
             ui.painter().rect_filled(tile, CornerRadius::same(14), high());
             let letter = item.app_name.chars().next().unwrap_or('?').to_uppercase().to_string();
             ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, letter, theme::semibold(16.0), MUTED);
         }
     }
 
-    let mut y = rect.center().y - words / 2.0;
+    let mut y = if picture_size.is_some() { rect.min.y + 14.0 } else { rect.center().y - words / 2.0 };
     for (galley, after) in [(source, 3.0), (title, 2.0), (text, 0.0)] {
         let tall = galley.size().y;
         ui.painter().galley(pos2(left, y), galley, TEXT);
         y += tall + after;
+    }
+    if let (Some(picture), Some((pic_w, pic_h))) = (&item.picture, picture_size) {
+        let place = Rect::from_min_size(pos2(left, y + 10.0), vec2(pic_w, pic_h));
+        picture.paint(ui.painter(), place, 10.0, Color32::WHITE);
+        ui.painter().rect_stroke(place, CornerRadius::same(10), Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
     }
 
     let button = Rect::from_min_size(pos2(rect.max.x - 10.0 - BUTTON, rect.min.y + 10.0), vec2(BUTTON, BUTTON));
@@ -147,7 +167,36 @@ mod tests {
             text: text.into(),
             time: 0,
             icon: None,
+            avatar: None,
+            picture: None,
         }
+    }
+
+    #[test]
+    fn a_feed_row_with_picture_grows_to_fit_it() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(160, 90, image::Rgba([20, 130, 210, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let art = crate::notes::art::Art::read(&png.into_inner()).unwrap();
+        let plain = item("Ana", "📷 Photo");
+        let photo = Item { avatar: Some(art.clone()), picture: Some(art), ..plain.clone() };
+        let row_height = |entry: &Item| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let mut height = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let page = Page { left: 0.0, width: 520.0, sizes: crate::ui::form::Sizes::MOUSE };
+                let mut card = Card::begin(ui, &page);
+                let top = ui.cursor().min.y;
+                one(ui, &page, &mut card, entry, None, 0);
+                height = ui.cursor().min.y - top;
+                card.end(ui);
+            })
+            .textures_delta
+            .clear();
+            height
+        };
+        let (h_plain, h_photo) = (row_height(&plain), row_height(&photo));
+        assert!(h_photo > h_plain + 100.0, "{h_plain} vs {h_photo}");
     }
 
     #[test]
