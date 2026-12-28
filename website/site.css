@@ -1,4 +1,4 @@
-/* Lumen's website. The same warm dark palette and type as the apps. */
+/* PhoneDeskSync's dark product site. */
 @font-face {
   font-family: "Geist";
   src: url("/assets/geist.woff2") format("woff2");
@@ -7,7 +7,7 @@
 }
 
 :root {
-  --bg: #0e0d0b;
+  --bg: #0e0e10;
   --well: #0a0908;
   --surface: #171613;
   --raised: #201e1a;
@@ -117,7 +117,10 @@ ul, ol { list-style: none; }
 
 /* ---------- Hero ---------- */
 .hero { padding: clamp(40px, 6vw, 76px) 0 clamp(72px, 9vw, 128px); overflow: clip; }
-.hero-copy { display: grid; grid-template-columns: 1.15fr 1fr; align-items: end; gap: 32px 56px; }
+.hero-copy { display: grid; grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr); align-items: center; gap: 32px 48px; }
+.brand-kicker { color: var(--amber); font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+.hero-intro .lede { margin-top: 20px; }
+.brand-banner { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--r-panel); }
 .hero h1 { font-size: clamp(48px, 7.4vw, 96px); line-height: 0.98; letter-spacing: -0.055em; }
 .lede { color: var(--muted); font-size: clamp(17px, 1.5vw, 19px); max-width: 48ch; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
@@ -366,7 +369,7 @@ kbd { display: inline-block; min-width: 1.9em; padding: 0 0.45em; border: 1px so
   .back-row-flip .back-shot { order: 0; }
   .get-grid { align-items: start; }
 
-  /* The scene loses Lumen's own window; the phone and its window get larger. */
+  /* The scene loses PhoneDeskSync's own window; the phone and its window get larger. */
   .monitor { aspect-ratio: auto; height: 118cqw; max-height: 640px; border-radius: 18px; }
   .scene-app { display: none; }
   .viewer { left: 5%; top: 5%; width: min(50%, 290px); }

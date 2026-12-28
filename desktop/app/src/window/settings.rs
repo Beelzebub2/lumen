@@ -107,7 +107,7 @@ impl Pages {
         }
         if view.feed.is_empty() {
             let detail = match (view.history, settings.phones.is_empty()) {
-                (1.., _) => "The ones Lumen has must not show now: you muted their apps, or this PC is shown on a phone.",
+                (1.., _) => "The ones PhoneDeskSync has must not show now: you muted their apps, or this PC is shown on a phone.",
                 (_, true) => "Add a phone, and its notifications show up here.",
                 _ => "Your phones' notifications show up here.",
             };
@@ -120,12 +120,12 @@ impl Pages {
             };
             feed::list(ui, page, view.feed.iter(), name, requests);
         }
-        page.note(ui, "Kept in memory only, and forgotten when Lumen quits.", FAINT);
+        page.note(ui, "Kept in memory only, and forgotten when PhoneDeskSync quits.", FAINT);
     }
 
     fn notification_options(&self, ui: &mut Ui, page: &Page, view: &View, settings: &Settings, requests: &mut Vec<Request>) {
         let mut card = Card::begin(ui, page);
-        let detail = "The phone sends them only while this is on, and only for apps it allows in its own Lumen settings.";
+        let detail = "The phone sends them only while this is on, and only for apps it allows in its own PhoneDeskSync settings.";
         if let Some(on) = card.icon(&icons::BELL, settings.notifications).switch(ui, "notifications", "Show phone notifications", detail, settings.notifications, settings.link) {
             self.change(requests, |settings| settings.notifications = on);
         }
@@ -146,7 +146,7 @@ impl Pages {
         if let Some(value) = card.icon(&icons::PICTURE, false).switch(ui, "pictures", "Pictures", pictures, shown, on && settings.notification_text) {
             self.change(requests, |settings| settings.notification_pictures = value);
         }
-        let live = format!("Listed at Lumen's icon in the {}, with their buttons and how far along they are.", system::TRAY);
+        let live = format!("Listed at PhoneDeskSync's icon in the {}, with their buttons and how far along they are.", system::TRAY);
         if let Some(value) = card.icon(&icons::DOWNLOAD, false).switch(ui, "live", "Downloads, timers and directions", &live, settings.notification_live, on) {
             self.change(requests, |settings| settings.notification_live = value);
         }
@@ -159,7 +159,7 @@ impl Pages {
         if let Some(on) = card.icon(&icons::CALL, false).switch(ui, "calls", "Say when the phone rings", detail, settings.calls, settings.link) {
             self.change(requests, |settings| settings.calls = on);
         }
-        let detail = "On the Messages page. They stay on the phone, and are forgotten here when Lumen quits.";
+        let detail = "On the Messages page. They stay on the phone, and are forgotten here when PhoneDeskSync quits.";
         if let Some(on) = card.icon(&icons::CHAT, false).switch(ui, "texts", "Show text messages", detail, settings.texts, settings.link) {
             self.change(requests, |settings| settings.texts = on);
         }
@@ -243,7 +243,7 @@ impl Pages {
     /// Who draws notifications, and where and how long Lumen's own show.
     fn cards(&self, ui: &mut Ui, page: &Page, settings: &Settings, on: bool, requests: &mut Vec<Request>) {
         let mut card = Card::begin(ui, page);
-        if let Some(value) = card.icon(&icons::BELL, settings.cards).switch(ui, "cards", "Lumen's own notifications", system::CARDS, settings.cards, on) {
+        if let Some(value) = card.icon(&icons::BELL, settings.cards).switch(ui, "cards", "PhoneDeskSync's own notifications", system::CARDS, settings.cards, on) {
             self.change(requests, |settings| settings.cards = value);
         }
         let on = on && settings.cards;
@@ -299,7 +299,7 @@ impl Pages {
         card.end(ui);
         page.note(
             ui,
-            "To get what you copy on a phone right away, open Lumen on the phone and set up Clipboard in its settings. Until then, copies arrive when you open Lumen there.",
+            "To get what you copy on a phone right away, open PhoneDeskSync on the phone and set up Clipboard in its settings. Until then, copies arrive when you open PhoneDeskSync there.",
             FAINT,
         );
     }
@@ -385,8 +385,8 @@ impl Pages {
         let supported = *self.shows.get_or_insert_with(screens::supported);
         let detail = match (supported, system::asks_for_control()) {
             (false, _) => system::NO_SCREEN,
-            (true, true) => "They open it from Lumen on the phone and touch what is on it. Your desktop asks which screens; let it remember, or it asks each time.",
-            (true, false) => "They open it from Lumen on the phone and touch what is on it. This PC says when a phone looks.",
+            (true, true) => "They open it from PhoneDeskSync on the phone and touch what is on it. Your desktop asks which screens; let it remember, or it asks each time.",
+            (true, false) => "They open it from PhoneDeskSync on the phone and touch what is on it. This PC says when a phone looks.",
         };
         if let Some(on) = card.icon(&icons::PRESENT, false).switch(ui, "remote-screen", "Show them this PC's screen", detail, settings.remote_screen && supported, supported) {
             requests.push(Request::RemoteScreen(on));
@@ -429,7 +429,7 @@ impl Pages {
     pub fn general(&mut self, ui: &mut Ui, page: &Page, view: &View, update: (&Flow<UpdateState>, bool), requests: &mut Vec<Request>) -> bool {
         let settings = self.shared.store.get();
         let mut opens = false;
-        page.heading(ui, "Settings", "Your phones, how Lumen starts, and what it keeps.");
+        page.heading(ui, "Settings", "Your phones, how PhoneDeskSync starts, and what it keeps.");
         page.subheading(ui, "Phones");
         let mut card = Card::begin(ui, page);
         let detail = "Keeps notifications, the clipboard and battery in step, even when nothing is shared. Encrypted, and only on your network.";
@@ -448,7 +448,7 @@ impl Pages {
         let mut card = Card::begin(ui, page);
         let starts = system::starts_at_sign_in();
         let waits = format!("It waits in the {}, so your phones stay linked.", system::TRAY);
-        if let Some(on) = card.icon(&icons::PLAY, false).switch(ui, "sign-in", "Start Lumen when you sign in", &waits, starts, true) {
+        if let Some(on) = card.icon(&icons::PLAY, false).switch(ui, "sign-in", "Start PhoneDeskSync when you sign in", &waits, starts, true) {
             match system::set_start_at_sign_in(on) {
                 Ok(()) => {
                     self.problem = None;
@@ -460,15 +460,15 @@ impl Pages {
         if let Some(on) = card.icon(&icons::MOON, false).switch(
             ui,
             "background",
-            "Keep Lumen running when its window is closed",
-            &format!("Lumen stays in the {}. Quit it from there.", system::TRAY),
+            "Keep PhoneDeskSync running when its window is closed",
+            &format!("PhoneDeskSync stays in the {}. Quit it from there.", system::TRAY),
             settings.background,
             true,
         ) {
             self.change(requests, |settings| settings.background = on);
         }
         if view.start.is_some() {
-            let detail = "Lumen's panel stands in for Phone Link's beside Start while Lumen runs. Windows has no official way to do this, so a Windows update may stop it.";
+            let detail = "PhoneDeskSync's panel stands in for Phone Link's beside Start while PhoneDeskSync runs. Windows has no official way to do this, so a Windows update may stop it.";
             if let Some(on) = card.icon(&icons::APPS, false).switch(ui, "start-panel", "Show your phone in the Start menu", detail, settings.start_panel, true) {
                 self.change(requests, |settings| settings.start_panel = on);
             }
@@ -502,7 +502,7 @@ impl Pages {
 
         page.space(ui, APART);
         page.subheading(ui, "Privacy");
-        let folder = store::data_dir().unwrap_or_else(|| "Lumen's folder".into());
+        let folder = store::data_dir().unwrap_or_else(|| "PhoneDeskSync's folder".into());
         let shown = |name: &str| folder.join(name).display().to_string();
         let mut card = Card::begin(ui, page);
         card.icon(&icons::SHIELD, false).text(ui, "No cloud at home", "On your own network your phone and this PC talk directly. Only Remote Link, which you turn on for each phone, uses a server away from home, and it can't read what passes.");
@@ -514,12 +514,12 @@ impl Pages {
         card.icon(&icons::INFO, false).text(
             ui,
             "No analytics",
-            "Lumen counts nothing and reports nothing about you or this PC. By itself it only asks GitHub for new versions.",
+            "PhoneDeskSync counts nothing and reports nothing about you or this PC. By itself it only asks GitHub for new versions.",
         );
         card.icon(&icons::CLIPBOARD, false).text(
             ui,
             "Notifications, texts and copied text",
-            "Never written to disk on this PC. What Lumen shows of them is forgotten when it quits, and so are the small pictures of your photos.",
+            "Never written to disk on this PC. What PhoneDeskSync shows of them is forgotten when it quits, and so are the small pictures of your photos.",
         );
         card.icon(&icons::PHONE, false).text(ui, "Saved phones and these settings", &shown("settings.json"));
         card.icon(&icons::APPS, false).text(ui, "App icons from notifications", &shown("icons"));
@@ -529,7 +529,7 @@ impl Pages {
         page.subheading(ui, "Start over");
         let mut card = Card::begin(ui, page);
         if self.confirm_forget {
-            let detail = "This forgets every saved phone and all of Lumen's settings. Phones ask for their PIN again, and must save this PC again to link.";
+            let detail = "This forgets every saved phone and all of PhoneDeskSync's settings. Phones ask for their PIN again, and must save this PC again to link.";
             match card.confirm(ui, "Forget everything on this PC?", detail, "Forget everything") {
                 Some(true) => {
                     self.confirm_forget = false;
@@ -555,8 +555,8 @@ fn start_note(status: &Status) -> Option<(String, Color32)> {
             let note = "Start has its side panel turned off. In Windows Settings, open Personalization > Start and turn on Show mobile device in Start.";
             Some((note.into(), MUTED))
         }
-        Status::Failed(error) => Some((format!("The panel in the Start menu did not work; Lumen tries again soon. ({error})"), DANGER)),
-        Status::GaveUp => Some(("The Start menu kept closing with Lumen's panel in it, so Lumen turned the panel off.".into(), DANGER)),
+        Status::Failed(error) => Some((format!("The panel in the Start menu did not work; PhoneDeskSync tries again soon. ({error})"), DANGER)),
+        Status::GaveUp => Some(("The Start menu kept closing with PhoneDeskSync's panel in it, so PhoneDeskSync turned the panel off.".into(), DANGER)),
     }
 }
 
@@ -566,10 +566,10 @@ fn news(state: &UpdateState) -> (String, Color32) {
         UpdateState::NotYet => ("New versions are found by themselves.".to_string(), FAINT),
         UpdateState::Never => (update::WORDS.never.to_string(), FAINT),
         UpdateState::Checking => ("Checking for updates…".to_string(), MUTED),
-        UpdateState::Downloading { version, .. } => (format!("Downloading Lumen {version}"), MUTED),
+        UpdateState::Downloading { version, .. } => (format!("Downloading PhoneDeskSync {version}"), MUTED),
         UpdateState::Current { checked } => (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), MUTED),
         UpdateState::Failed(message) => (message.clone(), DANGER),
-        UpdateState::Ready { version } => (format!("Lumen {version} {}", update::WORDS.ready.1), AMBER),
+        UpdateState::Ready { version } => (format!("PhoneDeskSync {version} {}", update::WORDS.ready.1), AMBER),
     }
 }
 
@@ -597,7 +597,7 @@ fn version(ui: &mut Ui, page: &Page, card: &mut Card, (update, getting): (&Flow<
     let beside = if offered && !below { button.x + 16.0 } else { 0.0 };
     let left = 16.0 + MARK + 16.0;
     let width = page.width - left - 16.0 - beside;
-    let title = ui.painter().layout(format!("Lumen {}", env!("CARGO_PKG_VERSION")), theme::semibold(15.0), TEXT, width);
+    let title = ui.painter().layout(format!("PhoneDeskSync {}", env!("CARGO_PKG_VERSION")), theme::semibold(15.0), TEXT, width);
     let painter = ui.painter().clone();
     let lay = |state: &UpdateState| {
         let (words, color) = news(state);

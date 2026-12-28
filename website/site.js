@@ -3,8 +3,9 @@
 (() => {
   'use strict';
 
-  const RELEASES = 'https://api.github.com/repos/Beelzebub2/lumen/releases?per_page=6';
-  const DOWNLOADS = 'https://github.com/Beelzebub2/lumen/releases/download/';
+  // The repository ID stays the same when the project changes its name.
+  const RELEASES = 'https://api.github.com/repositories/1491809710/releases?per_page=6';
+  const RELEASE_REPOS = ['Beelzebub2/phonedesksync', 'Beelzebub2/lumen'];
 
   document.documentElement.classList.add('js');
 
@@ -111,7 +112,9 @@
 
   function fill(card, name, asset, version) {
     const meta = card.querySelector('[data-meta]');
-    if (!asset || !asset.browser_download_url.startsWith(DOWNLOADS)) {
+    const trusted = asset && RELEASE_REPOS.some((repo) =>
+      asset.browser_download_url === `https://github.com/${repo}/releases/download/v${version}/${name}`);
+    if (!trusted) {
       meta.textContent = 'Not in the latest release. The button opens the releases page.';
       return;
     }
@@ -154,7 +157,7 @@
     details.open = open;
     const summary = document.createElement('summary');
     const name = document.createElement('strong');
-    name.textContent = `Lumen ${release.version}`;
+    name.textContent = release.name || release.tag_name;
     const day = document.createElement('span');
     day.textContent = date(release.published_at);
     const chevron = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

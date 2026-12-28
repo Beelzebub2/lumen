@@ -56,13 +56,13 @@ impl Tray {
             RegisterClassW(&class);
             let title = HSTRING::from(crate::instance::name());
             let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LumenTray"), &title, WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
-            let tray = Tray { window, tip: "Lumen".into() };
+            let tray = Tray { window, tip: "PhoneDeskSync".into() };
             tray.add_icon();
             if let Err(error) = AddClipboardFormatListener(window) {
-                log::warn!("Lumen will not see clipboard changes: {error}");
+                log::warn!("PhoneDeskSync will not see clipboard changes: {error}");
             }
             if let Err(error) = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) {
-                log::warn!("Lumen will not see the PC being locked: {error}");
+                log::warn!("PhoneDeskSync will not see the PC being locked: {error}");
             }
             Ok(tray)
         }
@@ -106,7 +106,7 @@ impl Tray {
             if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
                 let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
             } else {
-                log::warn!("Could not add Lumen's icon to the notification area");
+                log::warn!("Could not add PhoneDeskSync's icon to the notification area");
             }
         }
     }
@@ -193,7 +193,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 ..Default::default()
             };
             let mut data = data;
-            for (slot, unit) in data.szTip.iter_mut().zip("Lumen".encode_utf16()) {
+            for (slot, unit) in data.szTip.iter_mut().zip("PhoneDeskSync".encode_utf16()) {
                 *slot = unit;
             }
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;

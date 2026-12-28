@@ -40,8 +40,8 @@ pub enum Trouble {
 impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Trouble::Refused(Why::Off, _) => write!(f, "This is turned off in Lumen on the phone."),
-            Trouble::Refused(Why::NotAllowed, _) => write!(f, "Lumen on the phone needs Android's permission for this."),
+            Trouble::Refused(Why::Off, _) => write!(f, "This is turned off in PhoneDeskSync on the phone."),
+            Trouble::Refused(Why::NotAllowed, _) => write!(f, "PhoneDeskSync on the phone needs Android's permission for this."),
             Trouble::Refused(Why::Gone, _) => write!(f, "It is no longer on the phone."),
             Trouble::Refused(Why::Full, _) => write!(f, "The phone has no room for it."),
             Trouble::Refused(Why::Failed, detail) if detail.is_empty() => write!(f, "The phone could not do that."),

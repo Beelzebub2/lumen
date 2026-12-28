@@ -25,4 +25,4 @@ step(['build', '--release', ...locked, '-p', 'lumen-setup']);
 
 const output = join(release, `Lumen-Setup-${version}.exe`);
 copyFileSync(join(release, 'lumen-setup.exe'), output);
-console.log(`Lumen Setup: ${output}`);
+console.log(`PhoneDeskSync Setup: ${output}`);

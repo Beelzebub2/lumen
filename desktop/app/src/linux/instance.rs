@@ -44,13 +44,13 @@ pub fn claim(open: bool) -> Option<Only> {
     let (lock, socket) = match open_lock() {
         Ok(opened) => opened,
         Err(error) => {
-            log::warn!("Could not see whether Lumen runs already: {error}");
+            log::warn!("Could not see whether PhoneDeskSync runs already: {error}");
             return (!quit).then_some(Only { _lock: None });
         }
     };
     match lock.try_lock() {
         Err(TryLockError::WouldBlock) => {
-            log::info!("Lumen runs already");
+            log::info!("PhoneDeskSync runs already");
             let message = match (quit, open) {
                 (true, _) => QUIT.to_string(),
                 // Coming to the front takes a permission that the desktop gave to this copy.
@@ -64,10 +64,10 @@ pub fn claim(open: bool) -> Option<Only> {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            log::warn!("The Lumen that runs does not answer");
+            log::warn!("The PhoneDeskSync that runs does not answer");
             return None;
         }
-        Err(TryLockError::Error(error)) => log::warn!("Could not see whether Lumen runs already: {error}"),
+        Err(TryLockError::Error(error)) => log::warn!("Could not see whether PhoneDeskSync runs already: {error}"),
         Ok(()) => {}
     }
     if quit {
@@ -77,7 +77,7 @@ pub fn claim(open: bool) -> Option<Only> {
     let _ = std::fs::remove_file(&socket);
     match UnixListener::bind(&socket) {
         Ok(listener) => *DOOR.lock().unwrap() = Some(listener),
-        Err(error) => log::warn!("Starting Lumen again will not bring up this one: {error}"),
+        Err(error) => log::warn!("Starting PhoneDeskSync again will not bring up this one: {error}"),
     }
     Some(Only { _lock: Some(lock) })
 }
@@ -99,6 +99,6 @@ pub fn listen(events: impl Fn(TrayEvent) + Send + 'static) {
         }
     });
     if let Err(error) = listening {
-        log::warn!("Starting Lumen again will not bring up this one: {error}");
+        log::warn!("Starting PhoneDeskSync again will not bring up this one: {error}");
     }
 }

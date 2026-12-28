@@ -55,7 +55,7 @@ impl Tray {
     pub fn new(events: impl Fn(TrayEvent) + Send + Sync + 'static) -> Result<Tray, String> {
         let events: Events = Arc::new(events);
         let pictures = [&include_bytes!("../../../kit/assets/32x32.png")[..], lumen_kit::ui::brand::BRAND_PNG].into_iter().filter_map(picture).collect();
-        let icon = Icon { events: Arc::clone(&events), listed: Listed::default(), tip: "Lumen".into(), pictures };
+        let icon = Icon { events: Arc::clone(&events), listed: Listed::default(), tip: "PhoneDeskSync".into(), pictures };
         // The icon may come before the desktop's own part that shows it, when both start at sign-in.
         let icon = icon.assume_sni_available(true).spawn().inspect_err(|error| log::warn!("No status icon: {error}")).ok();
         {
@@ -68,11 +68,11 @@ impl Tray {
         }
         let locking = std::thread::Builder::new().name("lumen-lock".into()).spawn(move || {
             if let Err(error) = watch_lock(&events) {
-                log::warn!("Lumen will not see the screen being locked: {error}");
+                log::warn!("PhoneDeskSync will not see the screen being locked: {error}");
             }
         });
         if let Err(error) = locking {
-            log::warn!("Lumen will not see the screen being locked: {error}");
+            log::warn!("PhoneDeskSync will not see the screen being locked: {error}");
         }
         Ok(Tray { icon, listed: Listed::default(), tip: String::new() })
     }
@@ -136,7 +136,7 @@ impl ksni::Tray for Icon {
     }
 
     fn title(&self) -> String {
-        "Lumen".into()
+        "PhoneDeskSync".into()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -156,7 +156,7 @@ impl ksni::Tray for Icon {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut menu = vec![entry("Open Lumen", || TrayEvent::Open), pick("Settings", Pick::Settings), MenuItem::Separator];
+        let mut menu = vec![entry("Open PhoneDeskSync", || TrayEvent::Open), pick("Settings", Pick::Settings), MenuItem::Separator];
         match self.listed.phones.as_slice() {
             [] => menu.push(StandardItem { label: "No phone is linked".into(), enabled: false, ..Default::default() }.into()),
             [phone] => {
@@ -174,7 +174,7 @@ impl ksni::Tray for Icon {
             }
             menu.push(check("Only list notifications", quiet, Pick::Quiet(!quiet)));
         }
-        menu.extend([MenuItem::Separator, pick("Quit Lumen", Pick::Quit)]);
+        menu.extend([MenuItem::Separator, pick("Quit PhoneDeskSync", Pick::Quit)]);
         menu
     }
 }

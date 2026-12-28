@@ -134,7 +134,7 @@ impl Drop for Toaster {
 /// The app and the phone it is on.
 fn from(shown: &Shown) -> String {
     match (shown.app_name, shown.phone_name) {
-        ("", "") => "Lumen".into(),
+        ("", "") => "PhoneDeskSync".into(),
         ("", phone) => phone.into(),
         (app, "") => app.into(),
         (app, phone) => format!("{app} · {phone}"),
@@ -204,7 +204,7 @@ fn work(bus: &Connection, lives: &Lives, job: Job) -> zbus::Result<()> {
             // Only KDE says by itself which app and phone it is from.
             let body = if can("x-kde-origin-name") { body } else { [note.app_name.as_str(), body.as_str()].map(str::trim).into_iter().filter(|part| !part.is_empty() && *part != note.title).collect::<Vec<_>>().join("\n") };
             let replaces = of(&note.phone, Some(&note.key)).first().copied().unwrap_or(0);
-            let id: u32 = desktop.call("Notify", &("Lumen", replaces, APP_ID, &note.title, &body, buttons, hints, lasts))?;
+            let id: u32 = desktop.call("Notify", &("PhoneDeskSync", replaces, APP_ID, &note.title, &body, buttons, hints, lasts))?;
             let mut lives = lives.lock().unwrap();
             if id != replaces {
                 lives.remove(&replaces);

@@ -12,7 +12,7 @@ const ASSETS: &[Asset] = &[
     Asset { path: "/secure.js", body: include_bytes!("../web/secure.js"), kind: "text/javascript; charset=utf-8" },
     Asset { path: "/noble.js", body: include_bytes!("../web/noble.js"), kind: "text/javascript; charset=utf-8" },
     Asset { path: "/app.css", body: include_bytes!("../web/app.css"), kind: "text/css; charset=utf-8" },
-    Asset { path: "/icon.svg", body: include_bytes!("../web/icon.svg"), kind: "image/svg+xml" },
+    Asset { path: "/icon.png", body: include_bytes!("../../desktop/kit/assets/128x128.png"), kind: "image/png" },
     Asset { path: "/geist.ttf", body: include_bytes!("../../desktop/kit/assets/geist.ttf"), kind: "font/ttf" },
 ];
 

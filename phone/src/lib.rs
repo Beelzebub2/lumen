@@ -71,7 +71,7 @@ mod widgets;
 pub fn logging() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("Lumen"));
+        android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("PhoneDeskSync"));
         // Panics would otherwise go to stderr, which Android throws away.
         std::panic::set_hook(Box::new(|info| log::error!("{info}")));
     });

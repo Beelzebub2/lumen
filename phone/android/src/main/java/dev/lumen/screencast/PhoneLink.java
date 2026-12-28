@@ -54,7 +54,7 @@ public final class PhoneLink {
     private static final int MAX_NAME_LENGTH = 40;
     private static final long RING_FOR_MS = 30_000;
     private static final long OWN_CLIP_LISTENER_GUARD_MS = 200;
-    private static final String CLIP_LABEL = "Lumen";
+    private static final String CLIP_LABEL = "PhoneDeskSync";
     /** ClipDescription.EXTRA_IS_SENSITIVE. Android itself knows it since 13, but password managers set it before too. */
     private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
 

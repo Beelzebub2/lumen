@@ -103,7 +103,7 @@ impl Pages {
             card.icon(&icons::SHARE, false).text(ui, "Files only go on the same network", &detail);
         } else {
             card.icon(&icons::SHARE, false);
-            card.text(ui, "This phone takes no files", &format!("On {}, open Lumen's settings, then Files and photos, and turn on Take files from your PCs.", phone.name));
+            card.text(ui, "This phone takes no files", &format!("On {}, open PhoneDeskSync's settings, then Files and photos, and turn on Take files from your PCs.", phone.name));
         }
         if phone.can(features::LINKS) {
             self.web_page(ui, &mut card, page, phone, requests);
@@ -252,7 +252,7 @@ impl Pages {
         if !phone.can(features::STORAGE) {
             let mut card = Card::begin(ui, page);
             card.icon(&icons::FOLDER, false);
-            card.text(ui, "The phone does not show its folders", &format!("On {}, open Lumen's settings, then Files and photos, and turn on All files.", phone.name));
+            card.text(ui, "The phone does not show its folders", &format!("On {}, open PhoneDeskSync's settings, then Files and photos, and turn on All files.", phone.name));
             card.end(ui);
             return;
         }
@@ -302,7 +302,7 @@ impl Pages {
             }
         }
         if list.more {
-            card.text(ui, "There is more in this folder than Lumen lists", "Look for the rest on the phone.");
+            card.text(ui, "There is more in this folder than PhoneDeskSync lists", "Look for the rest on the phone.");
         }
         card.end(ui);
         if let Some(entry) = open {

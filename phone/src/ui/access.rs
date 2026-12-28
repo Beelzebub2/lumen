@@ -34,7 +34,7 @@ pub fn turn_on(nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>
 pub fn trouble(access: Access) -> Option<(&'static str, &'static str, &'static str)> {
     match access {
         Access::Off => None,
-        Access::Lost => Some(("Control was turned off", "Android can do this when Lumen updates. Turn it back on to use this phone from your PC.", "Turn on")),
+        Access::Lost => Some(("Control was turned off", "Android can do this when PhoneDeskSync updates. Turn it back on to use this phone from your PC.", "Turn on")),
         Access::Stuck => Some(("Control didn't start again", "Android's settings say it is on, but it doesn't run. Turning it off and on helps.", "Fix")),
     }
 }
@@ -47,7 +47,7 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, acti
     }
     if view.turns_itself_on {
         let mut card = Card::begin(ui, page);
-        let detail = "Lumen may turn it on by itself, without a trip to Android's settings.";
+        let detail = "PhoneDeskSync may turn it on by itself, without a trip to Android's settings.";
         if entry(ui, &mut card, "turn-on", (&icons::POINTER, true), "Turn on control", detail, &[(None, "Turn on", Kind::Primary)]).1.is_some() {
             *action = Some(Action::TurnOnControl);
         }
@@ -66,15 +66,15 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, acti
         page.space(ui, APART);
         restricted(ui, page, "If Android says “Restricted setting”", action);
     }
-    let note = "Android warns that Lumen could see and control everything on the screen. Lumen uses that to tap and type for your PC while you share the screen, and to notice copies while clipboard sync is on.";
+    let note = "Android warns that PhoneDeskSync could see and control everything on the screen. PhoneDeskSync uses that to tap and type for your PC while you share the screen, and to notice copies while clipboard sync is on.";
     page.note(ui, note, theme::FAINT);
 }
 
 /// It is on.
 fn done(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
     let mut card = Card::begin(ui, page);
-    let detail = if view.control == Control::On { "PCs that watch this phone can control it." } else { "Allow control is off in Lumen, so PCs can only watch." };
-    if entry(ui, &mut card, "done", (&icons::CHECK, true), "Lumen is on", detail, &[(None, "Done", Kind::Primary)]).1.is_some() {
+    let detail = if view.control == Control::On { "PCs that watch this phone can control it." } else { "Allow control is off in PhoneDeskSync, so PCs can only watch." };
+    if entry(ui, &mut card, "done", (&icons::CHECK, true), "PhoneDeskSync is on", detail, &[(None, "Done", Kind::Primary)]).1.is_some() {
         nav.back(now);
     }
     keeps(ui, &mut card, nav, view, now);
@@ -83,7 +83,7 @@ fn done(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
 
 /// The row that leads to keeping the service on after updates.
 pub fn keeps(ui: &mut Ui, card: &mut Card, nav: &mut Nav, view: &View, now: f64) {
-    let detail = if view.turns_itself_on { "Lumen turns this back on by itself." } else { "Some phones turn this off when Lumen updates." };
+    let detail = if view.turns_itself_on { "PhoneDeskSync turns this back on by itself." } else { "Some phones turn this off when PhoneDeskSync updates." };
     if card.link(ui, "keep-access", &icons::REFRESH, "Stay on after updates", detail) {
         nav.open(Screen::KeepAccess, now);
     }
@@ -94,13 +94,13 @@ fn steps(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     let detail = if view.samsung { "It is under Installed apps." } else { "It is under Downloaded apps. You may have to scroll." };
     let on = view.access == Access::Stuck;
-    step(ui, &mut card, '1', "Tap Lumen", detail, 96.0, |ui, rect| list(ui, rect, view.samsung, on));
+    step(ui, &mut card, '1', "Tap PhoneDeskSync", detail, 96.0, |ui, rect| list(ui, rect, view.samsung, on));
     if on {
         let detail = "Tap the switch twice. Tap Allow if Android asks.";
         step(ui, &mut card, '2', "Turn it off, then on again", detail, 52.0, |ui, rect| switch(ui, rect, view.samsung, on));
     } else {
         step(ui, &mut card, '2', "Turn it on", "Tap the switch at the top.", 52.0, |ui, rect| switch(ui, rect, view.samsung, on));
-        step(ui, &mut card, '3', "Tap Allow", "Lumen then comes back by itself.", 84.0, question);
+        step(ui, &mut card, '3', "Tap Allow", "PhoneDeskSync then comes back by itself.", 104.0, question);
     }
     card.end(ui);
     if wide_button(ui, page, &icons::SETTINGS, "Open Android's settings", Kind::Primary) {
@@ -121,14 +121,14 @@ fn wide_button(ui: &mut Ui, page: &Page, icon: &Icon, label: &str, kind: Kind) -
 fn restricted(ui: &mut Ui, page: &Page, title: &str, action: &mut Option<Action>) {
     page.subheading(ui, title);
     let mut card = Card::begin(ui, page);
-    let detail = "Android asks this once of apps that aren't from a store. On Lumen's App info page, tap the three dots at the top, then Allow restricted settings.";
+    let detail = "Android asks this once of apps that aren't from a store. On PhoneDeskSync's App info page, tap the three dots at the top, then Allow restricted settings.";
     card.icon(&icons::SHIELD, true);
     pictured(ui, &mut card, "Allow restricted settings", detail, 92.0, menu);
     card.end(ui);
     if wide_button(ui, page, &icons::INFO, "Open App info", Kind::Ghost) {
         *action = Some(Action::AppInfo);
     }
-    let note = "No three dots? They are there only after Android has refused to turn Lumen on. Or open Lumen from Apps in Android's settings. On some phones the choice is further down that page instead.";
+    let note = "No three dots? They are there only after Android has refused to turn PhoneDeskSync on. Or open PhoneDeskSync from Apps in Android's settings. On some phones the choice is further down that page instead.";
     page.note(ui, note, theme::FAINT);
 }
 
@@ -136,10 +136,10 @@ fn restricted(ui: &mut Ui, page: &Page, title: &str, action: &mut Option<Action>
 pub fn keep(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
     if view.turns_itself_on {
-        let detail = "If an update turns control off, Lumen turns it back on by itself.";
+        let detail = "If an update turns control off, PhoneDeskSync turns it back on by itself.";
         entry(ui, &mut card, "kept", (&icons::CHECK, true), "All set", detail, &[]);
         card.end(ui);
-        page.note(ui, "You can turn USB debugging off again. Lumen keeps the permission until you remove Lumen.", theme::FAINT);
+        page.note(ui, "You can turn USB debugging off again. PhoneDeskSync keeps the permission until you remove PhoneDeskSync.", theme::FAINT);
         return;
     }
     // The command may run any moment, on the PC.
@@ -161,7 +161,7 @@ pub fn keep(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) 
         None => {}
     }
     card.end(ui);
-    let note = "It lets Lumen change Android's protected settings. Lumen uses it only for its own switch: when an update turned it off, and when you tap Turn on. To take it back, run the command with revoke in place of grant.";
+    let note = "It lets PhoneDeskSync change Android's protected settings. PhoneDeskSync uses it only for its own switch: when an update turned it off, and when you tap Turn on. To take it back, run the command with revoke in place of grant.";
     page.note(ui, note, theme::FAINT);
 }
 
@@ -215,7 +215,8 @@ fn list(ui: &mut Ui, rect: Rect, samsung: bool, on: bool) {
     let logo = Rect::from_center_size(pos2(row.min.x + 26.0, row.center().y), vec2(28.0, 28.0));
     brand::brand_mark(ui, logo);
     let left = logo.max.x + 12.0;
-    label(ui.painter(), pos2(left, row.center().y - 9.0), Align2::LEFT_CENTER, "Lumen", true);
+    let name = theme::headline(ui.painter(), "PhoneDeskSync", 14.0, theme::TEXT, row.max.x - left - 8.0);
+    ui.painter().galley(pos2(left, row.center().y - 9.0 - name.size().y / 2.0), name, theme::TEXT);
     label(ui.painter(), pos2(left, row.center().y + 9.0), Align2::LEFT_CENTER, if on { "On" } else { "Off" }, false);
 }
 
@@ -225,12 +226,14 @@ fn switch(ui: &mut Ui, rect: Rect, samsung: bool, on: bool) {
     screen(painter, rect);
     mark(painter, rect);
     let text = match (samsung, on) {
-        (false, _) => "Use Lumen",
+        (false, _) => "Use PhoneDeskSync",
         (true, false) => "Off",
         (true, true) => "On",
     };
-    label(painter, pos2(rect.min.x + 18.0, rect.center().y), Align2::LEFT_CENTER, text, true);
     let track = Rect::from_center_size(pos2(rect.max.x - 38.0, rect.center().y), vec2(44.0, 26.0));
+    let left = rect.min.x + 12.0;
+    let words = painter.layout(text.to_owned(), theme::medium(14.0), theme::TEXT, track.min.x - left - 5.0);
+    painter.galley(pos2(left, rect.center().y - words.size().y / 2.0), words, theme::TEXT);
     widgets::switch(painter, track, if on { 1.0 } else { 0.0 }, 1.0);
 }
 
@@ -238,7 +241,8 @@ fn switch(ui: &mut Ui, rect: Rect, samsung: bool, on: bool) {
 fn question(ui: &mut Ui, rect: Rect) {
     let painter = ui.painter();
     screen(painter, rect);
-    label(painter, pos2(rect.center().x, rect.min.y + 21.0), Align2::CENTER_CENTER, "Allow Lumen to have full control?", false);
+    let title = theme::headlines(painter, "Allow PhoneDeskSync to have full control?", 13.0, theme::MUTED, rect.width() - 12.0, egui::Align::Center);
+    painter.galley(pos2(rect.center().x, rect.min.y + 29.0 - title.size().y / 2.0), title, theme::MUTED);
     let half = (rect.width() - 18.0) / 2.0;
     let answer = |index: f32| Rect::from_min_size(pos2(rect.min.x + 6.0 + (half + 6.0) * index, rect.max.y - 46.0), vec2(half, 40.0));
     label(painter, answer(0.0).center(), Align2::CENTER_CENTER, "Deny", false);

@@ -290,7 +290,7 @@ fn listen(queue: &Queue, stopped: pw::channel::Receiver<()>) -> Result<(), Box<d
             *keys::MEDIA_CATEGORY => "Capture",
             *keys::MEDIA_ROLE => "Production",
             *keys::NODE_NAME => LISTENER,
-            *keys::NODE_DESCRIPTION => "Lumen (this PC's sound for your phone)",
+            *keys::NODE_DESCRIPTION => "PhoneDeskSync (this PC's sound for your phone)",
             *keys::APP_NAME => own_name(),
             // Connected here, and to nothing else.
             *keys::NODE_AUTOCONNECT => "false",

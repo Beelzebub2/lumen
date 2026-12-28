@@ -402,7 +402,7 @@ impl Phones {
             self.away.options(ui, &mut card, &row.id, saved, settings.link && saved.link, requests);
         }
         if link.is_some_and(|link| link.state == LinkState::Linked && !link.can(features::SPEAKER)) {
-            let detail = "To play this PC's sound, the phone needs Lumen 1.4 or later, with Play a PC's sound turned on in its Link settings.";
+            let detail = "To play this PC's sound, the phone needs version 1.4 or later, with Play a PC's sound turned on in its Link settings.";
             card.icon(&icons::SPEAKER, false).text(ui, "Not ready as a speaker", detail);
         }
         match &row.address {
@@ -422,7 +422,7 @@ impl Phones {
                 card.icon(&icons::INFO, false).text(ui, "On another network", detail);
             }
             None => {
-                card.icon(&icons::INFO, false).text(ui, "Not on this network", "Open Lumen on the phone, on the same Wi-Fi as this PC. It links by itself.");
+                card.icon(&icons::INFO, false).text(ui, "Not on this network", "Open PhoneDeskSync on the phone, on the same Wi-Fi as this PC. It links by itself.");
             }
         }
         if self.forgetting {
@@ -646,8 +646,8 @@ mod tests {
         assert!(opens(&row(true), Some(&far)).is_some_and(|phone| phone.live), "its own network comes first");
         far.hello = Some(hello(&[]));
         assert!(opens(&row(false), Some(&far)).is_none(), "it can't show its screen from there");
-        let waits = PhoneLink { trouble: Some("Lumen's server is full"), ..link(LinkState::Waiting) };
-        assert_eq!(status(&row(false), Some(&waits), &settings, false), "Lumen's server is full");
+        let waits = PhoneLink { trouble: Some("PhoneDeskSync's server is full"), ..link(LinkState::Waiting) };
+        assert_eq!(status(&row(false), Some(&waits), &settings, false), "PhoneDeskSync's server is full");
         assert_eq!(brief(&row(false), Some(&waits), &settings, false).0, "Away");
     }
 

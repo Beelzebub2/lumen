@@ -113,7 +113,7 @@ final class CopyWatch {
             LayoutParams.FLAG_NOT_TOUCHABLE | LayoutParams.FLAG_NOT_TOUCH_MODAL | LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | LayoutParams.FLAG_ALT_FOCUSABLE_IM, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.setTitle("Lumen clipboard");
+        params.setTitle("PhoneDeskSync clipboard");
         return params;
     }
 

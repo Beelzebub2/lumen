@@ -8,6 +8,7 @@ pub mod gfx;
 #[path = "gl/mod.rs"]
 pub mod gfx;
 pub mod picture;
+pub mod release_origin;
 #[cfg(feature = "sound")]
 pub mod sound;
 #[cfg(windows)]

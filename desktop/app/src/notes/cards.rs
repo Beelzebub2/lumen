@@ -121,7 +121,7 @@ impl Cards {
                 Ok(mut shell) => {
                     // Drawn once out of sight: letters are ready then.
                     shell.draw(None, |ui| {
-                        ui.painter().text(pos2(0.0, 0.0), egui::Align2::LEFT_TOP, "Lumen", theme::semibold(14.5), TEXT);
+                        ui.painter().text(pos2(0.0, 0.0), egui::Align2::LEFT_TOP, "PhoneDeskSync", theme::semibold(14.5), TEXT);
                     });
                     shell.hide();
                     self.spare = Some(shell);
@@ -132,7 +132,7 @@ impl Cards {
     }
 
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<Shell, String> {
-        Shell::floating(event_loop, &self.shared.gpu, "Lumen notification", self.shared.proxy.clone())
+        Shell::floating(event_loop, &self.shared.gpu, "PhoneDeskSync notification", self.shared.proxy.clone())
     }
 
     /// Does what the notifications ask for. Gives a note back that no card could be made for.

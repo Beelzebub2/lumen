@@ -142,7 +142,7 @@ async fn a_real_phone() {
         // Only ever to a number the person names here.
         if let Ok(to) = std::env::var("LUMEN_TEXT_TO") {
             let before = heard.lock().unwrap().len();
-            asked(&mut data, Ask::Text { to, text: "A test from Lumen: olá €".into() }).await.unwrap();
+            asked(&mut data, Ask::Text { to, text: "A test from PhoneDeskSync: olá €".into() }).await.unwrap();
             wait_for("the news of the text", || heard.lock().unwrap()[before..].contains(&lumen_link::Message::TextsChanged)).await;
         }
     }

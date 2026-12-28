@@ -1,7 +1,7 @@
 name: CI
 
 # A pull request builds the apps quickly. `main` builds them the way a release does as well, and is the only one to save
-# what it built of other people's code (`save-if`), for everyone after it: a pull request then builds little but Lumen.
+# what it built of other people's code (`save-if`), for everyone after it: a pull request then builds little but PhoneDeskSync.
 on:
   push:
     branches: [main]
@@ -75,7 +75,7 @@ jobs:
         run: ./gradlew :phone:testDebugUnitTest :phone:lintRelease :phone:assembleRelease
 
   windows:
-    name: Lumen Setup (${{ matrix.build }})
+    name: PhoneDeskSync Setup (${{ matrix.build }})
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -111,8 +111,8 @@ jobs:
           shared-key: setup-${{ matrix.build }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Builds the app and Lumen Setup, then tests the setup, which carries the app.
-      - name: Build Lumen Setup
+      # Builds the app and PhoneDeskSync Setup, then tests the setup, which carries the app.
+      - name: Build PhoneDeskSync Setup
         run: |
           node scripts/build-installer.mjs
           cargo test --locked --release -p lumen-setup
@@ -131,7 +131,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install what Lumen is built with
+      - name: Install what PhoneDeskSync is built with
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \

@@ -77,12 +77,12 @@ impl Messages {
                 whole.heading(ui, "Messages", "Read and answer the text messages on your phone.");
                 let Some(phone) = parts::choose(ui, &whole, who, chosen) else { return };
                 if !settings.texts {
-                    if parts::notice(ui, &whole, &icons::CHAT, "Text messages are turned off", "Lumen on this PC does not ask your phone for them.", Some("Turn on")) {
+                    if parts::notice(ui, &whole, &icons::CHAT, "Text messages are turned off", "PhoneDeskSync on this PC does not ask your phone for them.", Some("Turn on")) {
                         self.shared.store.update(|settings| settings.texts = true);
                         requests.push(Request::Changed);
                     }
                 } else if !ready(&phone) && !parts::far(ui, &whole, &icons::CHAT, &phone) {
-                    let text = format!("On {}, open Lumen's settings, then Texts and calls, and turn on Text messages.", phone.name);
+                    let text = format!("On {}, open PhoneDeskSync's settings, then Texts and calls, and turn on Text messages.", phone.name);
                     parts::notice(ui, &whole, &icons::CHAT, "The phone does not show its text messages", &text, None);
                 }
             });

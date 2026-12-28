@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Lumen</string>
+    <string name="app_name">PhoneDeskSync</string>
 
     <string name="notification_channel_name">Screen sharing</string>
     <string name="notification_channel_description">Shown while your screen is shared with your PC</string>
@@ -12,19 +12,19 @@
     <string name="present_close">Close</string>
     <string name="present_stop">Stop</string>
 
-    <string name="control_service_label">Lumen</string>
-    <string name="control_service_description">Lets the PC that shows this phone in Lumen tap, swipe, type and press the volume and navigation buttons. That works only while you share your screen and allow control in the Lumen app. To type, it reads the text box you type into.\n\nIf you turn on clipboard sync in the Lumen app, it also notices when you copy something, by button names and short messages such as “Copied”, and sends the copy to your linked PCs. It keeps nothing.</string>
+    <string name="control_service_label">PhoneDeskSync</string>
+    <string name="control_service_description">Lets the PC that shows this phone in PhoneDeskSync tap, swipe, type and press the volume and navigation buttons. That works only while you share your screen and allow control in the PhoneDeskSync app. To type, it reads the text box you type into.\n\nIf you turn on clipboard sync in the PhoneDeskSync app, it also notices when you copy something, by button names and short messages such as “Copied”, and sends the copy to your linked PCs. It keeps nothing.</string>
 
-    <string name="open_accessibility">Open Settings, then Accessibility, and turn on Lumen.</string>
+    <string name="open_accessibility">Open Settings, then Accessibility, and turn on PhoneDeskSync.</string>
     <!-- Shown over Android's settings for a few seconds. -->
-    <string name="access_hint">Find Lumen under Downloaded apps, tap it and turn it on.</string>
-    <string name="access_hint_samsung">Tap Lumen and turn it on. It is under Installed apps.</string>
-    <string name="access_hint_again">Tap Lumen, turn it off, then on again.</string>
+    <string name="access_hint">Find PhoneDeskSync under Downloaded apps, tap it and turn it on.</string>
+    <string name="access_hint_samsung">Tap PhoneDeskSync and turn it on. It is under Installed apps.</string>
+    <string name="access_hint_again">Tap PhoneDeskSync, turn it off, then on again.</string>
     <string name="access_channel_name">Accessibility access</string>
-    <string name="access_channel_description">Shown when an update of Lumen turned off control from your PC</string>
+    <string name="access_channel_description">Shown when an update of PhoneDeskSync turned off control from your PC</string>
     <string name="access_title">Turn control from your PC back on</string>
     <string name="access_text">Android turned it off in the update. Tap to see how.</string>
-    <string name="open_app_info">Open Settings, then Apps, then Lumen.</string>
+    <string name="open_app_info">Open Settings, then Apps, then PhoneDeskSync.</string>
     <string name="pick_screenshots">Choose the Screenshots folder inside DCIM or Pictures on this phone.</string>
     <string name="no_folder_picker">Android could not open the folder picker.</string>
 
@@ -52,10 +52,10 @@
 
     <string name="share_label">Send to PC</string>
     <string name="share_nothing">There is nothing to send.</string>
-    <string name="share_link_off">Link is off. Turn it on in Lumen\'s settings to send to your PCs.</string>
+    <string name="share_link_off">Link is off. Turn it on in PhoneDeskSync\'s settings to send to your PCs.</string>
     <string name="share_which">Send to</string>
     <string name="share_opened">Opened on %1$s</string>
-    <string name="share_old_pc">That PC doesn\'t take files. Turn on Take files in Lumen there, under Files, or update it.</string>
+    <string name="share_old_pc">That PC doesn\'t take files. Turn on Take files in PhoneDeskSync there, under Files, or update it.</string>
     <string name="share_unreadable">That could not be opened.</string>
     <string name="share_files_waiting">No PC is linked right now. The first one to link in the next 30 seconds gets it.</string>
     <plurals name="share_files_sent">
@@ -85,7 +85,7 @@
     </plurals>
 
     <string name="page_channel_name">Links from your PCs</string>
-    <string name="page_channel_description">Shown when a PC sends a link and Android doesn\'t let Lumen open it by itself</string>
+    <string name="page_channel_description">Shown when a PC sends a link and Android doesn\'t let PhoneDeskSync open it by itself</string>
     <string name="page_title">Open link from %1$s</string>
 
     <string name="desk_label">PC screen</string>
@@ -100,10 +100,10 @@
     <string name="desk_waiting">Waiting for the PC. It may ask someone there first.</string>
     <string name="desk_live">Hold for a right click, two fingers zoom</string>
     <string name="desk_which">Screen %1$d of %2$d</string>
-    <string name="desk_off">This PC doesn\'t show its screen. Turn that on in Lumen there, under Settings, Phone remote.</string>
+    <string name="desk_off">This PC doesn\'t show its screen. Turn that on in PhoneDeskSync there, under Settings, Phone remote.</string>
     <string name="desk_busy">Another phone has this PC\'s screen open.</string>
     <string name="desk_refused">The PC did not allow it. Someone there has to say yes.</string>
-    <string name="desk_unsupported">Lumen can\'t show the screen of this PC. Its settings say why, under Phone remote.</string>
+    <string name="desk_unsupported">PhoneDeskSync can\'t show the screen of this PC. Its settings say why, under Phone remote.</string>
     <string name="desk_stopped">Someone stopped this on the PC.</string>
     <string name="desk_decoder">This phone can\'t show the PC\'s picture.</string>
     <string name="desk_gone">The PC stopped showing its screen.</string>
@@ -134,10 +134,10 @@
     <string name="remote_quieter">Quieter</string>
     <string name="remote_mute">Mute</string>
     <string name="remote_louder">Louder</string>
-    <string name="remote_no_commands">Commands you add in Lumen on the PC, under Settings, Phone remote, show here.</string>
+    <string name="remote_no_commands">Commands you add in PhoneDeskSync on the PC, under Settings, Phone remote, show here.</string>
 
     <string name="copy_nothing">Nothing to send. Copy something first.</string>
-    <string name="copy_unreadable">Lumen couldn\'t read the copied picture.</string>
+    <string name="copy_unreadable">PhoneDeskSync couldn\'t read the copied picture.</string>
     <string name="copy_no_pc">No PC that takes pictures is linked right now.</string>
 
     <string name="widget_pc">Your PC</string>
@@ -154,12 +154,12 @@
     <string name="widget_sample_share">On your PC</string>
     <string name="widget_sample_sound">Played here</string>
     <string name="widget_no_sound">Your PC didn\'t send its sound.</string>
-    <string name="widget_add_yourself">This home screen can\'t add it for you. Hold an empty spot on it, choose Widgets, then Lumen.</string>
+    <string name="widget_add_yourself">This home screen can\'t add it for you. Hold an empty spot on it, choose Widgets, then PhoneDeskSync.</string>
 
     <string name="tile_live">Live</string>
     <plurals name="tile_watching">
         <item quantity="one">%d watching</item>
         <item quantity="other">%d watching</item>
     </plurals>
-    <string name="tile_already_added">Lumen is already in Quick Settings.</string>
+    <string name="tile_already_added">PhoneDeskSync is already in Quick Settings.</string>
 </resources>

@@ -1,4 +1,4 @@
-//! What the screens show of looking for a newer Lumen and installing it: at the top of the About page, and on the home
+//! What the screens show of looking for a newer PhoneDeskSync and installing it: at the top of the About page, and on the home
 //! screen once there is one. How it moves is in [`lumen_kit::ui::update`].
 
 use std::sync::Arc;
@@ -44,14 +44,14 @@ impl News {
     /// What there is to say, in a few words and a sentence. A download has its percent for a sentence.
     fn says(&self, now_ms: u64) -> (String, String) {
         let (title, detail) = match (&self.update, self.check) {
-            (Some(Update::Available { version }), _) => return (format!("Lumen {version} is ready"), "It downloads from GitHub, then Android installs it.".into()),
-            (Some(Update::Downloading { version, .. }), _) => return (format!("Downloading Lumen {version}"), String::new()),
+            (Some(Update::Available { version }), _) => return (format!("PhoneDeskSync {version} is ready"), "It downloads from GitHub, then Android installs it.".into()),
+            (Some(Update::Downloading { version, .. }), _) => return (format!("Downloading PhoneDeskSync {version}"), String::new()),
             (Some(Update::Installing { version }), _) => {
-                return (format!("Installing Lumen {version}"), "Android may ask you to confirm. Lumen closes when it is done.".into());
+                return (format!("Installing PhoneDeskSync {version}"), "Android may ask you to confirm. PhoneDeskSync closes when it is done.".into());
             }
-            (Some(Update::Failed { version, message }), _) => return (format!("Lumen {version} wasn't installed"), message.clone()),
-            (None, Check::Current(at)) => return ("Lumen is up to date".into(), format!("Checked {}.", ago(now_ms, at))),
-            (None, Check::NotYet) => ("New versions", "Lumen looks for one when it opens."),
+            (Some(Update::Failed { version, message }), _) => return (format!("PhoneDeskSync {version} wasn't installed"), message.clone()),
+            (None, Check::Current(at)) => return ("PhoneDeskSync is up to date".into(), format!("Checked {}.", ago(now_ms, at))),
+            (None, Check::NotYet) => ("New versions", "PhoneDeskSync looks for one when it opens."),
             (None, Check::Checking) => ("Checking for updates…", "Asking GitHub for the latest version."),
             (None, Check::Failed) => ("Couldn't check for updates", "Check the connection, or try again later."),
             (None, Check::Never) => ("This is a test build", "It doesn't update itself."),
@@ -103,7 +103,7 @@ fn tell(ui: &mut Ui, flow: &Flow<News>, id: &str, rect: Rect, now_ms: u64) {
     flow.tell(ui, Id::unique((id, "news")), rect, format!("{title}. {detail}").trim());
 }
 
-/// The top of the About page: Lumen's icon with the light around it, its version, and how looking for a newer one goes.
+/// The top of the About page: PhoneDeskSync's icon with the light around it, its version, and how looking for a newer one goes.
 pub fn hero(ui: &mut Ui, page: &Page, flow: &Flow<News>, now_ms: u64, action: &mut Option<Action>) {
     const MARK: f32 = 92.0;
     let top = ui.cursor().min.y;
@@ -111,7 +111,7 @@ pub fn hero(ui: &mut Ui, page: &Page, flow: &Flow<News>, now_ms: u64, action: &m
     let mark = Rect::from_center_size(pos2(middle, top + 66.0), vec2(MARK, MARK));
     widgets::glow(&light(ui, top), mark.center(), 190.0, theme::AMBER.gamma_multiply(0.18));
     flow.mark(ui, mark, theme::bg());
-    let name = theme::headline(ui.painter(), "Lumen", 32.0, theme::TEXT, page.width);
+    let name = theme::headline(ui.painter(), "PhoneDeskSync", 32.0, theme::TEXT, page.width);
     ui.painter().galley(pos2(middle - name.size().x / 2.0, mark.max.y + 18.0), name, theme::TEXT);
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     ui.painter().text(pos2(middle, mark.max.y + 59.0), Align2::CENTER_TOP, version, theme::regular(15.0), theme::MUTED);

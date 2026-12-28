@@ -736,7 +736,7 @@ impl Hub {
         let settings = self.shared.store.get();
         let note = Note {
             key: DESK.into(),
-            app_name: "Lumen".into(),
+            app_name: "PhoneDeskSync".into(),
             title: format!("{} sees this PC's screen", self.phone_name(&settings, &phone)),
             body: "It can move the pointer and type here too.".into(),
             buttons: vec![Button { index: 0, title: "Stop".into(), ..Button::default() }],
@@ -794,7 +794,7 @@ impl Hub {
         let note = Note {
             phone: arrived.phone.clone(),
             key: key.clone(),
-            app_name: "Lumen".into(),
+            app_name: "PhoneDeskSync".into(),
             phone_name: self.phone_told(&settings, &arrived.phone),
             title,
             body,

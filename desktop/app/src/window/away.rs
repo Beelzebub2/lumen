@@ -91,7 +91,7 @@ impl Away {
         let form = self.forms.entry(id.to_owned()).or_default();
         let setup = form.setup.lock().unwrap().clone();
         if let Setup::Code(code) = &setup {
-            let detail = "Sign in there and type this code. Lumen asks GitHub for no permissions, and the server keeps neither your name nor your password.";
+            let detail = "Sign in there and type this code. PhoneDeskSync asks GitHub for no permissions, and the server keeps neither your name nor your password.";
             if card.icon(&icons::GLOBE, true).button(ui, &control, &format!("GitHub code: {code}"), detail, "Copy and open GitHub", true) {
                 ui.ctx().copy_text(code.clone());
                 if let Err(error) = crate::system::open_page(SIGN_IN_PAGE) {
@@ -112,7 +112,7 @@ impl Away {
             Setup::Starting => "One moment…",
             Setup::Failed(why) => why,
             _ if form.own => "Reach this phone away from home through a server of your choice.",
-            _ => "Reach this phone away from home through Lumen's server, encrypted between your devices. Needs a GitHub account.",
+            _ => "Reach this phone away from home through PhoneDeskSync's server, encrypted between your devices. Needs a GitHub account.",
         };
         let ready = enabled && !pending && (!form.own || !form.url.trim().is_empty());
         let start = card.icon(&icons::GLOBE, false).button(ui, &control, "Remote Link", detail, "Turn on", ready);

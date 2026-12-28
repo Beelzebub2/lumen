@@ -61,7 +61,7 @@ fn title(view: &View) -> String {
         return speaker.name.clone();
     }
     match view.linked.as_slice() {
-        [] => view.settings.pcs.iter().max_by_key(|pc| pc.last_seen_at.max(pc.added_at)).map_or("Lumen".into(), |pc| pc.name.clone()),
+        [] => view.settings.pcs.iter().max_by_key(|pc| pc.last_seen_at.max(pc.added_at)).map_or("PhoneDeskSync".into(), |pc| pc.name.clone()),
         [pc] => pc.name.clone(),
         pcs => format!("{} PCs", pcs.len()),
     }
@@ -108,7 +108,7 @@ fn sound(view: &View) -> (Sound, String) {
     }
     let why = match view.linked.first() {
         _ if !view.settings.link => "Link is off".into(),
-        _ if !view.settings.speaker => "Off in Lumen".into(),
+        _ if !view.settings.speaker => "Off in PhoneDeskSync".into(),
         Some(pc) => format!("{} can't send its sound", pc.name),
         None => "No PC linked".into(),
     };
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn names_the_pc_and_how_it_is() {
         let mut view = View { url: Some("http://192.168.1.42".into()), ..View::default() };
-        assert_eq!(says(&view), ("Lumen".into(), "Show this phone on your PC".into()));
+        assert_eq!(says(&view), ("PhoneDeskSync".into(), "Show this phone on your PC".into()));
         view = at_home();
         assert_eq!(says(&view), ("Desk PC".into(), "Not linked right now".into()), "the one seen last");
         assert!(!Glance::of(&view).active);
@@ -204,7 +204,7 @@ mod tests {
 
         view.speaker = None;
         view.settings.speaker = false;
-        assert_eq!(sound(&view), (Sound::Away, "Off in Lumen".into()));
+        assert_eq!(sound(&view), (Sound::Away, "Off in PhoneDeskSync".into()));
         assert!(player(&view).is_none());
     }
 }

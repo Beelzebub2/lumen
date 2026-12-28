@@ -231,7 +231,7 @@ struct State {
 impl Viewer {
     pub fn new(event_loop: &ActiveEventLoop, shared: Arc<Shared>, phone: &Phone) -> Result<Viewer, String> {
         let attributes = Window::default_attributes()
-            .with_title(format!("{} · Lumen", phone.name))
+            .with_title(format!("{} · PhoneDeskSync", phone.name))
             .with_inner_size(LogicalSize::new(420.0, 860.0))
             .with_min_inner_size(LogicalSize::new(240.0, 240.0));
         // X11 desktops only leave a window where Lumen puts it when it had a place from the start.
@@ -337,7 +337,7 @@ impl Viewer {
     pub fn dropped(&mut self, takes: bool, count: usize) {
         let name = &self.state.name;
         let words = match (takes, count) {
-            (false, _) => format!("{name} has to be linked and take files from your PCs, in its Lumen settings"),
+            (false, _) => format!("{name} has to be linked and take files from your PCs, in its PhoneDeskSync settings"),
             (true, 0) => "There was no file in that".to_string(),
             (true, 1) => format!("Sending 1 file to {name}"),
             (true, count) => format!("Sending {count} files to {name}"),
@@ -588,7 +588,7 @@ impl State {
                 self.retry_delay = FIRST_RETRY;
                 let name = if welcome.device.trim().is_empty() { "Phone".to_string() } else { welcome.device.trim().to_string() };
                 self.name = name.clone();
-                window.set_title(&format!("{name} · Lumen"));
+                window.set_title(&format!("{name} · PhoneDeskSync"));
                 self.remember_credentials(&welcome, &name);
                 if !matches!(self.view, View::Live) {
                     self.show_status("Starting the stream…", &format!("Connected to {name}."), true, None, false);
@@ -780,8 +780,8 @@ impl State {
 
     fn toggle_control(&mut self) {
         match self.control_phone.as_deref() {
-            Some("setup") => return self.toast("To control the phone, open Lumen's settings on it and set up Control from your PC"),
-            Some("off") => return self.toast("Control is off on the phone. Turn it on under Control in Lumen."),
+            Some("setup") => return self.toast("To control the phone, open PhoneDeskSync's settings on it and set up Control from your PC"),
+            Some("off") => return self.toast("Control is off on the phone. Turn it on under Control in PhoneDeskSync."),
             _ => {}
         }
         if self.covering() {
@@ -882,7 +882,7 @@ impl State {
             }
             Refusal::BadPin => {
                 self.forget_credentials();
-                self.show_gate("That PIN is not right. Check the PIN in the Lumen app on your phone.", true);
+                self.show_gate("That PIN is not right. Check the PIN in the PhoneDeskSync app on your phone.", true);
             }
             Refusal::Locked(wait) => {
                 self.forget_credentials();
@@ -891,8 +891,8 @@ impl State {
                 self.lock_ended = false;
             }
             Refusal::Busy => self.give_up("Too many viewers", "Up to 4 viewers can watch at the same time. Close another one and try again."),
-            Refusal::PhoneOutdated => self.give_up("Update Lumen on your phone", "The one there is from before Lumen kept the PIN to itself on your network, so this PC doesn't connect to it."),
-            Refusal::PcOutdated => self.give_up("Update Lumen on this PC", "Your phone has a newer Lumen, and this one can't connect to it."),
+            Refusal::PhoneOutdated => self.give_up("Update PhoneDeskSync on your phone", "The one there is from before PhoneDeskSync kept the PIN to itself on your network, so this PC doesn't connect to it."),
+            Refusal::PcOutdated => self.give_up("Update PhoneDeskSync on this PC", "Your phone has a newer PhoneDeskSync, and this one can't connect to it."),
             Refusal::Impostor => self.give_up("This isn't your phone", "What answers at its address couldn't prove that it is your phone. Nothing was shown to it."),
             // Temporary: the connection ends next and the window reconnects.
             Refusal::NotNow => {}
@@ -931,7 +931,7 @@ impl State {
         }
         if end == End::Stopped {
             self.leave_fullscreen(window);
-            self.show_status("Sharing stopped", "Start sharing again in the Lumen app and this window reconnects by itself.", true, None, true);
+            self.show_status("Sharing stopped", "Start sharing again in the PhoneDeskSync app and this window reconnects by itself.", true, None, true);
             self.retry_delay = Duration::from_secs(2);
         } else if end == End::InUse {
             self.leave_fullscreen(window);
@@ -939,7 +939,7 @@ impl State {
             self.show_status("Your phone is being watched", detail, true, None, false);
             self.retry_delay = LONGEST_RETRY;
         } else if !self.had_welcome {
-            self.show_status("Waiting for your phone", "Open Lumen on your phone and tap Go live. This window connects by itself.", true, None, true);
+            self.show_status("Waiting for your phone", "Open PhoneDeskSync on your phone and tap Go live. This window connects by itself.", true, None, true);
         } else {
             self.show_status("Reconnecting…", "The connection to your phone was interrupted.", true, None, true);
         }
@@ -1434,7 +1434,7 @@ impl State {
         let error = self.gate_error;
         self.scene(ui, full, "gate", true, |ui, width| {
             Self::heading(ui, "Enter the PIN", width);
-            Self::muted(ui, "The 6 digits Lumen shows on your phone.", width);
+            Self::muted(ui, "The 6 digits PhoneDeskSync shows on your phone.", width);
             ui.add_space(24.0);
             pin_cells(ui, width, &pin_text, &digit_at, checking);
             ui.add_space(12.0);

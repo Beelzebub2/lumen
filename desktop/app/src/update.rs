@@ -1,4 +1,4 @@
-//! Keeps an installed Lumen up to date from its GitHub releases.
+//! Keeps an installed PhoneDeskSync up to date from its GitHub releases.
 //!
 //! Every few hours, and when the person asks, the app asks GitHub for the latest release. When it is newer, the window
 //! offers it. How it then gets on this PC is in `setup`: on Windows the app downloads and installs it, on Linux it
@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 
 use crate::ui::update::{Stage, State};
 
-const LATEST: &str = "https://api.github.com/repos/Beelzebub2/lumen/releases/latest";
+use lumen_kit::release_origin::LATEST;
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 /// How long GitHub has to name the latest release.
@@ -26,7 +26,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 pub struct Words {
     /// About a copy that doesn't look for updates.
     pub never: &'static str,
-    /// After "Lumen" and the new version: in the side bar, and in the settings.
+    /// After "PhoneDeskSync" and the new version: in the side bar, and in the settings.
     pub ready: (&'static str, &'static str),
     /// The button that gets it, and the same once pressed.
     pub get: (&'static str, &'static str),
@@ -144,7 +144,7 @@ impl Updater {
                         *self.setup.lock().unwrap() = Some(ready);
                         UpdateState::Ready { version }
                     }
-                    Err(error) => failed(error, format!("Couldn't download Lumen {version}. Try again later.")),
+                    Err(error) => failed(error, format!("Couldn't download PhoneDeskSync {version}. Try again later.")),
                 }
             }
             Err(error) => failed(error, "Couldn't check. See if you're online, or try again later.".into()),
@@ -174,13 +174,13 @@ impl Updater {
             show(match end {
                 "ready" => UpdateState::Ready { version },
                 "current" => UpdateState::Current { checked: now_ms() },
-                "lost" => UpdateState::Failed(format!("Couldn't download Lumen {version}. Try again later.")),
+                "lost" => UpdateState::Failed(format!("Couldn't download PhoneDeskSync {version}. Try again later.")),
                 _ => UpdateState::Failed("Couldn't check. See if you're online, or try again later.".into()),
             });
         }
     }
 
-    /// Installs the update, or shows the person where it is. Returns whether Lumen has to close for that now.
+    /// Installs the update, or shows the person where it is. Returns whether PhoneDeskSync has to close for that now.
     pub fn install(&self, amoled: bool) -> Result<bool, String> {
         setup::install(self.setup.lock().unwrap().as_ref().ok_or("No update is ready.")?, amoled)
     }
@@ -204,7 +204,7 @@ pub fn now_ms() -> u64 {
 async fn newer() -> Result<Option<(reqwest::Client, setup::Download)>, String> {
     let current = current();
     let client = reqwest::Client::builder()
-        .user_agent(format!("Lumen-Desktop/{current}"))
+        .user_agent(format!("PhoneDeskSync-Desktop/{current}"))
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
@@ -223,7 +223,7 @@ async fn newer() -> Result<Option<(reqwest::Client, setup::Download)>, String> {
         .json()
         .await
         .map_err(|error| error.to_string())?;
-    let download = setup::pick(&release).ok_or("The latest release has nothing for this PC that Lumen can trust.")?;
+    let download = setup::pick(&release).ok_or("The latest release has nothing for this PC that PhoneDeskSync can trust.")?;
     Ok(is_newer(&download.version, &current).then_some((client, download)))
 }
 

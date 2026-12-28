@@ -62,7 +62,7 @@ pub enum Screen {
 impl Screen {
     fn title(self) -> &'static str {
         match self {
-            Screen::Home => "Lumen",
+            Screen::Home => "PhoneDeskSync",
             Screen::Settings => "Settings",
             Screen::Sharing => "Screen sharing",
             Screen::Control => "Control from your PC",

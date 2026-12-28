@@ -12,7 +12,7 @@ use crate::gate;
 use crate::server::Socket;
 
 /// What the phone shows when a PC only knows the ways from before 1.12.
-const OUTDATED: &str = "A PC with an older Lumen tried to connect. Update Lumen there, or reload the page in its browser.";
+const OUTDATED: &str = "A PC with an older PhoneDeskSync tried to connect. Update PhoneDeskSync there, or reload the page in its browser.";
 
 /// Finds out who the PC at `remote` is. `None` when it can't prove itself, and was told so.
 pub async fn arrive(ws: &mut Socket, remote: SocketAddr, core: &'static Core, channel: Channel) -> Option<(Who, Session)> {

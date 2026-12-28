@@ -122,7 +122,7 @@ impl SignInFailure {
             Self::TooManyPairs => "This GitHub account has too many paired devices. Forget one first.",
             Self::Blocked => "This GitHub account can't use this server.",
             Self::GithubUnavailable => "GitHub didn't answer. Try again later.",
-            Self::Unknown => "The server refused. Update Lumen and try again.",
+            Self::Unknown => "The server refused. Update PhoneDeskSync and try again.",
         }
     }
 }

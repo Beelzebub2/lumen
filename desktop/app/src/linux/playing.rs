@@ -51,7 +51,7 @@ impl Playing {
                     tokio::select! {
                         result = watch(&bus, &events) => {
                             if let Err(error) = result {
-                                log::warn!("Lumen does not see what plays here: {error}");
+                                log::warn!("PhoneDeskSync does not see what plays here: {error}");
                             }
                         }
                         _ = done.notified() => {}

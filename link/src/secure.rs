@@ -136,7 +136,7 @@ impl std::fmt::Display for LinkError {
             LinkError::Refused(code) => write!(f, "the phone refused the link ({code})"),
             LinkError::Impostor => write!(f, "the phone could not prove it is the saved phone"),
             LinkError::Locked(_) => write!(f, "too many wrong PINs"),
-            LinkError::Outdated => write!(f, "the phone needs a newer Lumen"),
+            LinkError::Outdated => write!(f, "the phone needs a newer PhoneDeskSync"),
             LinkError::Sealed => write!(f, "a link frame did not open"),
             LinkError::TooBig => write!(f, "a link message was too large"),
             LinkError::Malformed => write!(f, "a link message could not be read"),

@@ -561,7 +561,7 @@ fn enqueue(pictures: &mut Pictures, what: &What, frame: u64) {
     }
 }
 
-const ODD: &str = "The phone answered something else. Is Lumen up to date there?";
+const ODD: &str = "The phone answered something else. Is PhoneDeskSync up to date there?";
 
 /// Puts the answer to `job` where it belongs.
 fn settle(held: &mut Held, job: Job, result: Result<Answer, Trouble>) {

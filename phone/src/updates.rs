@@ -1,4 +1,4 @@
-//! Finds newer Lumen releases on GitHub and installs them. releases.rs picks the release; Updates.java does the HTTPS
+//! Finds newer PhoneDeskSync releases on GitHub and installs them. releases.rs picks the release; Updates.java does the HTTPS
 //! and hands the APK to Android.
 
 use std::sync::Mutex;
@@ -18,7 +18,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 static LAST_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 static FOUND: Mutex<Option<Release>> = Mutex::new(None);
 
-/// Asks GitHub for a newer Lumen, at most every six hours.
+/// Asks GitHub for a newer PhoneDeskSync, at most every six hours.
 pub fn check(core: &'static Core) {
     let recent = LAST_CHECK.lock().unwrap().is_some_and(|at| at.elapsed() < CHECK_EVERY);
     if !recent {
@@ -26,7 +26,7 @@ pub fn check(core: &'static Core) {
     }
 }
 
-/// Asks GitHub for a newer Lumen, unless it is being asked already or a newer one was found.
+/// Asks GitHub for a newer PhoneDeskSync, unless it is being asked already or a newer one was found.
 pub fn check_now(core: &'static Core) {
     let mut free = false;
     core.change(|state| {
@@ -45,7 +45,7 @@ pub fn check_now(core: &'static Core) {
             return;
         }
         let Some(release) = latest() else {
-            // Offline, rate limited or GitHub down: tried again the next time Lumen opens.
+            // Offline, rate limited or GitHub down: tried again the next time PhoneDeskSync opens.
             *LAST_CHECK.lock().unwrap() = None;
             core.change(|state| state.check = Check::Failed);
             return;
@@ -54,7 +54,7 @@ pub fn check_now(core: &'static Core) {
             core.change(|state| state.check = Check::Current(crate::signal::now_ms()));
             return;
         }
-        log::info!("Lumen {} is available", release.version);
+        log::info!("PhoneDeskSync {} is available", release.version);
         let version = release.version.clone();
         *FOUND.lock().unwrap() = Some(release);
         core.change(|state| {
@@ -64,7 +64,7 @@ pub fn check_now(core: &'static Core) {
     });
 }
 
-/// The latest release, or None when GitHub doesn't answer with one Lumen can trust.
+/// The latest release, or None when GitHub doesn't answer with one PhoneDeskSync can trust.
 fn latest() -> Option<Release> {
     let answer = jvm::with_env(|env| {
         let class = jvm::bridge(env)?;

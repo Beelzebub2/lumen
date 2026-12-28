@@ -27,7 +27,7 @@ import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * Android's part of updating Lumen: HTTPS, and handing the APK to the package installer. libLumen.so decides which
+ * Android's part of updating PhoneDeskSync: HTTPS, and handing the APK to the package installer. libLumen.so decides which
  * release to take (update.rs). The APK must match the SHA-256 GitHub recorded for it and be signed with the same key
  * as this copy; Android itself also refuses an update signed with a different key.
  */
@@ -35,11 +35,11 @@ final class Updates {
 
     private static final String TAG = "LumenUpdates";
     private static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
-    private static final String USER_AGENT = "Lumen-Android/" + BuildConfig.VERSION_NAME;
+    private static final String USER_AGENT = "PhoneDeskSync-Android/" + BuildConfig.VERSION_NAME;
 
     /**
      * Android's install confirmation, waiting to be shown. Android doesn't let an app open a screen from the
-     * background, so it waits until Lumen is in front.
+     * background, so it waits until PhoneDeskSync is in front.
      */
     private static Intent confirmation;
 
@@ -131,7 +131,7 @@ final class Updates {
         return file;
     }
 
-    /** The download must be Lumen, signed with the key this copy was signed with. */
+    /** The download must be PhoneDeskSync, signed with the key this copy was signed with. */
     private static void checkPackage(Context context, File file)
         throws UpdateException, NoSuchAlgorithmException, PackageManager.NameNotFoundException {
         PackageManager packages = context.getPackageManager();
@@ -142,7 +142,7 @@ final class Updates {
         if (downloaded == null || !context.getPackageName().equals(downloaded.packageName)
             || expected.isEmpty() || !expected.equals(signers(downloaded))) {
             file.delete();
-            throw new UpdateException("The download isn't signed like this copy of Lumen. Nothing was installed.");
+            throw new UpdateException("The download isn't signed like this copy of PhoneDeskSync. Nothing was installed.");
         }
     }
 
@@ -163,7 +163,7 @@ final class Updates {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(context.getPackageName());
         params.setSize(apk.length());
-        // Once Lumen has installed itself, Android 12 and later can update it without asking again.
+        // Once PhoneDeskSync has installed itself, Android 12 and later can update it without asking again.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         }

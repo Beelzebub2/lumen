@@ -105,7 +105,7 @@ final class PhoneCalls {
                     default:
                 }
             } catch (RuntimeException e) {
-                Log.w(TAG, "Android didn't let Lumen " + action + " the call", e);
+                Log.w(TAG, "Android didn't let PhoneDeskSync " + action + " the call", e);
             }
         });
     }

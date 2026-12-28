@@ -100,7 +100,7 @@ pub fn another_setup_is_open() -> bool {
 
 /// Brings the open setup's window to the front. Returns false if no such window was found.
 pub fn show_other_setup() -> bool {
-    for title in [w!("Lumen Setup"), w!("Uninstall Lumen")] {
+    for title in [w!("PhoneDeskSync Setup"), w!("Uninstall PhoneDeskSync"), w!("Lumen Setup"), w!("Uninstall Lumen")] {
         unsafe {
             if let Ok(window) = FindWindowW(None, title) {
                 if IsIconic(window).as_bool() {
@@ -116,12 +116,12 @@ pub fn show_other_setup() -> bool {
 
 pub fn show_note(text: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), w!("Lumen Setup"), MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(None, &HSTRING::from(text), w!("PhoneDeskSync Setup"), MB_OK | MB_ICONINFORMATION);
     }
 }
 
 pub fn show_error(text: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), w!("Lumen Setup"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(text), w!("PhoneDeskSync Setup"), MB_OK | MB_ICONERROR);
     }
 }

@@ -207,11 +207,11 @@ pub fn watch(changed: impl Fn() + Send + 'static) {
                 changed();
             }
         } else if let Err(error) = watch_x11(&changed) {
-            log::warn!("Lumen does not see what is copied on this PC: {error}");
+            log::warn!("PhoneDeskSync does not see what is copied on this PC: {error}");
         }
     });
     if let Err(error) = watching {
-        log::warn!("Lumen does not see what is copied on this PC: {error}");
+        log::warn!("PhoneDeskSync does not see what is copied on this PC: {error}");
     }
 }
 
@@ -321,7 +321,7 @@ fn connect() -> Outcome<Control> {
     listener.copied = Some(sender);
     std::thread::Builder::new().name("lumen-wayland".into()).spawn(move || loop {
         if let Err(error) = queue.blocking_dispatch(&mut listener) {
-            return log::warn!("Lumen no longer sees what is copied on this PC: {error}");
+            return log::warn!("PhoneDeskSync no longer sees what is copied on this PC: {error}");
         }
     })?;
     Ok(Control { wayland, give, current, copied: Mutex::new(Some(copied)) })

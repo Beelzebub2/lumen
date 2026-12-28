@@ -106,13 +106,13 @@ fn register() {
     }
     match windows_registry::CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{APP_ID}")) {
         Ok(key) => {
-            let _ = key.set_string("DisplayName", "Lumen");
+            let _ = key.set_string("DisplayName", "PhoneDeskSync");
             if let Some(icon) = icon {
                 let _ = key.set_string("IconUri", icon.to_string_lossy().as_ref());
             }
             let _ = key.set_string("IconBackgroundColor", "FF161512");
         }
-        Err(error) => log::warn!("Could not register Lumen for notifications: {error}"),
+        Err(error) => log::warn!("Could not register PhoneDeskSync for notifications: {error}"),
     }
     unsafe {
         let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID));

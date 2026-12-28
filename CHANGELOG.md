@@ -1,8 +1,19 @@
 # Changelog
 
-Notable changes to Lumen are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/).
+Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [1.15.0] - 2026-12-28
+
+**Update the phone app and desktop app before the GitHub repository changes its name.** Install this version over Lumen rather than uninstalling it. It keeps the existing app and package identities, settings and saved pairs. The download filenames still say Lumen so older releases can find this update. If you miss this update before the repository moves, an older app may fail to find new releases automatically; in that case, download and install the official update over your existing installation.
+
+**Coming from 1.11.0 or older?** Update both apps and see [what 1.12.0 changed](https://github.com/Beelzebub2/lumen/blob/main/CHANGELOG.md#1120---2026-12-26). Until both are updated, a new PC can't be saved and the phone's screen doesn't open on the PC.
+
+### Changed
+
+- Lumen is now PhoneDeskSync, with new artwork and branding in both apps and their documentation. Existing installations and paired devices keep their identities.
+- Both apps now check for updates using the repository's permanent GitHub ID. Downloads from the original and new repository names are accepted only from the official repository and the matching version, filename and SHA-256 digest. The Android update still checks the original signing certificate.
 
 ## [1.14.0] - 2026-12-27
 
@@ -264,7 +275,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/Beelzebub2/lumen/compare/v1.11.0...v1.12.0

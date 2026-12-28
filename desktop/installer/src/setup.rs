@@ -15,7 +15,7 @@ use crate::system::{self, Folder};
 
 /// The version of the Lumen app inside this setup.
 pub const VERSION: &str = env!("LUMEN_APP_VERSION");
-const PUBLISHER: &str = "Lumen";
+const PUBLISHER: &str = "PhoneDeskSync";
 /// The app's identifier, which names the folder under the local app data that keeps its saved phones.
 const APP_IDENTIFIER: &str = "dev.lumen.desktop";
 
@@ -23,7 +23,7 @@ const APP_EXE: &str = "Lumen.exe";
 /// A copy of this setup, kept with the app so Windows can remove it later.
 pub const UNINSTALLER_EXE: &str = "Uninstall Lumen.exe";
 const SHORTCUT: &str = "Lumen.lnk";
-const SHORTCUT_DESCRIPTION: &str = "See and hear your phone on this PC";
+const SHORTCUT_DESCRIPTION: &str = "PhoneDeskSync — see and hear your phone on this PC";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,11 +122,11 @@ pub struct Failure {
 
 impl Failure {
     fn running() -> Failure {
-        Failure { kind: "running", message: "Lumen is open.".into() }
+        Failure { kind: "running", message: "PhoneDeskSync is open.".into() }
     }
 
     fn missing() -> Failure {
-        Failure { kind: "missing", message: "Lumen isn't installed.".into() }
+        Failure { kind: "missing", message: "PhoneDeskSync isn't installed.".into() }
     }
 
     pub fn failed(message: impl Into<String>) -> Failure {
@@ -269,7 +269,7 @@ pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -
 fn register(dir: &Path, app: &Path, uninstaller: &Path) -> Result<(), Failure> {
     let bytes: u64 = [app, uninstaller].iter().filter_map(|file| fs::metadata(file).ok()).map(|meta| meta.len()).sum();
     let key = CURRENT_USER.create(UNINSTALL_KEY)?;
-    key.set_string("DisplayName", "Lumen")?;
+    key.set_string("DisplayName", "PhoneDeskSync")?;
     key.set_string("DisplayVersion", VERSION)?;
     key.set_string("Publisher", PUBLISHER)?;
     key.set_string("DisplayIcon", format!("{},0", app.display()))?;

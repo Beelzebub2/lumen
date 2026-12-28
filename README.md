@@ -1,13 +1,17 @@
-# Lumen
+# PhoneDeskSync
 
-Lumen mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the Lumen desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, texts and calls, files and photos, the clipboard, music, and the PC's sound on the phone.
+![PhoneDeskSync: a phone connected to a laptop](website/assets/phonedesksync-banner.jpg)
+
+PhoneDeskSync (formerly Lumen) mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the PhoneDeskSync desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, texts and calls, files and photos, the clipboard, music, and the PC's sound on the phone.
 
 ## Use it
 
+Releases through 1.14.0 appear as **Lumen** in the apps. Download files and existing folders keep the old names for compatibility. If your installed copy cannot find updates, download the latest release from this repository and install it over the existing app; do not uninstall or forget the pairing.
+
 1. Download `lumen-<version>.apk` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it on the phone (Android 10 or later). Android asks you to allow installs from the browser or file manager you open it with.
 2. Connect the phone and the PC to the same network.
-3. Open Lumen and tap **Go live**. Allow screen capture; on Android 14 and later you choose there between the whole screen and [one app](#share-one-app).
-4. On the PC, open the address Lumen shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
+3. Open PhoneDeskSync and tap **Go live**. Allow screen capture; on Android 14 and later you choose there between the whole screen and [one app](#share-one-app).
+4. On the PC, open the address PhoneDeskSync shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
 
 A saved PC connects without the PIN from then on, as soon as you go live. The phone lists them on its **PCs** page; tap the arrow beside one and then **Forget** to make it ask for the PIN again. **New PIN**, next to the PIN on the same page, doesn't affect saved PCs.
 
@@ -19,27 +23,27 @@ Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
 
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
-- The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: Lumen downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow Lumen to install apps. Installing closes Lumen, so it also ends sharing.
-- The desktop app, when installed with Lumen Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes Lumen, installs the update and opens Lumen again, keeping your saved phones and shortcuts.
+- The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
+- The desktop app, when installed with PhoneDeskSync Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes PhoneDeskSync, installs the update and opens PhoneDeskSync again, keeping your saved phones and shortcuts.
 - The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
 They ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
 
 ### Desktop app (Windows)
 
-Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs Lumen for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates Lumen in place and keeps your saved phones. To remove Lumen, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
+Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs PhoneDeskSync for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates PhoneDeskSync in place and keeps your saved phones. To remove PhoneDeskSync, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
-The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, what plays on it, who calls, and its latest notifications. Below them are the phones' messages, photos and files, the notifications of all your phones, the clipboard, screen and sound, and Lumen's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs Lumen open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
+The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, what plays on it, who calls, and its latest notifications. Below them are the phones' messages, photos and files, the notifications of all your phones, the clipboard, screen and sound, and PhoneDeskSync's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs PhoneDeskSync open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
-Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. Turn on **Wallpaper** in the phone app, under **Settings > Files and photos**, and the PC draws it with the wallpaper itself; until then that stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, Lumen goes by its model or name.
+Each phone is drawn the way it looks: a linked phone tells the PC the shape of its screen, its corners, where its camera is and the main colours of its wallpaper. Turn on **Wallpaper** in the phone app, under **Settings > Files and photos**, and the PC draws it with the wallpaper itself; until then that stays on the phone. For a phone that isn't linked, or runs Lumen 1.4 or older, PhoneDeskSync goes by its model or name.
 
-Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that Lumen is open on it, press the search button under **Add phone**, or type the address the phone app shows under **By its address**.
+Each phone window can be moved, resized, kept on top (**T**) and made full screen (**F**). It takes the phone's shape when the first picture arrives and again when the phone turns. The controls sit next to the picture, not on it: in a column on the right while the phone is upright, in a row below while it is on its side. They float over the picture, and hide when the mouse rests, only in a very small window or when the picture fills the whole screen. If a phone does not show up, check that PhoneDeskSync is open on it, press the search button under **Add phone**, or type the address the phone app shows under **By its address**.
 
-Windows may ask whether Lumen can use the network the first time it starts. Lumen listens for the phones' mDNS announcements; if you block it, Lumen falls back to checking the addresses of your local network, which takes a few seconds longer.
+Windows may ask whether PhoneDeskSync can use the network the first time it starts. PhoneDeskSync listens for the phones' mDNS announcements; if you block it, PhoneDeskSync falls back to checking the addresses of your local network, which takes a few seconds longer.
 
 ### Desktop app (Linux)
 
-Lumen runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
+PhoneDeskSync runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
 
 ```sh
 sudo apt install ./lumen-desktop_<version>_amd64.deb            # Ubuntu, Debian
@@ -52,16 +56,16 @@ On Arch Linux, bring the system up to date first (`sudo pacman -Syu`): the packa
 It works like the app for Windows, described above, and this is different:
 
 - The panel in the Start menu is a Windows feature. On Linux there is none.
-- Lumen waits among the desktop's status icons when you close its window. GNOME shows such icons only with an extension, which Ubuntu comes with. Without one, start Lumen again to get its window back; to quit it, right-click its icon among your apps and choose **Quit Lumen**.
-- Your desktop shows the phone's notifications, and the menu at Lumen's icon is the desktop's own. Under X11 you can have Lumen's cards instead (**Notifications > Lumen's own notifications**), and the middle button opens Lumen's menu. Wayland lets no program put windows in a corner of the screen.
+- PhoneDeskSync waits among the desktop's status icons when you close its window. GNOME shows such icons only with an extension, which Ubuntu comes with. Without one, start PhoneDeskSync again to get its window back; to quit it, right-click its icon among your apps and choose **Quit PhoneDeskSync**.
+- Your desktop shows the phone's notifications, and the menu at PhoneDeskSync's icon is the desktop's own. Under X11 you can have PhoneDeskSync's cards instead (**Notifications > PhoneDeskSync's own notifications**), and the middle button opens PhoneDeskSync's menu. Wayland lets no program put windows in a corner of the screen.
 - KDE shows a reply box in the phone's notifications. GNOME has none, so there the notification comes without its **Reply** button.
 - On Wayland, programs can't keep their own windows on top of others. Phone windows have no pin button there; use the window menu of your desktop, if it has one (**Alt+Space**).
 - Playing the PC's sound on the phone needs PipeWire, which these systems come with.
-- On Wayland, files can't be dropped on Lumen's windows. Use **Choose…** on the **Files** page.
-- To use the phone as a remote on Wayland, your desktop asks once whether Lumen may control the pointer and keyboard. That goes through its remote desktop portal, which GNOME and KDE have.
+- On Wayland, files can't be dropped on PhoneDeskSync's windows. Use **Choose…** on the **Files** page.
+- To use the phone as a remote on Wayland, your desktop asks once whether PhoneDeskSync may control the pointer and keyboard. That goes through its remote desktop portal, which GNOME and KDE have.
 - To show the PC on the phone, your desktop asks what to share. This goes through its screen sharing portal, the same one browsers use for video calls.
 
-Video is decoded and encoded through GStreamer, on the graphics card when its driver can. Fedora leaves H.264 out of its graphics drivers; there, `sudo dnf install gstreamer1-plugin-openh264` gives Lumen a decoder that runs on the processor. If a firewall is on, allow mDNS (UDP port 5353) so phones are found quickly.
+Video is decoded and encoded through GStreamer, on the graphics card when its driver can. Fedora leaves H.264 out of its graphics drivers; there, `sudo dnf install gstreamer1-plugin-openh264` gives PhoneDeskSync a decoder that runs on the processor. If a firewall is on, allow mDNS (UDP port 5353) so phones are found quickly.
 
 ### Share one app
 
@@ -74,7 +78,7 @@ On Android 14 and later, Android asks what to share each time you go live: one a
 
 ### Phone sound
 
-Lumen sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. Lumen never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Phone sound** under **Screen sharing** in the phone's settings before going live.
+PhoneDeskSync sends what the phone plays (music, videos, games) in stereo, and the PC plays it with the picture. The phone asks for the audio recording permission the first time you go live, because Android uses it for capturing playback. PhoneDeskSync never opens the microphone, and calls are never captured. Some apps do not allow their sound to be captured; their sound is missing. To send the picture only, turn off **Phone sound** under **Screen sharing** in the phone's settings before going live.
 
 The sound is not held back to line up with the picture, because that would delay the picture by a few hundred milliseconds. On a typical Wi-Fi network it plays within about a tenth of a second of the picture.
 
@@ -82,31 +86,31 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 ### Keep the phone and the PC in touch
 
-A phone and a saved PC stay linked while both run Lumen on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted, with new keys for every connection. [docs/link.md](docs/link.md) describes it in full.
+A phone and a saved PC stay linked while both run PhoneDeskSync on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted, with new keys for every connection. [docs/link.md](docs/link.md) describes it in full.
 
-To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps Lumen shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
+To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps PhoneDeskSync shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
 
-**Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen, and the PC's screen on the phone if you allow that too. Files, photos and text messages work at home only. Turn it on for a pair while both are at home, in the options on the phone's page in the desktop app, or in those of the PC under **PCs** on the phone. It uses Lumen's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
+**Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen, and the PC's screen on the phone if you allow that too. Files, photos and text messages work at home only. Turn it on for a pair while both are at home, in the options on the phone's page in the desktop app, or in those of the PC under **PCs** on the phone. It uses PhoneDeskSync's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
 
 Notifications need Android's notification access, which the phone app offers to open once a PC is saved. To pick the apps whose notifications show on the PC, open **Settings > Notifications > Choose apps** on the phone.
 
-Lumen draws them itself, on small cards in a corner of the screen. Which corner, and how long they stay, is under **Notifications > Options** in the desktop app, where you can also leave them to Windows. Lumen does so by itself while the PC is locked, Do not disturb is on or a screen reader runs. The menu at Lumen's icon in the notification area lists them too, with what goes on on the phone now, such as music or a download, and buttons to open the phone's screen, use it as the PC's speaker or ring it. Press the bell there to have them only listed for a while.
+PhoneDeskSync draws them itself, on small cards in a corner of the screen. Which corner, and how long they stay, is under **Notifications > Options** in the desktop app, where you can also leave them to Windows. PhoneDeskSync does so by itself while the PC is locked, Do not disturb is on or a screen reader runs. The menu at PhoneDeskSync's icon in the notification area lists them too, with what goes on on the phone now, such as music or a download, and buttons to open the phone's screen, use it as the PC's speaker or ring it. Press the bell there to have them only listed for a while.
 
 New screenshots can go to the PC by themselves, ready to paste. Press **Set up** under **Copy screenshots to PC** on the phone's home screen and choose the Screenshots folder. This works on phones that show a notification for each screenshot, such as Samsung's; phones with plain Android 11 or later may show none.
 
 ### Files, photos and web pages
 
-- **To the phone:** press **Choose…** on the **Files** page of the desktop app, or drop files and folders on Lumen's window or on the phone's screen. They land in **Download/Lumen** on the phone.
+- **To the phone:** press **Choose…** on the **Files** page of the desktop app, or drop files and folders on PhoneDeskSync's window or on the phone's screen. They land in **Download/Lumen** on the phone.
 - **To the PC:** share files from any app on the phone and pick **Send to PC**. They land in a **Lumen** folder in the PC's downloads.
 - **Web pages:** share a page with **Send to PC** and it opens on the PC. To open one on the phone, type or paste its address on the **Files** page. A locked phone shows a notification instead.
 - **Photos:** the **Photos** page shows the phone's photos and videos, the newest first. Click one to see it large, copy it or save it, or pick several and save them together.
-- **Folders:** the lower half of the **Files** page opens the phone's folders. You can save files from them and send files to them; Lumen never changes or deletes what is there.
+- **Folders:** the lower half of the **Files** page opens the phone's folders. You can save files from them and send files to them; PhoneDeskSync never changes or deletes what is there.
 
 Files go in both directions as soon as the phone and the PC are linked; each side has a switch to refuse them. Photos and folders are off until you turn them on under **Settings > Files and photos** on the phone, and Android asks for its own permission.
 
 ### Texts and calls
 
-Turn these on under **Settings > Texts and calls** on the phone. Android asks for its permissions, and may first call them restricted, because Lumen was installed from a file: open **App info**, tap the menu at the top, choose **Allow restricted settings**, and try again.
+Turn these on under **Settings > Texts and calls** on the phone. Android asks for its permissions, and may first call them restricted, because PhoneDeskSync was installed from a file: open **App info**, tap the menu at the top, choose **Allow restricted settings**, and try again.
 
 The **Messages** page then shows the phone's text messages. Write to someone by name or number; the phone sends it with its own number, at your operator's prices. Pictures in messages stay on the phone, and groups can be read but not answered from the PC. Only text messages are here: chats from apps such as WhatsApp come as notifications, which you can answer.
 
@@ -118,13 +122,13 @@ A linked phone and PC show what plays on the other, with play, pause and skip: o
 
 ### The phone as a remote for the PC
 
-Turn on **Let your phones control this PC** under **Settings** in the desktop app, then tap **Remote** on Lumen's home screen on the phone, or under the PC's name on **PCs**. It has a touchpad and keyboard, buttons for slides (the phone's volume buttons turn them too), media keys, and commands.
+Turn on **Let your phones control this PC** under **Settings** in the desktop app, then tap **Remote** on PhoneDeskSync's home screen on the phone, or under the PC's name on **PCs**. It has a touchpad and keyboard, buttons for slides (the phone's volume buttons turn them too), media keys, and commands.
 
-A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let Lumen control windows that run as administrator.
+A command is a name and a program to run, added in the same place on the PC. The phone only gets the names, and can't run anything you haven't added. A phone that controls the PC can do what you can do at its keyboard, so this is off until you turn it on, and only linked phones have it. Windows doesn't let PhoneDeskSync control windows that run as administrator.
 
 ### The PC's screen on your phone, to touch
 
-Tap **PC screen** on Lumen's home screen on the phone, or **Open its screen** under the PC's name on **PCs**. The PC's screen fills the phone, and you use it with your fingers:
+Tap **PC screen** on PhoneDeskSync's home screen on the phone, or **Open its screen** under the PC's name on **PCs**. The PC's screen fills the phone, and you use it with your fingers:
 
 - Tap to click, tap twice for a double click, swipe to scroll.
 - Rest a finger for a right click. Move it after that to drag.
@@ -136,13 +140,13 @@ It comes on with **Let your phones control this PC** under **Settings** in the d
 
 To use it when you are away from home, turn on [Remote Link](docs/remote-link.md) for the pair and **Also when they are away from home** in the same place on the PC. That switch starts off: whoever holds your unlocked phone can then use the PC from anywhere. The PC has to be on, awake and signed in.
 
-Windows doesn't let Lumen show or touch its lock screen, its administrator questions, or programs that run as administrator. On Linux it works under X11, and on Wayland with GNOME and KDE, which ask at the PC which screens to share. Let them remember it, or they ask every time. To put a single window on the phone from the PC, see [Show your PC on the phone](#show-your-pc-on-the-phone).
+Windows doesn't let PhoneDeskSync show or touch its lock screen, its administrator questions, or programs that run as administrator. On Linux it works under X11, and on Wayland with GNOME and KDE, which ask at the PC which screens to share. Let them remember it, or they ask every time. To put a single window on the phone from the PC, see [Show your PC on the phone](#show-your-pc-on-the-phone).
 
 ### Widgets and the Quick Settings button
 
-You can use Lumen on the phone without opening it. Add what you like under **Settings > Shortcuts** in the phone app:
+You can use PhoneDeskSync on the phone without opening it. Add what you like under **Settings > Shortcuts** in the phone app:
 
-- **Lumen button**, in the panel you pull down from the top: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching. Hold it to open Lumen. Android 13 and later add it for you; before that, edit the panel and drag Lumen in.
+- **PhoneDeskSync button**, in the panel you pull down from the top: tap it to go live over whatever app is open, and again to stop. It shows how many PCs are watching. Hold it to open PhoneDeskSync. Android 13 and later add it for you; before that, edit the panel and drag PhoneDeskSync in.
 - **Your PC**, a widget that shows whether your PC is linked or watching. Its buttons go live, play the PC's sound on the phone, and copy what you copied last, text or a picture, to the PC. **Copy to PC** works with clipboard sync off too.
 - **Go live** and **PC sound**, widgets that are one button each.
 
@@ -150,28 +154,28 @@ Going live still shows Android's own question whether to share the screen; no ap
 
 ### Your phone in the Start menu
 
-On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and Lumen's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows Lumen's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
+On Windows 11, Start can show a panel for your phone, which Windows fills with Phone Link. Turn on **Show your phone in the Start menu** under **Settings** in the desktop app, and PhoneDeskSync's panel stands there instead: the phone and its battery, buttons to open its screen, ring it and use it as the PC's speaker, and its latest notifications. Click one to open it on the phone. The panel follows PhoneDeskSync's notification settings, so an app you muted stays out and hidden text stays hidden. With more than one saved phone, arrows switch between them.
 
-Windows offers no official way to do this. Lumen loads a small module of its own into the Start menu's process while it runs, which changes no Windows file or setting, and takes the panel out again when you turn it off or quit Lumen. A Windows update may change Start so that the panel stops working. If Start keeps closing with the panel in it, Lumen turns the panel off by itself. Some antivirus programs may object to one program loading code into another; leave the panel off if yours does. If nothing shows, check that **Show mobile device in Start** is on in Windows under **Settings > Personalization > Start**.
+Windows offers no official way to do this. PhoneDeskSync loads a small module of its own into the Start menu's process while it runs, which changes no Windows file or setting, and takes the panel out again when you turn it off or quit PhoneDeskSync. A Windows update may change Start so that the panel stops working. If Start keeps closing with the panel in it, PhoneDeskSync turns the panel off by itself. Some antivirus programs may object to one program loading code into another; leave the panel off if yours does. If nothing shows, check that **Show mobile device in Start** is on in Windows under **Settings > Personalization > Start**.
 
 ### Use the phone as the PC's speaker
 
 A linked phone can play what the PC plays. Start it from either side:
 
-- On the PC: click **PC sound** on the phone's page in the Lumen window, or **Speaker** in the menu at Lumen's icon.
-- On the phone: tap **PC sound** on Lumen's home screen, or **Play its sound** under a PC on the **PCs** page.
+- On the PC: click **PC sound** on the phone's page in the PhoneDeskSync window, or **Speaker** in the menu at PhoneDeskSync's icon.
+- On the phone: tap **PC sound** on PhoneDeskSync's home screen, or **Play its sound** under a PC on the **PCs** page.
 
-The PC keeps its own default speakers and microphone. Lumen copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that Lumen plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
+The PC keeps its own default speakers and microphone. PhoneDeskSync copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that PhoneDeskSync plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
-The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. For the shortest delay, use the phone's own speaker. Lumen automatically asks Android for low-latency stereo playback, which can bypass some sound effects. Bluetooth headphones and uneven Wi-Fi can add noticeable delay. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
+The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. For the shortest delay, use the phone's own speaker. PhoneDeskSync automatically asks Android for low-latency stereo playback, which can bypass some sound effects. Bluetooth headphones and uneven Wi-Fi can add noticeable delay. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
 
 Films and games in 5.1 or 7.1 keep all their channels. A phone that can place them around you plays them that way: with spatial audio on Android 12L or later, or through an HDMI or USB output that takes them. Other phones mix them to stereo. For separate channels, set the PC's output to 5.1 or 7.1 too: in Windows, open **Settings**, **System**, **Sound**, **More sound settings**, pick the output and click **Configure**. With an output set to stereo, Windows mixes the channels, and the phone plays that mix.
 
-Starting it from the PC while Lumen isn't open on the phone may need one tap on the phone: Android 12 and later let an app in the background start playing only after the person agrees, so Lumen shows a notification that asks.
+Starting it from the PC while PhoneDeskSync isn't open on the phone may need one tap on the phone: Android 12 and later let an app in the background start playing only after the person agrees, so PhoneDeskSync shows a notification that asks.
 
 ### Show your PC on the phone
 
-In the desktop app, the toolbar has a button with a monitor and a phone. Pick a screen or window and it appears full screen on the phone; Lumen pops up on the phone, or shows a notification to tap. Stop it from the PC, or with **Stop** on the phone. While a whole screen is shown, the phone's picture is hidden in its window, because it would show itself again and again.
+In the desktop app, the toolbar has a button with a monitor and a phone. Pick a screen or window and it appears full screen on the phone; PhoneDeskSync pops up on the phone, or shows a notification to tap. Stop it from the PC, or with **Stop** on the phone. While a whole screen is shown, the phone's picture is hidden in its window, because it would show itself again and again.
 
 This needs a secure page, so a browser can only do it when the viewer is opened as `localhost` (for example through `adb forward`). The PC's sound is not sent with it; to hear it on the phone, use the phone as the PC's speaker.
 
@@ -179,9 +183,9 @@ This needs a secure page, so a browser can only do it when the viewer is opened 
 
 The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and Recents buttons. This uses an Android accessibility service, so it is off until you turn it on:
 
-1. In Lumen on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. Lumen shows what to tap, with pictures, and a button that opens Android's Accessibility settings.
-2. Choose **Lumen** (under **Installed apps** on a Samsung, **Downloaded apps** on most others), turn it on and tap **Allow**. Lumen then comes back by itself.
-3. On Android 13 and later, Android may say the setting is restricted, because Lumen was installed from a file. Open **App info** (Lumen links to it), tap the menu at the top, choose **Allow restricted settings**, and try again. The menu is there only after Android has refused once.
+1. In PhoneDeskSync on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. PhoneDeskSync shows what to tap, with pictures, and a button that opens Android's Accessibility settings.
+2. Choose **PhoneDeskSync** (under **Installed apps** on a Samsung, **Downloaded apps** on most others), turn it on and tap **Allow**. PhoneDeskSync then comes back by itself.
+3. On Android 13 and later, Android may say the setting is restricted, because PhoneDeskSync was installed from a file. Open **App info** (PhoneDeskSync links to it), tap the menu at the top, choose **Allow restricted settings**, and try again. The menu is there only after Android has refused once.
 
 The **Allow control** switch on the same page turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
 
@@ -194,11 +198,11 @@ In the viewer (the desktop app or a browser), the pointer button in the toolbar 
 - Press **K** or the keyboard button to type into the text box selected on the phone. Accents, other keyboard layouts and pasting work too. **Backspace** deletes and **Esc** stops typing. The arrow keys, **Home**, **End** and **Delete** work as on a PC: with **Shift** they select, with **Ctrl** they go by words. **Ctrl+A**, **C** and **X** select all, copy and cut on the phone, and **Tab** goes to the next text box. Where there is no text box, Android 13 and later takes the arrows and **Enter** to move through menus and lists. **Enter** presses the phone keyboard's action key (search, send, next) on Android 11 and later, and starts a new line in boxes that take several lines; **Shift+Enter** always starts a new line. Passwords must be typed on the phone, because Android hides password boxes from accessibility services.
 - As with the phone's own buttons, the first volume press may only show Android's volume panel.
 
-Lumen's accessibility service reads only the text box you type into, and only while you type from the PC. It keeps nothing.
+PhoneDeskSync's accessibility service reads only the text box you type into, and only while you type from the PC. It keeps nothing.
 
 #### Keep control on after updates
 
-Android keeps the accessibility service on when an app updates, but some phones turn it off, or leave it on without starting it. Lumen notices either, and tells you with a notification and a card on its home screen that lead to the switch.
+Android keeps the accessibility service on when an app updates, but some phones turn it off, or leave it on without starting it. PhoneDeskSync notices either, and tells you with a notification and a card on its home screen that lead to the switch.
 
 It can also turn it back on by itself, once you give it a permission that Android only lets a PC give:
 
@@ -210,9 +214,9 @@ It can also turn it back on by itself, once you give it a permission that Androi
    adb shell pm grant dev.lumen.screencast android.permission.WRITE_SECURE_SETTINGS
    ```
 
-4. Turn USB debugging off again. The permission stays, also after updates, until you remove Lumen.
+4. Turn USB debugging off again. The permission stays, also after updates, until you remove PhoneDeskSync.
 
-Lumen shows the same steps under **Settings > Control from your PC > Stay on after updates**. The permission lets an app change Android's protected settings; Lumen uses it only for the switch of its own accessibility service, when you tap **Turn on** or after an update, and never turns it on again by itself after you turned it off. To take it back, run the command with `revoke` in place of `grant`. Some phones refuse the command until another developer option is on, such as **USB debugging (Security settings)** on a Xiaomi.
+PhoneDeskSync shows the same steps under **Settings > Control from your PC > Stay on after updates**. The permission lets an app change Android's protected settings; PhoneDeskSync uses it only for the switch of its own accessibility service, when you tap **Turn on** or after an update, and never turns it on again by itself after you turned it off. To take it back, run the command with `revoke` in place of `grant`. Some phones refuse the command until another developer option is on, such as **USB debugging (Security settings)** on a Xiaomi.
 
 ### Record the phone's screen
 
@@ -224,7 +228,7 @@ Under **Screen sharing** in the phone's settings you choose the resolution, the 
 
 #### 90 and 120 fps
 
-Lumen offers 90 or 120 fps when both the screen and the hardware encoder support it. It reads the screen's refresh rates from Android and checks the encoder's published performance points. If the encoder cannot sustain 120 fps at full resolution, Lumen lowers the resolution, keeping the aspect ratio, until it can.
+PhoneDeskSync offers 90 or 120 fps when both the screen and the hardware encoder support it. It reads the screen's refresh rates from Android and checks the encoder's published performance points. If the encoder cannot sustain 120 fps at full resolution, PhoneDeskSync lowers the resolution, keeping the aspect ratio, until it can.
 
 - Set the phone's screen to its high refresh rate (for example *Display > Motion smoothness > Adaptive*). Android only produces new frames as fast as the screen refreshes.
 - Android sends a frame only when the screen changes, so a still screen reads low. Scroll or play a game to see the full rate.
@@ -234,16 +238,16 @@ While a PC watches, the phone app shows the frame rate and bitrate it is really 
 
 ### AMOLED theme
 
-Lumen is dark, and its AMOLED theme is black, which an OLED screen shows with those pixels off. Choose it under **Settings > Theme** on the phone, and under **Settings > Look** in the desktop app. Each app has its own choice. The phone's widgets and the page it serves to browsers keep their colours.
+PhoneDeskSync is dark, and its AMOLED theme is black, which an OLED screen shows with those pixels off. Choose it under **Settings > Theme** on the phone, and under **Settings > Look** in the desktop app. Each app has its own choice. The phone's widgets and the page it serves to browsers keep their colours.
 
 ## Privacy and encryption
 
-Lumen has no analytics and needs no account at home. Everything between the phone and the PC is encrypted, with new keys for every connection. [docs/privacy.md](docs/privacy.md) lists what the apps store, what they send and to whom, and what the server for Remote Link knows.
+PhoneDeskSync has no analytics and needs no account at home. Everything between the phone and the PC is encrypted, with new keys for every connection. [docs/privacy.md](docs/privacy.md) lists what the apps store, what they send and to whom, and what the server for Remote Link knows.
 
 ## Network notes
 
 - Media goes directly from the phone to the PC over UDP (IPv4 or IPv6). If the page connects but no picture comes, allow UDP between the two in the PC's firewall or the router.
-- A VPN or "local VPN" ad blocker on the phone (for example AdGuard) can capture Lumen's traffic. If the page never shows video, exclude Lumen in that app, or pause it while sharing.
+- A VPN or "local VPN" ad blocker on the phone (for example AdGuard) can capture PhoneDeskSync's traffic. If the page never shows video, exclude PhoneDeskSync in that app, or pause it while sharing.
 - The viewer page needs the PIN. After 5 wrong PINs from one address (or 20 in total), PIN entry is locked for a minute.
 - The PIN is never sent. The PC proves that it knows it (SPAKE2), so nobody on the network can read it or try PINs later. A saved PC gets a random 256-bit key from the phone and proves that instead, also without sending it. The phone stores only a SHA-256 hash of each key, keeps up to 20 saved PCs (dropping the one unseen the longest), and lets saved PCs in even while PIN entry is locked.
 - The browser page is the exception: the phone serves it over plain HTTP, so on a network you don't trust, someone could change the page itself. Use the desktop app there.
@@ -276,9 +280,9 @@ cd desktop
 node scripts/build-installer.mjs
 ```
 
-The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is Lumen (`lumen-desktop.exe`), `desktop/installer` is Lumen Setup, which carries the app packed with Brotli, `desktop/start` is the panel in the Start menu, which the app carries, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the panel, the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it; run `node scripts/build-start.mjs` first to have the Start menu panel in it.
+The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is PhoneDeskSync (`lumen-desktop.exe`), `desktop/installer` is PhoneDeskSync Setup, which carries the app packed with Brotli, `desktop/start` is the panel in the Start menu, which the app carries, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the panel, the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it; run `node scripts/build-start.mjs` first to have the Start menu panel in it.
 
-The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove Lumen. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
+The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove PhoneDeskSync. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
 
@@ -294,7 +298,7 @@ The script builds the app and writes a `.deb`, an `.rpm` and a `.pkg.tar.zst` fo
 
 ## Releases
 
-Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK, Lumen Setup and the Linux packages, and publishes a GitHub release with all of them, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`, and the Linux packages must end in `.deb` and `.rpm`.
+Pushing a tag such as `v1.1.1` runs the release workflow. It checks that the tag matches the version of the phone app (`versionName` in `phone/android/build.gradle.kts` and the version in `phone/Cargo.toml`) and of the desktop app (the `Cargo.toml` files in `desktop/app`, `desktop/kit`, `desktop/installer` and `desktop/start`), and that `CHANGELOG.md` has a section for that version. Then it tests and builds the signed APK, PhoneDeskSync Setup and the Linux packages, and publishes a GitHub release with all of them, their SHA-256 checksums, and the changelog section as release notes. The apps update themselves from that release, so its file names must stay `lumen-<version>.apk` and `Lumen-Setup-<version>.exe`, and the Linux packages must end in `.deb` and `.rpm`.
 
 To cut a release:
 
@@ -326,4 +330,4 @@ The phone UI and the viewer page use [Geist](https://github.com/vercel/geist-fon
 
 ## License
 
-Lumen is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
+PhoneDeskSync is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).

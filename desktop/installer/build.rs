@@ -28,17 +28,17 @@ fn main() {
     });
     assert!(
         app.is_file(),
-        "Build the Lumen app first (cargo build --release in desktop/app), or set LUMEN_APP_EXE to its lumen-desktop.exe. Looked for {}",
+        "Build the PhoneDeskSync app first (cargo build --release in desktop/app), or set LUMEN_APP_EXE to its lumen-desktop.exe. Looked for {}",
         app.display()
     );
     println!("cargo:rerun-if-changed={}", app.display());
 
-    let bytes = fs::read(&app).expect("read the Lumen app");
+    let bytes = fs::read(&app).expect("read the PhoneDeskSync app");
     println!("cargo:rustc-env=LUMEN_APP_SIZE={}", bytes.len());
     let packed = File::create(out.join("lumen.exe.br")).expect("create the packed app");
     let mut writer = brotli::CompressorWriter::new(packed, 1 << 16, 11, 24);
-    writer.write_all(&bytes).expect("pack the Lumen app");
-    writer.flush().expect("pack the Lumen app");
+    writer.write_all(&bytes).expect("pack the PhoneDeskSync app");
+    writer.flush().expect("pack the PhoneDeskSync app");
     drop(writer);
 
     println!("cargo:rerun-if-changed=../kit/assets/icon.ico");
@@ -47,9 +47,9 @@ fn main() {
     resource
         .set_icon("../kit/assets/icon.ico")
         .set_manifest_file("../kit/assets/lumen.manifest")
-        .set("ProductName", "Lumen Setup")
-        .set("FileDescription", "Lumen Setup")
-        .set("CompanyName", "Lumen")
+        .set("ProductName", "PhoneDeskSync Setup")
+        .set("FileDescription", "PhoneDeskSync Setup")
+        .set("CompanyName", "PhoneDeskSync")
         .set("LegalCopyright", "GPL-3.0-only");
     if let Err(error) = resource.compile() {
         panic!("could not add the icon and manifest: {error}");

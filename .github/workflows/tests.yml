@@ -79,7 +79,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install what Lumen is built with
+      - name: Install what PhoneDeskSync is built with
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config clang libssl-dev libasound2-dev \
