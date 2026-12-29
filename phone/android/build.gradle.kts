@@ -91,6 +91,8 @@ androidComponents.beforeVariants(androidComponents.selector().withBuildType("pla
 // coordinate the next code across GitHub releases and every Play track, then pass it explicitly.
 val playVersionCode = providers.gradleProperty("phonedesksync.playVersionCode")
 androidComponents.onVariants(androidComponents.selector().withBuildType("play")) { variant ->
+    // A separate Store install, but keep the Java namespace/JNI symbols and GitHub app ID unchanged.
+    variant.applicationId.set("uk.rrmtools.phonedesksync")
     if (playVersionCode.isPresent) {
         val prior = requireNotNull(android.defaultConfig.versionCode)
         val next = playVersionCode.get().toIntOrNull()

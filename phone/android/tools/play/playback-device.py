@@ -80,7 +80,7 @@ def launch(guest, package, activity, args=()):
 
 
 def launch_phone(guest):
-    launch(guest, APP, ".MainActivity")
+    launch(guest, APP, D.MAIN_ACTIVITY)
     for _ in range(3):
         if not guest.foreground("com.android.permissioncontroller"): break
         _, ev = guest.frame()
@@ -182,7 +182,7 @@ def capture_consented(guest, grant):
 
 
 def foreground_type(guest):
-    service = guest.shell("dumpsys", "activity", "services", APP + "/.ShareService")
+    service = guest.shell("dumpsys", "activity", "services", APP + "/" + D.SHARE_SERVICE)
     # No raw service dump emitted. The AOSP format emits the actual foreground type bit mask.
     if not re.search(r"\bisForeground=true\b", service): return None
     masks = re.findall(r"\bforegroundServiceType=(0[xX][0-9a-fA-F]+|[0-9]+)\b", service)
@@ -222,7 +222,7 @@ def measurement(guest):
 
 
 def stop_from_phone(guest):
-    launch(guest, APP, ".MainActivity")
+    launch(guest, APP, D.MAIN_ACTIVITY)
     until = time.monotonic() + 20
     while time.monotonic() < until:
         if guest.foreground(APP):

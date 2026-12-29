@@ -4,6 +4,10 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+- Google Play validation builds use a separate Android package identity (`uk.rrmtools.phonedesksync`). Existing GitHub APKs retain their original package and update compatibility. Play is a separate install with its own permissions and pairing data; this does not announce a Store release.
+
 ## [1.17.0] - 2026-12-29
 
 **Update both apps over your existing installation.** App and package identities, saved pairs and existing download filenames remain unchanged. This is the GitHub release; the separate Google Play and Microsoft Store submission processes are not part of this release.

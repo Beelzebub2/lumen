@@ -11,6 +11,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from play_identity import (DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID, PLAY_APPLICATION_ID,
+                           JAVA_NAMESPACE, MAIN_ACTIVITY, SHARE_SERVICE)
+
 ABI_MACHINE = {"arm64-v8a": 183, "armeabi-v7a": 40, "x86_64": 62}
 DENIED = {"android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.WRITE_SECURE_SETTINGS",
           "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
@@ -44,21 +47,61 @@ def check_fixture_stream(stream):
         tail = data[-overlap:]
 
 
+def check_application_identity(root, application_id):
+    """Check the final manifest's installed ID and independently stable class namespace."""
+    required(application_id in (DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID, PLAY_APPLICATION_ID)
+             and root.tag == "manifest" and root.get("package") == application_id, "incorrect applicationId")
+    app = root.find("application")
+    required(app is not None, "missing application")
+
+    def class_name(node, attribute="name"):
+        name = node.get(ANDROID + attribute, "")
+        # A relative name is only safe on the direct release, where the installed
+        # ID really is the Java namespace. Play/debug must retain qualified JVM names.
+        return JAVA_NAMESPACE + name if name.startswith(".") and application_id == JAVA_NAMESPACE else name
+
+    def component(tag, name):
+        matches = [node for node in app.findall(tag) if class_name(node) == name]
+        required(len(matches) == 1, "missing or duplicate application component")
+        return matches[0]
+
+    required(class_name(app) == JAVA_NAMESPACE + ".LumenApp", "incorrect application class")
+    required(app.get(ANDROID + "allowBackup") == "false", "application backup must remain disabled")
+    for node in app:
+        if node.tag in ("activity", "activity-alias", "service", "receiver", "provider"):
+            required(class_name(node).startswith(JAVA_NAMESPACE + "."), "incorrect component class namespace")
+    activity = JAVA_NAMESPACE + ".LumenActivity"
+    component("activity", activity)
+    alias = component("activity-alias", MAIN_ACTIVITY)
+    required(class_name(alias, "targetActivity") == activity, "incorrect launcher alias target")
+    component("service", SHARE_SERVICE)
+    control = component("service", JAVA_NAMESPACE + ".control.ControlService")
+    required(control.get(ANDROID + "permission") == "android.permission.BIND_ACCESSIBILITY_SERVICE"
+             and control.get(ANDROID + "exported") == "false", "incorrect accessibility service binding")
+    notifications = component("service", JAVA_NAMESPACE + ".LumenNotifications")
+    required(notifications.get(ANDROID + "permission") == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+             and notifications.get(ANDROID + "exported") == "true", "incorrect notification listener binding")
+    clip = component("provider", JAVA_NAMESPACE + ".ClipPictures")
+    required(clip.get(ANDROID + "authorities") == application_id + ".clip"
+             and clip.get(ANDROID + "exported") == "false"
+             and clip.get(ANDROID + "grantUriPermissions") == "true", "incorrect clipboard provider identity")
+    return app
+
+
 def check_manifest(xml, code):
     root = ET.fromstring(xml)
     check_fixture_markers(ET.tostring(root, encoding="utf-8"))
-    required(root.get("package") == "dev.lumen.screencast", "incorrect applicationId")
+    app = check_application_identity(root, PLAY_APPLICATION_ID)
     required(root.get(ANDROID + "versionCode") == str(code), "unexpected versionCode")
     uses = root.find("uses-sdk")
     required(uses is not None and int(uses.get(ANDROID + "targetSdkVersion", 0)) >= 36, "target SDK < 36")
-    app = root.find("application")
-    required(app is not None and app.get(ANDROID + "debuggable", "false") == "false", "debuggable")
+    required(app.get(ANDROID + "debuggable", "false") == "false", "debuggable")
     permissions = {x.get(ANDROID + "name") for x in root if x.tag.startswith("uses-permission")}
     required(not DENIED.intersection(permissions), "unexpected distribution permissions")
     required({"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", "android.permission.RECORD_AUDIO"}
              <= permissions, "missing projection/playback capture permission")
     capture_services = [i for i in app.findall("service")
-                        if i.get(ANDROID + "name") in (".ShareService", "dev.lumen.screencast.ShareService")]
+                        if i.get(ANDROID + "name") == SHARE_SERVICE]
     required(len(capture_services) == 1, "missing or duplicate screen-sharing service")
     kind = capture_services[0].get(ANDROID + "foregroundServiceType", "")
     # The merged XML spells out the type; bundletool can render its bit mask.

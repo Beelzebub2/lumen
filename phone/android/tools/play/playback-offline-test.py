@@ -39,9 +39,17 @@ class PlaybackEvidence(unittest.TestCase):
                       (quiet,result(20,100,997),quiet),(quiet,result(20,120000,1100),quiet)):
             self.assertFalse(M.passed_tone(*cases))
 
+    def test_play_launch_uses_installed_package_and_stable_class(self):
+        guest = Mock()
+        E.launch(guest, D.APP, D.MAIN_ACTIVITY)
+        guest.shell.assert_called_once_with("am", "start", "-W", "-n",
+                                            "uk.rrmtools.phonedesksync/dev.lumen.screencast.MainActivity", seconds=25)
+
     def test_actual_foreground_service_dump_requires_single_exact_mask(self):
         guest = Mock(); guest.shell.return_value = 'isForeground=true foregroundServiceType=0x00000020'
         self.assertEqual(E.foreground_type(guest),32)
+        guest.shell.assert_called_once_with("dumpsys", "activity", "services",
+                                            "uk.rrmtools.phonedesksync/dev.lumen.screencast.ShareService")
         guest.shell.return_value = 'isForeground=true foregroundServiceType=0xa0'
         self.assertEqual(E.foreground_type(guest),160)
         guest.shell.return_value = 'isForeground=false foregroundServiceType=0x20'

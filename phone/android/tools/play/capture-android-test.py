@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 
 device = importlib.import_module("capture-device")
@@ -35,6 +35,15 @@ def test_png(size=device.SIZE, alpha=255, blank=False):
 
 
 class CaptureSafety(unittest.TestCase):
+    def test_open_app_uses_play_package_and_stable_launcher_alias(self):
+        guest = Mock()
+        guest.shell.side_effect = ["versionCode=21 versionName=1.17.0", ""]
+        guest.foreground.return_value = False
+        with patch.object(capture.time, "sleep"), patch.object(capture.importlib, "import_module", return_value=Mock()):
+            capture.open_app(guest, Path("synthetic.apk"), "1.17.0", 21)
+        guest.shell.assert_any_call("am", "start", "-W", "-n",
+                                    "uk.rrmtools.phonedesksync/dev.lumen.screencast.MainActivity", seconds=20)
+
     def test_exact_page_anchors_and_unique_tap(self):
         frame = evidence(("Screen sharing", 250, 95), ("Frame rate", 400, 94), ("Settings", 1750, 96))
         self.assertTrue(frame.has("Screen sharing", "Frame rate"))

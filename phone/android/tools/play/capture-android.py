@@ -53,7 +53,7 @@ def open_app(guest, apk, version, code):
     need(re.search(rf"\bversionCode={code}(?:\s|$)", installed)
          and re.search(rf"\bversionName={re.escape(version)}(?:\s|$)", installed),
          "installed app version not as reviewed")
-    guest.shell("am", "start", "-W", "-n", f"{APP}/.MainActivity", seconds=20)
+    guest.shell("am", "start", "-W", "-n", f"{APP}/{device.MAIN_ACTIVITY}", seconds=20)
     time.sleep(3)
     # A fresh OS may ask for notification delivery. Only the exact stock prompt may be declined.
     if guest.foreground("com.android.permissioncontroller"):

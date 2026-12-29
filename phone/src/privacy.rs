@@ -33,8 +33,8 @@ pub struct Posted {
     pub actions: Vec<Action>,
 }
 
-/// Lumen's own package names, release and debug.
-const OWN: [&str; 2] = ["dev.lumen.screencast", "dev.lumen.screencast.debug"];
+/// PhoneDeskSync's own installed packages: GitHub, debug and Google Play.
+const OWN: [&str; 3] = ["dev.lumen.screencast", "dev.lumen.screencast.debug", "uk.rrmtools.phonedesksync"];
 
 /// Password managers and authenticators: what they show is a secret by nature.
 const SECRET_KEEPERS: [&str; 16] = [
@@ -223,7 +223,11 @@ mod tests {
         picked.picked_apps.insert("com.whatsapp".into(), "WhatsApp".into());
         assert!(shape(chat(), &picked).is_some());
         assert!(shape(Posted { ongoing: true, ..chat() }, &Settings::default()).is_none());
-        assert!(shape(Posted { app: "dev.lumen.screencast".into(), ..chat() }, &Settings::default()).is_none());
+        for app in ["dev.lumen.screencast", "dev.lumen.screencast.debug", "uk.rrmtools.phonedesksync"] {
+            picked.picked_apps.insert(app.into(), "PhoneDeskSync".into());
+            assert!(is_own(app) && shape(Posted { app: app.into(), ..chat() }, &Settings::default()).is_none());
+            assert!(shape(Posted { app: app.into(), ..chat() }, &picked).is_none());
+        }
         let off = Settings { notifications: false, ..Settings::default() };
         assert!(shape(chat(), &off).is_none());
     }

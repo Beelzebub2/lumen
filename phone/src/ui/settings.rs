@@ -768,7 +768,12 @@ mod tests {
         let names = |apps: Vec<Listed>| apps.iter().map(|app| app.label.to_string()).collect::<Vec<_>>();
         // Before the phone's apps are read, what is known already shows.
         assert_eq!(names(listed(&view).0), ["Android System", "Old name"]);
-        view.apps = Some(vec![app("chat", "chat"), app("zip", "Zip"), app("b", "browser"), app("dev.lumen.screencast", "PhoneDeskSync")].into());
+        view.apps = Some(vec![
+            app("chat", "chat"), app("zip", "Zip"), app("b", "browser"),
+            app("dev.lumen.screencast", "PhoneDeskSync"),
+            app("dev.lumen.screencast.debug", "PhoneDeskSync debug"),
+            app("uk.rrmtools.phonedesksync", "PhoneDeskSync Play"),
+        ].into());
         let (posted, others) = listed(&view);
         assert_eq!(names(posted), ["Android System", "chat"]);
         assert_eq!(names(others), ["browser", "Removed", "Zip"]);
