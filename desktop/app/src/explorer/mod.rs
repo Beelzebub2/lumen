@@ -4,6 +4,9 @@
 
 #[cfg(any(windows, test))]
 mod icon;
+mod names;
+pub use names::safe_windows_name;
+use names::split_ext;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
@@ -110,38 +113,6 @@ pub fn phone_clsid(phone_id: &str) -> ([u8; 16], String) {
     (bytes, guid)
 }
 
-/// Converts a single Android entry name into a valid Windows file/folder name.
-#[allow(dead_code)]
-pub fn safe_windows_name(name: &str) -> String {
-    let mut safe: String = name
-        .chars()
-        .map(|ch| if ch < ' ' || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { ch })
-        .collect();
-    safe = safe.trim_end_matches(['.', ' ']).to_string();
-    if safe.is_empty() || safe == "." || safe == ".." {
-        return "file".into();
-    }
-    let stem = safe.split('.').next().unwrap_or(&safe);
-    let reserved = ["CON", "PRN", "AUX", "NUL"].iter().any(|word| stem.eq_ignore_ascii_case(word))
-        || (stem.len() == 4
-            && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0');
-    if reserved {
-        safe.insert(0, '_');
-    }
-    if safe.len() > 200 {
-        let (base, ext) = split_ext(&safe);
-        let keep = 200usize.saturating_sub(ext.len());
-        let mut end = keep.min(base.len());
-        while !base.is_char_boundary(end) {
-            end -= 1;
-        }
-        safe = format!("{}{ext}", &base[..end]);
-    }
-    safe
-}
-
 /// Sanitizes entries and disambiguates Windows case-insensitive collisions in a single folder.
 #[allow(dead_code)]
 pub fn dedup_windows_names(entries: &[Entry]) -> Vec<(String, &Entry)> {
@@ -163,13 +134,6 @@ pub fn dedup_windows_names(entries: &[Entry]) -> Vec<(String, &Entry)> {
         out.push((candidate, entry));
     }
     out
-}
-
-fn split_ext(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && dot + 1 < name.len() => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
-    }
 }
 
 /// Unix epoch milliseconds to Windows FILETIME (100 ns intervals since 1601-01-01).

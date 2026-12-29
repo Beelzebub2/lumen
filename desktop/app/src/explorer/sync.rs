@@ -1696,12 +1696,14 @@ async fn upload_one(context: &PhoneContext, path: PathBuf) {
         Ok(saved_name) => {
             data.close().await;
             drop(file);
+            if !super::names::valid_upload_name(&saved_name) {
+                log::warn!("Phone returned an invalid Explorer upload name; local copy kept");
+                return;
+            }
             if in_android_folder {
-                let final_path = if saved_name != name {
-                    let renamed = parent.join(&saved_name);
-                    if fs::rename(&path, &renamed).is_ok() { renamed } else { path }
-                } else {
-                    path
+                let Some(final_path) = super::names::uploaded_path(&path, &saved_name, super::names::rename_no_replace) else {
+                    log::warn!("Could not rename Explorer upload without replacing another entry; local copy kept");
+                    return;
                 };
                 if let Some(dir) = parent_android {
                     let android_id = join_android_path(&dir, &saved_name);
