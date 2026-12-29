@@ -25,8 +25,8 @@ android {
         applicationId = "dev.lumen.screencast"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 19
-        versionName = "1.16.0"
+        versionCode = 20
+        versionName = "1.17.0"
         buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
     }
 

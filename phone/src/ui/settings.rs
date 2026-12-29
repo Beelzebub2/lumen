@@ -580,6 +580,8 @@ fn about(ui: &mut Ui, page: &Page, nav: &Nav, view: &View, action: &mut Option<A
         *action = Some(Action::PrivacyPolicy);
     }
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
+    // The GitHub APK must not expose the unready server-side deletion flow. Play release remains gated on its deployment.
+    #[cfg(feature = "play-distribution")]
     if card.button(ui, "delete-remote-account", "Delete Remote Link account", "Delete your account and its pairs from the official relay. A limited consumed-quota marker remains until the UTC monthly reset to prevent abuse. Opens a request page in your browser.", "Open", true) {
         *action = Some(Action::DeleteRemoteAccount);
     }
@@ -696,6 +698,37 @@ fn clipboard_summary(view: &View) -> &'static str {
 mod tests {
     use super::super::spaced_pin;
     use super::*;
+
+    #[test]
+    fn about_account_deletion_is_play_only() {
+        // Inspect the actual painted About page, rather than a separate constant or a mock CTA.
+        fn contains_text(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(glyphs) => glyphs.galley.text().contains(text),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_text(shape, text)),
+                _ => false,
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        lumen_kit::ui::brand::install(&ctx);
+        let nav = Nav::default();
+        let view = View::default();
+        let mut action = None;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(520.0, 1150.0))), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| {
+            let page = Page { left: 10.0, width: 490.0, sizes: lumen_kit::ui::form::Sizes::TOUCH };
+            about(ui, &page, &nav, &view, &mut action);
+        });
+        // This headless test inspects the painted text, not the GPU textures.
+        output.textures_delta.clear();
+        let says = |text| output.shapes.iter().any(|shape| contains_text(&shape.shape, text));
+        assert!(says("Privacy policy"), "the About page was actually rendered");
+        assert!(says("Open source"));
+        assert_eq!(says("Delete Remote Link account"), cfg!(feature = "play-distribution"));
+        assert_eq!(says("Delete your account and its pairs"), cfg!(feature = "play-distribution"));
+        assert!(action.is_none());
+    }
 
     #[test]
     fn summaries_say_what_is_on() {

@@ -464,7 +464,8 @@ pub enum Action {
     StopPlaying,
     /// View the PC's screen.
     Present,
-    /// Open the official account deletion request page in a browser.
+    /// Open the official account deletion request page in a browser (Play qualification only).
+    #[cfg(feature = "play-distribution")]
     DeleteRemoteAccount,
     CheckForUpdates,
     PrivacyPolicy,

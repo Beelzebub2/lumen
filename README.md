@@ -23,11 +23,12 @@ Downloads are also on [phonedesksync.rrmtools.uk](https://phonedesksync.rrmtools
 
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
-- The Google Play build uses Play Store updates and has no APK installer. The GitHub Android build checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
+- The separate Google Play build, prepared for store validation, uses Play Store updates and has no APK installer. The GitHub release does not announce a Google Play listing. The GitHub Android build checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
 - The desktop app, when installed with PhoneDeskSync Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes PhoneDeskSync, installs the update and opens PhoneDeskSync again, keeping your saved phones and shortcuts.
+- Windows copies installed through Microsoft Store report that the Store manages their updates instead of offering PhoneDeskSync Setup. This does not announce a Store listing.
 - The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
-They ask GitHub only for the latest release, with no identifiers beyond the app's version in the User-Agent.
+When a GitHub-distributed app checks for updates, it asks only for the latest release, with no identifiers beyond the app's version in the User-Agent.
 
 ### Desktop app (Windows)
 
@@ -135,7 +136,7 @@ Tap **PC screen** on PhoneDeskSync's home screen on the phone, or **Open its scr
 
 - Tap to click, tap twice for a double click, swipe to scroll.
 - Rest a finger for a right click. Move it after that to drag.
-- Zoom and move the picture with two fingers.
+- Zoom and move the picture with two fingers. In trackpad mode, the zoomed view follows the pointer, staying within the edges of the screen.
 - The bar at the top has the keyboard, with Ctrl, Alt, arrows and the like, a button that turns the picture, and one for the next screen when the PC has several. The bar goes by itself; the small arrow brings it back.
 - The phone's volume buttons turn the PC's volume.
 
@@ -170,7 +171,7 @@ A linked phone can play what the PC plays. Start it from either side:
 
 The PC keeps its own default speakers and microphone. PhoneDeskSync copies the sound the PC plays there and sends it to the phone, so a headset on the PC keeps playing too, and calls keep using its microphone. Sound that PhoneDeskSync plays itself, such as a phone you are watching, is left out, so it can't go round in a circle. This needs Windows 10 version 2004 or later, or PipeWire on Linux.
 
-The phone shows a notification with **Stop** while it plays, and goes quiet during a call or when another app plays. Its volume buttons set the volume. For the shortest delay, use the phone's own speaker. PhoneDeskSync automatically asks Android for low-latency stereo playback, which can bypass some sound effects. Bluetooth headphones and uneven Wi-Fi can add noticeable delay. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
+The phone shows a notification with **Stop** while it plays. By default, Android audio focus can make it go quiet when another app plays. To mix the PC's sound with other audio on the phone, enable **Play with other audio** under **Settings > Link**, or switch **Mix audio** in the playback notification; this starts off. Its volume buttons set the volume. For the shortest delay, use the phone's own speaker. PhoneDeskSync automatically asks Android for low-latency stereo playback, which can bypass some sound effects. Bluetooth headphones and uneven Wi-Fi can add noticeable delay. When the PC is silent nothing is sent. To keep PCs from using the phone this way, turn off **Play a PC's sound** under **Link** on the phone.
 
 Films and games in 5.1 or 7.1 keep all their channels. A phone that can place them around you plays them that way: with spatial audio on Android 12L or later, or through an HDMI or USB output that takes them. Other phones mix them to stereo. For separate channels, set the PC's output to 5.1 or 7.1 too: in Windows, open **Settings**, **System**, **Sound**, **More sound settings**, pick the output and click **Configure**. With an output set to stereo, Windows mixes the channels, and the phone plays that mix.
 

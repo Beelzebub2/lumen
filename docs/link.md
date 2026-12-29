@@ -344,7 +344,7 @@ each other, each with the `session` number the phone chose:
 
 On the phone, a tap clicks, and a second one at nearly the same place makes a double click there. A finger that rests is a
 right click, and drags when it moves after that. A swipe turns the wheel, over the place where it began. Two fingers zoom
-and move the picture on the phone alone (`TouchGestures.java`, `Zoom.java`).
+and move the picture on the phone alone (`TouchGestures.java`, `Zoom.java`). In trackpad mode the zoomed viewport follows the pointer locally, bounded by the picture edges; it uses the existing normalized pointer messages, without a protocol change.
 
 ### Known limits
 

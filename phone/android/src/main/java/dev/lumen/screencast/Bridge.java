@@ -87,12 +87,14 @@ public final class Bridge {
         main.post(() -> LumenActivity.remoteDialog(pc));
     }
 
-    /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
+    /** Opens the official relay deletion request only in the separately qualified Play distribution. */
     static void openDeleteRemoteAccount() {
+        String page = DistributionLinks.accountDeletion(BuildConfig.PLAY_DISTRIBUTION);
+        if (page == null) return;
         main.post(() -> {
             try {
                 context.startActivity(new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://phonedesksync.rrmtools.uk/delete-account/"))
+                    Uri.parse(page))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (RuntimeException e) {
                 Toast.makeText(context, "Open phonedesksync.rrmtools.uk/delete-account/ in your browser.", Toast.LENGTH_LONG).show();
@@ -100,6 +102,7 @@ public final class Bridge {
         });
     }
 
+    /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
     static void openSignIn(String code, String page) {
         PhoneLink.setClip(code, false, null);
         Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -114,10 +117,10 @@ public final class Bridge {
         return SecretStore.transform(input, encrypt);
     }
 
-    /** Open the same fixed privacy page as the store listing, without network lookups by the app. */
+    /** Opens the fixed policy for this distribution without a background network lookup. */
     static void openPrivacyPolicy() {
         main.post(() -> {
-            String page = "https://phonedesksync.rrmtools.uk/privacy/";
+            String page = DistributionLinks.privacyPolicy(BuildConfig.PLAY_DISTRIBUTION);
             try {
                 context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (android.content.ActivityNotFoundException none) {

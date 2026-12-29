@@ -587,6 +587,7 @@ impl Phone {
                 jvm::tell("openSignIn", &[&code, lumen_link::relay::SIGN_IN_PAGE]);
             }
             (Some(Action::RemoteCancel(pc)), Some(core)) => crate::remote::cancel(core, &pc),
+            #[cfg(feature = "play-distribution")]
             (Some(Action::DeleteRemoteAccount), _) => {
                 jvm::call("openDeleteRemoteAccount", "()V", &[]);
             }
