@@ -292,6 +292,10 @@ public final class PhoneLink {
      * clipboard"; before that, Lumen says where the copy went. Call it on the main thread.
      */
     public static int readClip(long since) {
+        if (BuildConfig.PLAY_DISTRIBUTION) {
+            LumenActivity activity = LumenActivity.foreground();
+            if (activity == null || !activity.hasWindowFocus()) return CLIP_UNCHANGED;
+        }
         int wanted = Bridge.clipWanted();
         if (wanted == 0) return CLIP_UNCHANGED;
         ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);

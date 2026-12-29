@@ -25,7 +25,7 @@ final class PageOpener {
     static void open(Context context, String url, String pc) {
         Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         // From the background, Android would drop it without a word.
-        if (LumenActivity.inFront() || ControlService.isRunning()) {
+        if (LumenActivity.inFront() || (!BuildConfig.PLAY_DISTRIBUTION && ControlService.isRunning())) {
             try {
                 context.startActivity(view);
                 return;

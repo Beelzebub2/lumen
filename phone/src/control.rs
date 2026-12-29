@@ -62,6 +62,7 @@ fn whom(settings: &Settings, linked: &[LinkedPc]) -> Whom {
 
 /// Tells the service for whom to look out for copies, if that changed.
 pub fn watch_copies(core: &Core) {
+    if cfg!(feature = "play-distribution") { return; }
     if !SERVICE.load(Ordering::Relaxed) {
         return;
     }

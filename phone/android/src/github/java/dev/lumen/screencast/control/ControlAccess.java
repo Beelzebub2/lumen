@@ -134,6 +134,9 @@ public final class ControlAccess {
         look();
     }
 
+    /** The GitHub distribution retains its existing Android-permission flow. */
+    static boolean mayConnect() { return true; }
+
     /** Whether Lumen can turn the service on without the person going to Android's settings. */
     public static boolean turnsItselfOn() {
         return !refused && context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;

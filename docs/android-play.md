@@ -1,0 +1,52 @@
+# Google Play distribution
+
+PhoneDeskSync has two Android distributions. The Play build has the same installed identity (`dev.lumen.screencast`), data format and local pairing protocol as the GitHub release. The package name and app-signing key are part of the update path. Do not select a new Google-generated app-signing identity if existing installations must upgrade.
+
+## Build and inspect
+
+1. Check out the exact reviewed release SHA. Use the Gradle wrapper, pinned NDK version, Cargo.lock, and Android toolchain used by `.github/workflows/release.yml`. Install cargo-ndk 4.1.2 and Rust targets aarch64-linux-android, armv7-linux-androideabi and x86_64-linux-android.
+2. Run `cargo test --locked -p lumen-phone --features play-distribution`, `./gradlew :phone:testPlayUnitTest :phone:bundlePlay` and the existing GitHub-distribution tests/build separately. Without a version override, this local QA build inherits versionCode 19. For an update, first verify all existing Play track codes, GitHub APK codes and any reserved release codes; once coordinated, pass `-Pphonedesksync.playVersionCode=NEXT_CODE` to `:phone:bundlePlay`. This does not change the GitHub output. The Gradle Play build is **intentionally unsigned**, with no debug-signing fallback. Keep its AAB private until the review gates below pass.
+3. Check `phone/android/build/outputs/bundle/play/phone-play.aab` using Python 3.11+, JDK 17+ and a trusted, checksum-verified official [bundletool](https://github.com/google/bundletool/releases). Set the expected version code independently from the approved release plan and highest existing Play code:
+
+   ```sh
+   python3 phone/android/tools/play/verify_bundle.py "$AAB" \
+     --bundletool "$BUNDLETOOL" --version-code "$VERSION_CODE" --unsigned
+   ```
+
+   The verifier checks the merged manifest, ABI presence, 64-bit ELF PT_LOAD alignment and bundle alignment for 16 KiB devices, bundletool validation and the signing state of every payload member. Also install the generated splits on a clean Android phone and on a 16 KiB emulator; inspect the actual Play-installed app, accept/decline each sensitive feature, and confirm the GitHub channel still updates normally.
+
+## Standard no-secret validation runner
+
+A Play change can be checked **before merging**: a non-draft same-repository branch starting with `feat/android-play` or `release/google-play` that touches relevant sources triggers **Check Android Play source**. This read-only job tests the event’s synthetic merge SHA, verifies its first parent is the reported base and second parent is the PR head, and records the exact source tree. It runs actual Play Java unit tests, validates the merged manifest with a synthetic versionCode and checks all three native ABI targets. It emits only a source report, never a binary, screenshot or signing key. Existing PR checks remain in place. A subsequent change invalidates prior evidence.
+
+Only the final manual job links all three optimized ABIs into an AAB. Reuse trusted dependency caches and the PR report for an identical tree, but never treat PR check output as a signed installable or skip final package validation. If a valid identical built AAB already exists, verify its digest/provenance and reuse that artifact; do not dispatch a second packaging run.
+
+The manual **Validate Android Play bundle** workflow runs only on the canonical public repository’s reviewed main SHA, on one standard GitHub-hosted Ubuntu runner. It checks the explicit next code, uses already licensed Android SDK packages, runs the Play unit tests, builds an unsigned AAB and verifies the actual binary. No signing or Play credentials are used. Merging this workflow does not trigger it. A moving main fails the SHA gate rather than silently validating a new revision. Validate Actions cost/eligibility and the exact code independently before dispatching.
+
+By default, the only public artifacts are non-sensitive deterministic checks, package manifest/config and provenance. To retrieve a build privately, supply the already approved **public age recipient**; keep its private half out of GitHub. The encrypted AAB expires in three days. Check the decrypted file against the report digest before sending it to the separate protected signer. Never place raw Android captures, debug keys, review videos or plaintext AABs in a publicly downloadable artifact.
+
+The optional same-runner clean-emulator capture is bounded, requires a recipient and does not change the app. It may fail if KVM/SDK requirements or unambiguous screens are unavailable. Review every private capture for quality, authenticity and identifiers. It does not replace the required user-driven accessibility video, actual Play-installed upgrade, or Google review.
+
+## What differs
+
+- Play manages all phone-app updates. The sideload install permission, update receiver, APK installer, Rust release lookup, and download actions are not used in Play builds. Desktop and GitHub-distributed APK updates are unchanged.
+- The Play app does not use accessibility overlays to access the background clipboard, request secure-settings access, restore accessibility permissions or ask for a direct battery-optimization exemption. The local user explicitly opts in before Android grants remote gesture/keyboard control. Normal foreground clipboard access and the Android Share menu are separate.
+- Optional SMS/Call Log, file management, media library, notification access and screen casting still require accurate declarations and approvals. Do not describe the app as an accessibility tool, default SMS handler or system dialer. On Play, Android 13+ wallpaper images do not use the separately requested file-management permission. A declined declaration means redesign/reduce the affected feature before release; declarations must describe the public build, not a reviewer-only code path.
+
+## Signing and first enrollment
+
+- Distinguish the **app-signing key** Google uses on installed APKs from the **upload key** used to sign AABs sent to Play. A correctly signed AAB alone does not ensure the Play-delivered APK will upgrade a GitHub installation.
+- In the official Play Console app-signing enrollment, choose the option for an **existing app signing key**. Independently compare the current public GitHub APK's certificate against the expected SHA-256 `a4d4f526cd2cfa0cc2f7b47e06ca71deb6e9ab9984c674b5efdd52e2bb529bac`. PEPK must run only inside the reviewed protected signer, using the official Console-supplied tool and encryption key for this exact application. The original keystore, passwords and plaintext private key must never be copied into chat, untrusted builds, CI logs or artifacts. Do not generate a replacement or assume a signature from a differently configured Play app will work.
+- Use a separate **registered upload certificate** where configured. Sign only the already verified AAB in a protected signing step with read-only release provenance and no unreviewed code. No secret is needed to verify the result. Repeat the command with `--upload-sha256 "$EXPECTED_UPLOAD_CERT_SHA256" --previous-code "$HIGHEST_EXISTING_CODE"` instead of `--unsigned`. Never use the current code as its own upgrade.
+- Check Play Console's **app signing certificate** fingerprint (not upload certificate) and a certified Play-delivered APK against the original. Test an update over a non-sensitive installation retaining the same package and pairing data. Do not assume a same-version APK is an OTA upgrade: Android and Play's version-code rules still apply. Since both channels deliberately share application ID and app-signing certificate, either installer can replace the other with an eligible newer version, subject to Play/device update ownership. The newly installed binary determines updater behavior: Play has no sideloader or background-clipboard workaround; replacing it with a newer GitHub build reinstates the GitHub distribution’s behavior. Flavors do not isolate installs. Reserve strictly increasing codes across channels before future releases. See [Google’s cross-store update guidance](https://developer.android.com/google/play/app-updates).
+- [Official signing guide](https://developer.android.com/studio/publish/app-signing) · [Android 16 KiB verification](https://developer.android.com/guide/practices/page-sizes).
+
+## Store-generated upgrade and reviewer evidence
+
+After app signing enrollment, use two disposable fixtures with no real content. On the first, install the exact prior GitHub APK, verify its signer and version, pair to a synthetic desktop profile and record test-only preferences. Install the **Google-signed, higher-code** build from the intended Play test track over it, without uninstalling. Read the installed package cert/code, check the pair/preferences still work, ensure About reports Play-managed updates, and confirm the restricted GitHub paths are absent. On the second fixture, perform a clean Play install, deny every sensitive permission initially and verify the core pairing/screen-viewing paths still work.
+
+For the Accessibility declaration video, use the actual Play-installed build and synthetic devices. Show where remote control is enabled, the standalone disclosure's purpose/data/access details, decline and continue without control; then grant through the same prominent disclosure and Android settings. Show the user-initiated control on the paired desktop during screen sharing, the notification/stop control, then revoke access and demonstrate gestures no longer act. Do not record user notifications, contacts, messages, credentials, pairing secrets or private session information. Demonstrate any additional restricted-permission features using synthetic data and separate required disclosures. Capture evidence only after the final artifact and live flows are available.
+
+## Listing/review gates
+
+Before submission, verify the live app-specific privacy policy, the authenticated Remote Link account deletion request flow both in-app and on a public page, retention and handling of relay identifiers, permissions, video/page demonstrations, app access instructions and Data safety answers against the exact artifact and deployed service. A per-device Forget operation is not account deletion. Confirm eligible countries, account type and testing/production access in Play Console. **This repo state or a passing bundle build does not mean Google has accepted or published the app.**

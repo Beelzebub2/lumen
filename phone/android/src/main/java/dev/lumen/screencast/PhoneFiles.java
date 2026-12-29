@@ -159,6 +159,8 @@ final class PhoneFiles {
             case "storage":
                 return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager() : has(context, Manifest.permission.WRITE_EXTERNAL_STORAGE);
             case "wallpaper":
+                // All-files special access is requested for remote file management, not for wallpaper.
+                if (BuildConfig.PLAY_DISTRIBUTION && Build.VERSION.SDK_INT >= 33) return false;
                 // From Android 13 on, only what may read every file may read the wallpaper.
                 return Build.VERSION.SDK_INT >= 33 ? Environment.isExternalStorageManager() : has(context, Manifest.permission.READ_EXTERNAL_STORAGE);
             case "texts":

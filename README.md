@@ -23,7 +23,7 @@ Downloads are also on [phonedesksync.rrmtools.uk](https://phonedesksync.rrmtools
 
 Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
 
-- The phone app checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
+- The Google Play build uses Play Store updates and has no APK installer. The GitHub Android build checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
 - The desktop app, when installed with PhoneDeskSync Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes PhoneDeskSync, installs the update and opens PhoneDeskSync again, keeping your saved phones and shortcuts.
 - The desktop app on Linux, when installed from a package, checks the same way. When a newer release is out, **Get it** opens its page, where the new package is.
 
@@ -88,7 +88,9 @@ On the PC, the speaker button in the toolbar mutes the phone (**M**) and the sli
 
 A phone and a saved PC stay linked while both run PhoneDeskSync on the same network, even when nothing is shared and the phone app is closed. The phone's notifications show up on the PC, with their pictures, buttons and a reply box, and so do calls while they ring; what you copy on one can be pasted on the other, text and pictures; the PC shows the phone's battery and can ring it to find it. Each of these has a switch on the phone, on its home screen or under **Settings**, and the desktop app has a page for the notifications and one for the clipboard. The **Notifications** page lists what your phones sent; what shows and when is under **Options** there. The link is encrypted, with new keys for every connection. [docs/link.md](docs/link.md) describes it in full.
 
-To share the clipboard, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps PhoneDeskSync shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
+The Play version only reads copies while its visible activity has focus and clipboard sync is on; you can also use Android’s Share menu. It does not need accessibility access for the clipboard.
+
+In the GitHub version, to share copies from the background, tap **Turn on** under **Copy here, paste on your PC** on the phone's home screen, then follow the steps PhoneDeskSync shows to turn it on in Android's Accessibility settings. That is needed once, because Android lets no app in the background see that you copied something. From then on you only copy and paste. No other keyboard is needed: what the PC copied is on the phone's own clipboard, where Gboard and other keyboards offer it. Android 13 and later may say the setting is restricted; step 3 under [Control the phone from your PC](#control-the-phone-from-your-pc) shows what to do.
 
 **Remote Link** keeps a phone and a saved PC linked away from home too: notifications, clipboard, battery, ring, calls, music controls, web pages, the PC's sound and the phone's screen, and the PC's screen on the phone if you allow that too. Files, photos and text messages work at home only. Turn it on for a pair while both are at home, in the options on the phone's page in the desktop app, or in those of the PC under **PCs** on the phone. It uses PhoneDeskSync's own server, which needs a GitHub account and has limits, or [a server of your own](docs/remote-link.md). Everything stays encrypted between the two devices. Away from home the picture is smaller to save data; back on the same network, both move there by themselves and the limits end.
 
@@ -111,7 +113,7 @@ Files go in both directions as soon as the phone and the PC are linked; each sid
 
 ### Texts and calls
 
-Turn these on under **Settings > Texts and calls** on the phone. Android asks for its permissions, and may first call them restricted, because PhoneDeskSync was installed from a file: open **App info**, tap the menu at the top, choose **Allow restricted settings**, and try again.
+Turn these on under **Settings > Texts and calls** on the phone. Android asks for the permissions. The following file-installation troubleshooting is only for GitHub APK users: if Android calls the permissions restricted because the app was installed from a file, open **App info**, tap the menu at the top, choose **Allow restricted settings**, and try again.
 
 The **Messages** page then shows the phone's text messages. Write to someone by name or number; the phone sends it with its own number, at your operator's prices. Pictures in messages stay on the phone, and groups can be read but not answered from the PC. Only text messages are here: chats from apps such as WhatsApp come as notifications, which you can answer.
 
@@ -186,7 +188,7 @@ The PC can tap, swipe, scroll, type and press the phone's volume, Back, Home and
 
 1. In PhoneDeskSync on the phone, open **Settings**, then **Control from your PC**, and tap **Set up**. PhoneDeskSync shows what to tap, with pictures, and a button that opens Android's Accessibility settings.
 2. Choose **PhoneDeskSync** (under **Installed apps** on a Samsung, **Downloaded apps** on most others), turn it on and tap **Allow**. PhoneDeskSync then comes back by itself.
-3. On Android 13 and later, Android may say the setting is restricted, because PhoneDeskSync was installed from a file. Open **App info** (PhoneDeskSync links to it), tap the menu at the top, choose **Allow restricted settings**, and try again. The menu is there only after Android has refused once.
+3. **GitHub APK only:** On Android 13 and later, Android may say the setting is restricted because PhoneDeskSync was installed from a file. Open **App info** (PhoneDeskSync links to it), tap the menu at the top, choose **Allow restricted settings**, and try again. The menu is there only after Android has refused once.
 
 The **Allow control** switch on the same page turns control off and on at any time, even while live. Only PCs past the PIN, or saved PCs, can control the phone, and only while you share. The commands travel over the same encrypted WebRTC connection as the picture.
 
@@ -212,6 +214,7 @@ It can also turn it back on by itself, once you give it a permission that Androi
 3. On the PC, with `adb` from Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), run:
 
    ```sh
+   # GitHub APK only. The Google Play build has no secure-settings permission.
    adb shell pm grant dev.lumen.screencast android.permission.WRITE_SECURE_SETTINGS
    ```
 

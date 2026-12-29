@@ -263,6 +263,7 @@ impl Phone {
                     self.refresh_look();
                 }
                 self.sync_pc_wallpapers();
+                #[cfg(not(feature = "play-distribution"))]
                 if let Some(core) = crate::core::get() {
                     crate::updates::check(core);
                 }
@@ -615,8 +616,13 @@ impl Phone {
             (Some(Action::Present), _) => {
                 jvm::call("openPresentation", "()V", &[]);
             }
+            #[cfg(not(feature = "play-distribution"))]
             (Some(Action::CheckForUpdates), Some(core)) => crate::updates::check_now(core),
+            #[cfg(not(feature = "play-distribution"))]
             (Some(Action::Update), Some(core)) => crate::updates::install(core),
+            (Some(Action::PrivacyPolicy), _) => {
+                jvm::call("openPrivacyPolicy", "()V", &[]);
+            }
             (Some(Action::TurnOnControl), _) => {
                 jvm::call("turnOnControl", "()V", &[]);
             }

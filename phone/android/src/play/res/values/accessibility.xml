@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="play_control_disclosure_title">Allow remote screen control?</string>
+    <string name="play_control_disclosure">PhoneDeskSync uses Android Accessibility so a paired computer can tap, swipe, type and use navigation and volume buttons while you share this screen and allow control. To type, it reads the currently focused editable field on your phone; password fields are excluded. It processes this text temporarily on your phone to edit the field. This service does not collect accessibility events, retain field contents or send those contents elsewhere. Screen sharing separately sends your screen to the computer you choose. This service does not read the background clipboard. You can decline and still use screen viewing and other features, or turn the service off in Android Accessibility settings at any time.</string>
+    <string name="play_control_agree">Agree and open settings</string>
+    <string name="play_control_decline">No thanks</string>
+    <string name="control_service_description">Allows a paired computer to tap, swipe, type and use volume and navigation buttons only while you share your screen and allow control in PhoneDeskSync. To type, it reads the current editable field. It does not collect accessibility events or read the background clipboard. Consent must be given in PhoneDeskSync before the service starts.</string>
+</resources>

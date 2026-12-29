@@ -117,6 +117,9 @@ public class LumenActivity extends NativeActivity {
         confirmUpdate();
     }
 
+    /** A foreground activity is required for the Play distribution's informed consent. */
+    public static LumenActivity foreground() { return shown; }
+
     static boolean inFront() {
         return shown != null;
     }
@@ -136,6 +139,8 @@ public class LumenActivity extends NativeActivity {
         LumenActivity activity = shown;
         if (activity == null) return;
         activity.runOnUiThread(() -> {
+            // The broad special access screen is never opened for an incidental wallpaper feature on Play.
+            if (BuildConfig.PLAY_DISTRIBUTION && what.equals("wallpaper")) return;
             if (what.equals("storage") && Build.VERSION.SDK_INT >= 30 || what.equals("wallpaper") && Build.VERSION.SDK_INT >= 33) {
                 activity.openStorageAccess();
                 return;

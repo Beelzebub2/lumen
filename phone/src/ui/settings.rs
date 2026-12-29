@@ -80,7 +80,9 @@ fn title(ui: &mut Ui, page: &Page, screen: Screen) {
         Screen::Home | Screen::Settings | Screen::About => "",
         Screen::Sharing => "How this phone's picture and sound go to your PC.",
         Screen::Control => "Use this phone from the PhoneDeskSync window on your PC.",
+        Screen::Access if cfg!(feature = "play-distribution") => "Android's switch that lets your paired PC control this phone.",
         Screen::Access => "Android's switch that lets your PC control this phone, and sends copies right away.",
+        Screen::KeepAccess if cfg!(feature = "play-distribution") => "Only you can restore access in Android's settings.",
         Screen::KeepAccess => "One command from a PC lets PhoneDeskSync turn its access back on by itself.",
         Screen::Pcs => "Saved PCs connect without the PIN.",
         Screen::Link => "Keeps this phone and your PCs in touch, even when you aren't sharing.",
@@ -203,7 +205,7 @@ fn control(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, actio
 
 /// What to do when Android keeps a permission shut, under the row that asks for it.
 fn restricted(ui: &mut Ui, card: &mut Card, view: &View, action: &mut Option<Action>) {
-    if !view.restricted_settings {
+    if cfg!(feature = "play-distribution") || !view.restricted_settings {
         return;
     }
     let detail = "Open App info, tap the menu at the top and choose Allow restricted settings. Then set up again.";
@@ -404,12 +406,16 @@ fn picture(ui: &Ui, nav: &mut Nav, app: &str, icon: Option<&Arc<ColorImage>>) ->
 fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "What you copy here goes to your linked PCs, and what you copy on them comes here: text and pictures.";
+    let detail = if cfg!(feature = "play-distribution") {
+        "Text and pictures from linked PCs come here. What you copy here goes to them when you open PhoneDeskSync or use the clipboard-sharing shortcut."
+    } else {
+        "What you copy here goes to your linked PCs, and what you copy on them comes here: text and pictures."
+    };
     if let Some(on) = card.icon(&icons::CLIPBOARD, settings.clipboard).switch(ui, "clipboard", "Sync the clipboard", detail, settings.clipboard, settings.link) {
         change(action, move |settings| settings.clipboard = on);
     }
     let enabled = settings.link && settings.clipboard;
-    let setup = enabled && view.control == Control::Setup;
+    let setup = !cfg!(feature = "play-distribution") && enabled && view.control == Control::Setup;
     if setup {
         let detail = "Android hides the clipboard from apps in the background. With accessibility access, PhoneDeskSync sends copies as you make them.";
         let label = access::trouble(view.access).map_or("Set up", |(_, _, label)| label);
@@ -442,7 +448,9 @@ fn clipboard(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, act
     if !settings.link {
         page.note(ui, "Link is off, so nothing is sent.", theme::AMBER);
     }
-    let note = if setup {
+    let note = if cfg!(feature = "play-distribution") {
+        "Android hides clipboard contents from background apps. Open PhoneDeskSync to send copies, or use Android's share menu to share text and pictures directly."
+    } else if setup {
         "Until then, copies go out when you open PhoneDeskSync. The same access lets a PC control this phone while you share its screen; you can turn that off under Control from your PC."
     } else {
         "PhoneDeskSync notices a copy by the button you tap or a message such as “Copied”. If an app shows neither, the copy goes out when you open PhoneDeskSync."
@@ -497,8 +505,12 @@ fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     guarded(ui, &mut card, view, action, Need::Photos, &icons::PICTURE, ("Photos and videos", detail), settings.photos, |settings, on| settings.photos = on);
     let detail = "Linked PCs can open every folder you see in Android's Files app, copy from it and put files there. They can't delete or change any.";
     guarded(ui, &mut card, view, action, Need::Storage, &icons::FOLDER, ("All files", detail), settings.storage, |settings, on| settings.storage = on);
-    let detail = "Linked PCs show this phone with its wallpaper. Android 13 and later only allow that with access to all files, which your PCs don't get unless All files is on.";
-    guarded(ui, &mut card, view, action, Need::Wallpaper, &icons::PHONE, ("Wallpaper", detail), settings.wallpaper, |settings, on| settings.wallpaper = on);
+    if cfg!(feature = "play-distribution") && !view.allows(Need::Wallpaper) {
+        card.icon(&icons::PHONE, false).text(ui, "Wallpaper unavailable", "Android limits access to the wallpaper. PhoneDeskSync won't ask for broad file access just to show it.");
+    } else {
+        let detail = "Show this phone’s wallpaper on your linked PCs. Turn this off to keep it on this phone.";
+        guarded(ui, &mut card, view, action, Need::Wallpaper, &icons::PHONE, ("Wallpaper", detail), settings.wallpaper, |settings, on| settings.wallpaper = on);
+    }
     card.end(ui);
     link_off(ui, page, view);
 }
@@ -506,9 +518,9 @@ fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
 fn texts(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "Read this phone's text messages on linked PCs, and send new ones. Your operator's prices apply.";
+    let detail = "Linked PCs can read and send this phone’s SMS and look up matching names and phone numbers in your contacts. Your operator’s prices apply.";
     guarded(ui, &mut card, view, action, Need::Texts, &icons::CHAT, ("Text messages", detail), settings.texts, |settings, on| settings.texts = on);
-    let detail = "Linked PCs show who calls, and can answer, decline, silence and start calls. You talk on this phone.";
+    let detail = "Linked PCs can show the incoming caller’s number and contact name, and answer, decline, silence or start calls. Android uses its Call Log permission for caller ID; audio stays on this phone.";
     guarded(ui, &mut card, view, action, Need::Calls, &icons::CALL, ("Calls", detail), settings.calls, |settings, on| settings.calls = on);
     let refused = (settings.texts && !view.allows(Need::Texts)) || (settings.calls && !view.allows(Need::Calls));
     if settings.link && refused {
@@ -558,13 +570,19 @@ fn about(ui: &mut Ui, page: &Page, nav: &Nav, view: &View, action: &mut Option<A
     let mut card = Card::begin(ui, page);
     let detail = "Share this phone's screen with a PC on the same Wi-Fi, and keep it in touch with your PCs.";
     card.icon(&icons::PRESENT, false).text(ui, "Your phone on your PC", detail);
-    let detail = "No account and no analytics. This phone and your PCs talk to each other directly over Wi-Fi, encrypted. A server only comes in if you turn on Remote Link, and can't read what passes.";
+    let detail = "Nearby pairing needs no account. Optional Remote Link uses GitHub sign-in and a relay. The relay keeps account and usage identifiers, but cannot read the encrypted content.";
     card.icon(&icons::SHIELD, false).text(ui, "Private by design", detail);
+    if card.link(ui, "privacy-policy", &icons::SHIELD, "Privacy policy", "How nearby pairing, Remote Link and optional Android permissions handle your data.") {
+        *action = Some(Action::PrivacyPolicy);
+    }
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
     card.end(ui);
 }
 
 fn about_summary(view: &View) -> String {
+    if cfg!(feature = "play-distribution") {
+        return format!("PhoneDeskSync {} · Google Play", env!("CARGO_PKG_VERSION"));
+    }
     match &view.update {
         Some(Update::Available { version }) => format!("PhoneDeskSync {version} is ready"),
         Some(Update::Downloading { version, .. }) => format!("Downloading PhoneDeskSync {version}"),
@@ -661,6 +679,7 @@ fn clipboard_summary(view: &View) -> &'static str {
     match (view.settings.link, view.settings.clipboard, view.control) {
         (false, ..) => "Off while Link is off",
         (true, false, _) => "Off",
+        (true, true, _) if cfg!(feature = "play-distribution") => "Sends copies when you open PhoneDeskSync",
         (true, true, Control::Setup) => "Sends copies when you open PhoneDeskSync",
         (true, true, _) => "Syncing",
     }
@@ -690,7 +709,7 @@ mod tests {
         view.settings.clipboard = true;
         assert_eq!(clipboard_summary(&view), "Sends copies when you open PhoneDeskSync");
         view.control = Control::Off;
-        assert_eq!(clipboard_summary(&view), "Syncing");
+        assert_eq!(clipboard_summary(&view), if cfg!(feature = "play-distribution") { "Sends copies when you open PhoneDeskSync" } else { "Syncing" });
         assert_eq!(files_summary(&view), "Files, links");
         assert_eq!(texts_summary(&view), "Off");
         view.settings.texts = true;

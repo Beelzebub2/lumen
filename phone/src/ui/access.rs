@@ -1,9 +1,12 @@
 //! Turning on Lumen's accessibility service, step by step, with pictures of what to tap in Android's settings; and
 //! keeping it on after updates.
 
+#[cfg(not(feature = "play-distribution"))]
 use std::time::Duration;
 
-use egui::{pos2, vec2, Align2, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+#[cfg(not(feature = "play-distribution"))]
+use egui::FontId;
+use egui::{pos2, vec2, Align2, CornerRadius, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 use lumen_kit::ui::form::{Card, Page};
 use lumen_kit::ui::icons::{self, Icon};
 use lumen_kit::ui::widgets::{self, Kind};
@@ -12,18 +15,22 @@ use lumen_kit::ui::{brand, theme};
 use super::{entry, tall, Access, Action, Control, Nav, Screen, View, GAP};
 
 /// Lets Lumen turn its accessibility service on by itself. A test build is an app of its own.
+#[cfg(not(feature = "play-distribution"))]
 pub const KEEP_COMMAND: &str = if cfg!(debug_assertions) {
     "adb shell pm grant dev.lumen.screencast.debug android.permission.WRITE_SECURE_SETTINGS"
 } else {
     "adb shell pm grant dev.lumen.screencast android.permission.WRITE_SECURE_SETTINGS"
 };
 
+#[cfg(feature = "play-distribution")]
+pub const KEEP_COMMAND: &str = "";
+
 /// Between groups of cards.
 const APART: f32 = 30.0;
 
 /// Turns the service on, by way of the page that shows how where the person has to do it.
 pub fn turn_on(nav: &mut Nav, view: &View, now: f64, action: &mut Option<Action>) {
-    if view.turns_itself_on {
+    if !cfg!(feature = "play-distribution") && view.turns_itself_on {
         *action = Some(Action::TurnOnControl);
     } else {
         nav.open(Screen::Access, now);
@@ -45,7 +52,7 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, acti
         done(ui, page, nav, view, now);
         return;
     }
-    if view.turns_itself_on {
+    if !cfg!(feature = "play-distribution") && view.turns_itself_on {
         let mut card = Card::begin(ui, page);
         let detail = "PhoneDeskSync may turn it on by itself, without a trip to Android's settings.";
         if entry(ui, &mut card, "turn-on", (&icons::POINTER, true), "Turn on control", detail, &[(None, "Turn on", Kind::Primary)]).1.is_some() {
@@ -55,18 +62,22 @@ pub fn page(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, acti
         return;
     }
     // Back from Android's settings with nothing changed: the likely reason comes first.
-    let refused = view.access_tried && view.restricted_settings && view.access != Access::Stuck;
+    let refused = !cfg!(feature = "play-distribution") && view.access_tried && view.restricted_settings && view.access != Access::Stuck;
     if refused {
         restricted(ui, page, "Still off?", action);
         page.space(ui, APART);
         page.subheading(ui, "Then try again");
     }
     steps(ui, page, view, action);
-    if view.restricted_settings && !refused && view.access != Access::Stuck {
+    if !cfg!(feature = "play-distribution") && view.restricted_settings && !refused && view.access != Access::Stuck {
         page.space(ui, APART);
         restricted(ui, page, "If Android says “Restricted setting”", action);
     }
-    let note = "Android warns that PhoneDeskSync could see and control everything on the screen. PhoneDeskSync uses that to tap and type for your PC while you share the screen, and to notice copies while clipboard sync is on.";
+    let note = if cfg!(feature = "play-distribution") {
+        "Android warns that PhoneDeskSync could see and control everything on the screen. PhoneDeskSync uses this access to tap and type for your paired PC only while you share the screen and allow control. It does not monitor the background clipboard."
+    } else {
+        "Android warns that PhoneDeskSync could see and control everything on the screen. PhoneDeskSync uses that to tap and type for your PC while you share the screen, and to notice copies while clipboard sync is on."
+    };
     page.note(ui, note, theme::FAINT);
 }
 
@@ -83,6 +94,7 @@ fn done(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64) {
 
 /// The row that leads to keeping the service on after updates.
 pub fn keeps(ui: &mut Ui, card: &mut Card, nav: &mut Nav, view: &View, now: f64) {
+    if cfg!(feature = "play-distribution") { return; }
     let detail = if view.turns_itself_on { "PhoneDeskSync turns this back on by itself." } else { "Some phones turn this off when PhoneDeskSync updates." };
     if card.link(ui, "keep-access", &icons::REFRESH, "Stay on after updates", detail) {
         nav.open(Screen::KeepAccess, now);
@@ -100,7 +112,8 @@ fn steps(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
         step(ui, &mut card, '2', "Turn it off, then on again", detail, 52.0, |ui, rect| switch(ui, rect, view.samsung, on));
     } else {
         step(ui, &mut card, '2', "Turn it on", "Tap the switch at the top.", 52.0, |ui, rect| switch(ui, rect, view.samsung, on));
-        step(ui, &mut card, '3', "Tap Allow", "PhoneDeskSync then comes back by itself.", 104.0, question);
+        let detail = if cfg!(feature = "play-distribution") { "Return to PhoneDeskSync after enabling control." } else { "PhoneDeskSync then comes back by itself." };
+        step(ui, &mut card, '3', "Tap Allow", detail, 104.0, question);
     }
     card.end(ui);
     if wide_button(ui, page, &icons::SETTINGS, "Open Android's settings", Kind::Primary) {
@@ -132,10 +145,19 @@ fn restricted(ui: &mut Ui, page: &Page, title: &str, action: &mut Option<Action>
     page.note(ui, note, theme::FAINT);
 }
 
+#[cfg(feature = "play-distribution")]
+pub fn keep(ui: &mut Ui, page: &Page, _view: &View, action: &mut Option<Action>) {
+    page.note(ui, "If an update turns remote control off, you can give permission again in Android's Accessibility settings.", theme::FAINT);
+    if wide_button(ui, page, &icons::SETTINGS, "Open Android's settings", Kind::Primary) {
+        *action = Some(Action::TurnOnControl);
+    }
+}
+
 /// The page that says how Lumen can turn the service on by itself.
+#[cfg(not(feature = "play-distribution"))]
 pub fn keep(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let mut card = Card::begin(ui, page);
-    if view.turns_itself_on {
+    if !cfg!(feature = "play-distribution") && view.turns_itself_on {
         let detail = "If an update turns control off, PhoneDeskSync turns it back on by itself.";
         entry(ui, &mut card, "kept", (&icons::CHECK, true), "All set", detail, &[]);
         card.end(ui);
