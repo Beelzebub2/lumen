@@ -244,7 +244,7 @@ class Guest:
         mark("data-disable")
         self.shell("svc", "data", "disable")
         mark("offline-verification")
-        self.offline()
+        importlib.import_module("guest-network").prepare_offline(self)
         mark("display-size")
         self.shell("wm", "size", f"{WIDTH}x{HEIGHT}")
         mark("display-density")
@@ -259,11 +259,7 @@ class Guest:
         return locale
 
     def offline(self):
-        importlib.import_module("host-isolation").verify()
-        need(self.shell("settings", "get", "global", "airplane_mode_on") == "1", "guest is not offline")
-        for family in ("-4", "-6"):
-            routes = self.shell("ip", family, "route", "show", "table", "all")
-            need(not re.search(r"(?m)^default\b", routes), "guest retains an external route")
+        importlib.import_module("guest-network").require_offline(self)
 
     def close(self):
         if self.process and self.process.poll() is None:
