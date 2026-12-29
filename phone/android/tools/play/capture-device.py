@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import io
+import importlib
 import os
 import re
 import signal
@@ -123,13 +124,32 @@ def listing_safe(evidence):
          "capture may expose an identifier or endpoint")
 
 
+def package_revisions(sdk, api):
+    packages = {"emulator": sdk / "emulator",
+                "platform_tools": sdk / "platform-tools",
+                "system_image": sdk / f"system-images/android-{api}/default/x86_64"}
+    revisions = {}
+    for name, directory in packages.items():
+        properties = (directory / "source.properties").read_text(encoding="utf-8")
+        revision = re.search(r"(?m)^Pkg\.Revision=([0-9]{1,4}(?:\.[0-9]{1,4}){0,3})\s*$", properties)
+        need(revision is not None, "official SDK package revision unavailable")
+        revisions[name] = revision.group(1)
+    return revisions
+
+
 class Guest:
-    def __init__(self, root, sdk, api):
+    def __init__(self, root, sdk, api, audio=False):
         self.root, self.sdk, self.api = root, sdk, api
+        self.audio = audio
         self.adb_bin = sdk / "platform-tools/adb"
         self.emulator_bin = sdk / "emulator/emulator"
         self.image = f"system-images;android-{api};default;x86_64"
         self.env = clean_env()
+        if audio:
+            # The hosted lab owns a private software null sink; never open a real mic or inherit arbitrary audio settings.
+            pulse = os.environ.get("PULSE_SERVER", "")
+            need(pulse.startswith("unix:/") and Path(pulse[5:]).is_socket(), "fixture null audio sink unavailable")
+            self.env.update(PULSE_SERVER=pulse, PULSE_SINK="pds_fixture", QEMU_AUDIO_DRV="pa")
         self.process = None
         self.started_adb = False
         with socket.socket() as sock:
@@ -153,18 +173,10 @@ class Guest:
         return self.adb(["shell", *args], seconds=seconds).decode("utf-8", "replace").strip()
 
     def package_revisions(self):
-        packages = {"emulator": self.sdk / "emulator",
-                    "platform_tools": self.sdk / "platform-tools",
-                    "system_image": self.sdk / f"system-images/android-{self.api}/default/x86_64"}
-        revisions = {}
-        for name, directory in packages.items():
-            properties = (directory / "source.properties").read_text(encoding="utf-8")
-            revision = re.search(r"(?m)^Pkg\.Revision=([0-9]+(?:\.[0-9]+)*)\s*$", properties)
-            need(revision is not None, "official SDK package revision unavailable")
-            revisions[name] = revision.group(1)
-        return revisions
+        return package_revisions(self.sdk, self.api)
 
     def boot(self):
+        importlib.import_module("host-isolation").verify()
         need(os.access("/dev/kvm", os.R_OK | os.W_OK), "KVM is unavailable; capture not attempted")
         run([self.emulator_bin, "-accel-check"], "emulator hardware acceleration unavailable", 15, self.env)
         image_dir = self.sdk / f"system-images/android-{self.api}/default/x86_64"
@@ -187,8 +199,8 @@ class Guest:
         self.started_adb = True
         started = time.monotonic()
         self.process = sp.Popen([str(self.emulator_bin), "-avd", "pds_capture", "-port", "5560",
-                                "-accel", "on", "-wipe-data", "-no-snapshot", "-no-window", "-no-audio",
-                                "-no-boot-anim", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"],
+                                "-accel", "on", "-wipe-data", "-no-snapshot", "-no-window",
+                                *([] if self.audio else ["-no-audio"]), "-no-boot-anim", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"],
                                stdout=sp.DEVNULL, stderr=sp.DEVNULL, env=self.env, start_new_session=True)
         while time.monotonic() - started < BOOT_SECONDS:
             need(self.process.poll() is None, "emulator exited before boot")
@@ -217,6 +229,7 @@ class Guest:
         return locale
 
     def offline(self):
+        importlib.import_module("host-isolation").verify()
         need(self.shell("settings", "get", "global", "airplane_mode_on") == "1", "guest is not offline")
         for family in ("-4", "-6"):
             routes = self.shell("ip", family, "route", "show", "table", "all")

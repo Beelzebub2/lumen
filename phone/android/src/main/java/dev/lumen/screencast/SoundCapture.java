@@ -10,6 +10,7 @@ import android.media.AudioRecord;
 import android.media.projection.MediaProjection;
 import android.util.Log;
 import java.nio.ByteBuffer;
+import java.util.function.BooleanSupplier;
 
 /**
  * The phone's own sound while the screen is shared: what apps play for media and games, never the microphone.
@@ -59,13 +60,11 @@ final class SoundCapture {
             Log.w(TAG, "Playback capture unavailable", e);
             return false;
         }
-        if (created.getState() != AudioRecord.STATE_INITIALIZED) {
-            created.release();
-            return false;
-        }
-        created.startRecording();
-        if (created.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-            created.release();
+        if (!startRecorder(() -> created.getState() == AudioRecord.STATE_INITIALIZED,
+                created::startRecording,
+                () -> created.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING,
+                created::release)) {
+            Log.w(TAG, "Playback capture did not start");
             return false;
         }
         recorder = created;
@@ -74,6 +73,29 @@ final class SoundCapture {
         thread.start();
         Log.i(TAG, "Capturing the phone's sound");
         return true;
+    }
+
+    /** Owns a constructed recorder until recording is confirmed; never retries with a microphone. */
+    static boolean startRecorder(BooleanSupplier initialized, Runnable start,
+                                 BooleanSupplier recording, Runnable release) {
+        boolean started = false;
+        try {
+            if (!initialized.getAsBoolean()) return false;
+            start.run();
+            started = recording.getAsBoolean();
+            return started;
+        } catch (RuntimeException unavailable) {
+            // Playback capture can be rejected here even after a valid projection/build.
+            return false;
+        } finally {
+            if (!started) {
+                try {
+                    release.run();
+                } catch (RuntimeException ignored) {
+                    // A broken recorder must not terminate video sharing either.
+                }
+            }
+        }
     }
 
     static void stop() {

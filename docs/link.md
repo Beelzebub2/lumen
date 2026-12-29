@@ -84,8 +84,11 @@ Decided by the person, enforced where the data starts, and again where it ends:
 
 - The phone's look is what Android tells every app without asking; the wallpaper itself is not in it. The PC keeps it with the
   saved phone, and forgets it with the phone.
-- The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. Android 13 and later let an app
-  read it only with access to all files, so PhoneDeskSync asks for that; PCs still see no files unless All files is on too.
+- The wallpaper is off on the phone until the person turns it on. The PC keeps it in memory only. On Android 13 and later, the
+  direct GitHub distribution can ask for all-files access to read it; the Google Play build leaves phone-wallpaper sharing
+  unavailable on those versions and never asks for all-files access for wallpaper. Remote folder browsing requires its own
+  All files switch. Explicit file sharing and ordinary incoming transfers into app-created Downloads do not require that broad
+  access or broad photo-library permission.
 - A linked Windows PC sends its desktop wallpaper (resized to a small JPEG) to phones that list `wallpaper` in `hello`. The phone
   keeps the last wallpaper of each saved PC on disk and removes it when that PC is forgotten. This also applies over Remote Link
   when it is on for that pair. For a live wallpaper, only recognized renderer windows attached directly to the Windows desktop
