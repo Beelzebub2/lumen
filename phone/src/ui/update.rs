@@ -43,6 +43,9 @@ impl News {
 
     /// What there is to say, in a few words and a sentence. A download has its percent for a sentence.
     fn says(&self, now_ms: u64) -> (String, String) {
+        if cfg!(feature = "play-distribution") {
+            return ("Google Play updates".into(), "Manage app updates in the Play Store.".into());
+        }
         let (title, detail) = match (&self.update, self.check) {
             (Some(Update::Available { version }), _) => return (format!("PhoneDeskSync {version} is ready"), "It downloads from GitHub, then Android installs it.".into()),
             (Some(Update::Downloading { version, .. }), _) => return (format!("Downloading PhoneDeskSync {version}"), String::new()),
@@ -61,6 +64,7 @@ impl News {
 
     /// The button for what can be done about it.
     fn button(&self) -> Option<(&'static str, Kind, Action)> {
+        if cfg!(feature = "play-distribution") { return None; }
         match (&self.update, self.check) {
             (Some(Update::Failed { .. }), _) => Some(("Try again", Kind::Ghost, Action::Update)),
             (Some(_), _) => Some(("Update", Kind::Primary, Action::Update)),
@@ -172,4 +176,18 @@ pub fn card(ui: &mut Ui, page: &Page, flow: &Flow<News>, now_ms: u64, action: &m
         card.end(ui);
         ui.add_space(GAP);
     });
+}
+
+#[cfg(all(test, feature = "play-distribution"))]
+mod play_tests {
+    use super::{Check, News, Update};
+
+    #[test]
+    fn play_offers_no_download_or_install_actions_even_with_existing_update_state() {
+        for update in [None, Some(Update::Available { version: "2.0.0".into() })] {
+            let item = News { update, check: Check::NotYet };
+            assert!(item.button().is_none());
+            assert_eq!(item.says(0).0, "Google Play updates");
+        }
+    }
 }

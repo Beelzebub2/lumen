@@ -404,6 +404,7 @@ fn notifications_state(view: &View) -> String {
 fn clipboard_state(view: &View) -> &'static str {
     match (view.settings.link && view.settings.clipboard, view.control) {
         (false, _) => "Off",
+        (true, _) if cfg!(feature = "play-distribution") => "Goes when you open PhoneDeskSync",
         (true, Control::Setup) => "Goes when you open PhoneDeskSync",
         (true, _) => "Text and pictures",
     }
@@ -481,7 +482,7 @@ fn tip(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: &
             Some(_) if settings.clipboard => access::turn_on(nav, view, now, action),
             Some(_) => {
                 change(action, |settings| settings.clipboard = true);
-                if view.control == Control::Setup {
+                if !cfg!(feature = "play-distribution") && view.control == Control::Setup {
                     nav.open(Screen::Access, now);
                 }
             }
@@ -515,6 +516,8 @@ fn clipboard_tip(view: &View) -> Option<(&'static str, &'static str, &'static st
         return None;
     }
     match (settings.clipboard, view.control) {
+        (false, _) if cfg!(feature = "play-distribution") => Some(("Copy here, paste on your PC", "Copies go to linked PCs when you open PhoneDeskSync, and what you copy on your PC comes here.", "Turn on")),
+        (true, _) if cfg!(feature = "play-distribution") => None,
         (false, _) => Some(("Copy here, paste on your PC", "And the other way round. Text and pictures, with the keyboard you already use.", "Turn on")),
         (true, Control::Setup) => {
             let detail = "What you copy on your PC comes here now. To send what you copy here as well, turn on PhoneDeskSync in Android's Accessibility settings, once.";
@@ -664,7 +667,7 @@ mod tests {
         let mut view = view(&["Desk"], &[]);
         assert_eq!(title(&view), Some("Copy here, paste on your PC"));
         view.settings.clipboard = true;
-        assert_eq!(title(&view), Some("One switch left for your clipboard"));
+        assert_eq!(title(&view), if cfg!(feature = "play-distribution") { None } else { Some("One switch left for your clipboard") });
         assert_eq!(title(&View { access: Access::Lost, ..view.clone() }), None, "another card says so");
         // The switch is on, whether or not PCs may control the phone.
         for control in [Control::On, Control::Off] {
@@ -684,7 +687,7 @@ mod tests {
         view.settings.clipboard = true;
         assert_eq!(clipboard_state(&view), "Goes when you open PhoneDeskSync");
         view.control = Control::On;
-        assert_eq!(clipboard_state(&view), "Text and pictures");
+        assert_eq!(clipboard_state(&view), if cfg!(feature = "play-distribution") { "Goes when you open PhoneDeskSync" } else { "Text and pictures" });
         view.settings.link = false;
         assert_eq!((notifications_state(&view).as_str(), clipboard_state(&view)), ("Off", "Off"));
     }

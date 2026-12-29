@@ -21,6 +21,7 @@ import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import dev.lumen.screencast.Bridge;
+import dev.lumen.screencast.BuildConfig;
 import dev.lumen.screencast.LinkService;
 import dev.lumen.screencast.ShareService;
 import dev.lumen.screencast.control.ControlMath.Drag;
@@ -129,8 +130,12 @@ public class ControlService extends AccessibilityService {
 
     private static void input(long viewer, Command command) {
         run(service -> {
-            if (Bridge.controlAllowed(viewer)) command.on(service);
+            if (service.inputAllowed(viewer)) command.on(service);
         });
+    }
+
+    private boolean inputAllowed(long viewer) {
+        return running == this && ControlAccess.mayConnect() && Bridge.controlAllowed(viewer);
     }
 
     private static void run(Command command) {
@@ -149,6 +154,11 @@ public class ControlService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
+        if (!ControlAccess.mayConnect()) {
+            disableSelf();
+            return;
+        }
+        if (BuildConfig.PLAY_DISTRIBUTION && Build.VERSION.SDK_INT >= 33) setCacheEnabled(false);
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         thread = new HandlerThread("lumen-control");
         thread.start();
@@ -180,6 +190,7 @@ public class ControlService extends AccessibilityService {
      * the service runs.
      */
     void forgetNodes() {
+        if (BuildConfig.PLAY_DISTRIBUTION) typing.forgetEdit();
         if (Build.VERSION.SDK_INT >= 33) setCacheEnabled(false);
     }
 
@@ -424,7 +435,7 @@ public class ControlService extends AccessibilityService {
             scrolling = false;
             if (pendingAt == null) return;
             long viewer = pendingOwner;
-            if (!Bridge.controlAllowed(viewer)) { clearPendingScroll(); return; }
+            if (!inputAllowed(viewer)) { clearPendingScroll(); return; }
             // Shorter than the touch slop, a drag would land as a tap on whatever is under the pointer.
             if (Math.hypot(pendingDx, pendingDy) < touchSlop) return;
             Drag drag = ControlMath.scrollDrag(pendingAt, pendingDx, pendingDy, pendingSize.x, pendingSize.y, touchSlop);
@@ -466,7 +477,7 @@ public class ControlService extends AccessibilityService {
 
         private void pump() {
             if (inFlight || owner == NOBODY) return;
-            if (!Bridge.controlAllowed(owner)) {
+            if (!inputAllowed(owner)) {
                 // A gesture already in Android can only be lifted. Never replay queued movement.
                 queue.clear();
                 queue.addLast(new Segment(at, SEGMENT_MIN_MS, true));

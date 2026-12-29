@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0e10">
+  <title>Privacy policy | PhoneDeskSync</title>
+  <meta name="description" content="How PhoneDeskSync handles your phone and PC data, optional permissions and the Remote Link relay.">
+  <link rel="canonical" href="https://phonedesksync.rrmtools.uk/privacy/">
+  <link rel="icon" type="image/svg+xml" href="/assets/phonedesksync-mark-dark.svg">
+  <link rel="stylesheet" href="/site.css?v=5">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="nav"><div class="wrap nav-inner">
+  <a class="brand" href="/"><img src="/assets/phonedesksync-mark-dark.svg" width="28" height="28" alt="">PhoneDeskSync</a>
+  <nav aria-label="Main"><a href="/downloads/">Downloads</a></nav>
+</div></header>
+<main id="main">
+  <div class="wrap dl-head"><h1>Privacy policy</h1>
+    <p class="lede">PhoneDeskSync, an RRMTools project, links your Android phone to your own computers. Nearby pairing doesn’t require an account. Optional Remote Link uses GitHub sign-in and a relay to connect paired devices on different networks.</p>
+  </div>
+  <section class="part" aria-labelledby="devices"><div class="wrap">
+    <h2 class="help-title" id="devices">Your devices</h2><dl class="help">
+    <div><dt>Nearby pairing</dt><dd>A phone with Link or screen sharing on announces its device name and a random identifier on the local network. Devices store their pairing keys and settings. The native phone and desktop apps encrypt their connection. PCs you pair and anyone with access to them can see the features you enable.</dd></div>
+    <div><dt>Using the browser viewer</dt><dd>The phone serves its local viewer page over HTTP, not HTTPS. Its session data is encrypted, but someone able to alter local network traffic could replace the page before that protection starts. On a network you do not trust, use the installed desktop app instead.</dd></div>
+    <div><dt>Optional access</dt><dd>You can separately allow notification mirroring, clipboard and file sharing, photo-library browsing, texts and calls. These can expose message content, contact information, a live caller’s name or number, photos and other files to your paired computers. Android’s Call Log permission is used to get the incoming caller’s number; the app does not send a list of past calls. When you allow remote file browsing, the PC can copy accessible files and add files. Files you explicitly save on another device stay there until you remove them.</dd></div>
+    <div><dt>Screen, sound and control</dt><dd>Android asks before sharing the phone screen. App-audio capture needs the recording permission to capture supported playback; the app does not open the microphone for this feature. Optional accessibility access lets a paired PC send touch gestures and keystrokes to the phone and interact with the focused text field. The Play build requires separate disclosure and consent, does not read other apps’ background clipboard using overlays and cannot turn the service back on. Revoke access in Android Settings whenever you like.</dd></div>
+    <div><dt>Local storage and logs</dt><dd>Pairing keys, settings and some cached images are stored on your devices. The Android app keeps recent copied pictures in its cache so the clipboard can refer to them. PhoneDeskSync doesn’t run an advertising, analytics or crash-reporting SDK. Diagnostic output may contain device names, network addresses and file paths, so review any log before sharing it.</dd></div>
+    </dl>
+  </div></section>
+  <section class="part" aria-labelledby="relay"><div class="wrap">
+    <h2 class="help-title" id="relay">Remote Link and other services</h2><dl class="help">
+    <div><dt>Optional relay</dt><dd>Remote Link is off until you enable it. GitHub authenticates the account; the relay reads its numeric ID and account age and discards the OAuth response and access token. The relay uses a keyed identifier, random device public keys, a mailbox ID, the day the pair was last used and usage totals for quota and security. The operator cannot read the encrypted user content. Relay operators on self-hosted servers control their own deployments.</dd></div>
+    <div><dt>Retention</dt><dd>The public relay’s software keeps monthly account usage for the current month and two previous months. IP addresses are used temporarily for connection security; a failed key or code can place an IP in size-limited security logs. Forgetting a pair removes its local pairing key and disassociates the relay mailbox from the account. It is not complete account or quota-record deletion. Locally saved files and copies on another device are not erased remotely.</dd></div>
+    <div><dt>Updates and this website</dt><dd>Google Play manages Play-build updates. Direct Android and desktop builds can contact GitHub for updates; GitHub sees the IP address and app/version information. Cloudflare handles requests to this site and sees the connecting IP. This policy page does not load external scripts, fonts or tracking pixels.</dd></div>
+    </dl>
+  </div></section>
+  <section class="part" aria-labelledby="choices"><div class="wrap">
+    <h2 class="help-title" id="choices">Your choices</h2><dl class="help">
+    <div><dt>Stop sharing</dt><dd>Stop an active screen share in the app or notification. Turn off individual features in Settings, revoke Android permissions or forget a paired device. Changing app permissions doesn’t remove files already copied to the other device.</dd></div>
+    <div><dt>Questions or corrections</dt><dd>You can report a non-personal question through the <a href="https://github.com/Beelzebub2/phonedesksync/issues">PhoneDeskSync issue tracker</a>. It is public. Do not post personal data, IDs, PINs, keys or account-deletion requests there. The <a href="https://github.com/Beelzebub2/phonedesksync/blob/main/docs/privacy.md">technical privacy notes</a> describe data storage and connections in more detail.</dd></div>
+    </dl>
+  </div></section>
+</main>
+</body>
+</html>

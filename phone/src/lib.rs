@@ -26,6 +26,7 @@ pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;
 pub mod privacy;
+#[cfg(not(feature = "play-distribution"))]
 pub mod releases;
 pub mod shape;
 pub mod sizing;
@@ -69,7 +70,7 @@ mod signal;
 mod sound;
 #[cfg(target_os = "android")]
 mod speaker;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(feature = "play-distribution")))]
 mod updates;
 #[cfg(target_os = "android")]
 mod widgets;

@@ -12,6 +12,10 @@ publish = false
 name = "lumen"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Selected only by Gradle's separate Play distribution.
+play-distribution = []
+
 [dependencies]
 lumen-kit = { path = "../desktop/kit", features = ["sound"] }
 lumen-link = { path = "../link" }

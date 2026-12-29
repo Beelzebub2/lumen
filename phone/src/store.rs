@@ -194,7 +194,7 @@ impl Settings {
 
     /// Whether something that is on needs Lumen's accessibility service.
     pub fn uses_control(&self) -> bool {
-        self.control || (self.link && self.clipboard)
+        self.control || (!cfg!(feature = "play-distribution") && self.link && self.clipboard)
     }
 
     /// Also checked when an automatic copy leaves the reconnect queue.

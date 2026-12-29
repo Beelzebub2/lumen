@@ -465,6 +465,7 @@ pub enum Action {
     /// View the PC's screen.
     Present,
     CheckForUpdates,
+    PrivacyPolicy,
     Update,
     /// Ask Android to allow this.
     Allow(Need),
@@ -746,11 +747,13 @@ mod tests {
         view.settings.control = false;
         assert!(!view.lost_control());
         view.settings.clipboard = true;
-        assert!(view.lost_control(), "copies need it too");
+        assert_eq!(view.lost_control(), !cfg!(feature = "play-distribution"), "GitHub copies need it too; Play copies do not");
         view.access = Access::Off;
         assert!(!view.lost_control(), "it was never on");
         view.access = Access::Stuck;
-        assert!(view.lost_control());
+        assert_eq!(view.lost_control(), !cfg!(feature = "play-distribution"), "Play clipboard does not require the service");
+        view.settings.control = true;
+        assert!(view.lost_control(), "both distributions require accessibility for remote touch and typing");
         view.control = Control::On;
         assert!(!view.lost_control());
     }

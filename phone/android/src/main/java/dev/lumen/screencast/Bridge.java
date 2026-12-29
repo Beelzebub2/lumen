@@ -102,6 +102,18 @@ public final class Bridge {
         return SecretStore.transform(input, encrypt);
     }
 
+    /** Open the same fixed privacy page as the store listing, without network lookups by the app. */
+    static void openPrivacyPolicy() {
+        main.post(() -> {
+            String page = "https://phonedesksync.rrmtools.uk/privacy/";
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (android.content.ActivityNotFoundException none) {
+                Toast.makeText(context, page, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     static String filesDir() {
         return context.getFilesDir().getAbsolutePath();
     }
@@ -491,7 +503,7 @@ public final class Bridge {
 
     /** A debug build is a different app and never updates. */
     static boolean updates() {
-        return !BuildConfig.DEBUG;
+        return !BuildConfig.DEBUG && !BuildConfig.PLAY_DISTRIBUTION;
     }
 
     static String fetch(String url) {
@@ -603,7 +615,9 @@ public final class Bridge {
     @SuppressLint("BatteryLife")
     static void requestBatteryUnrestricted() {
         main.post(() -> {
-            Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Intent direct = BuildConfig.PLAY_DISTRIBUTION
+                ? new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                : new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:" + context.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
                 context.startActivity(direct);

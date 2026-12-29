@@ -211,6 +211,8 @@ A phone sends files the other way round: it says `offer` on the link, and the PC
 
 ### Clipboard
 
+The Play distribution reads the clipboard only in a visibly focused PhoneDeskSync activity with clipboard sync on. Unlike the separately distributed GitHub APK, it does not observe clipboard-related accessibility events or create clipboard-reading windows. The Android share menu remains available.
+
 Copied text is `{"type":"clip","text":...,"sensitive":false}`. A side that lists `pictures` in `hello` also takes copied
 pictures: `text` is empty and `picture` holds a PNG or JPEG file in base64, 700 KB at most so that it fits in a message.
 The side that sends a picture converts and shrinks it as needed; the phone writes photos anew, upright and without the

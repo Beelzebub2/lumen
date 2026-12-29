@@ -25,6 +25,7 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 19
         versionName = "1.16.0"
+        buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
     }
 
     signingConfigs {
@@ -50,6 +51,15 @@ android {
             // Without keystore.properties the release build is signed with the local debug key so it still installs.
             signingConfig = signingConfigs.getByName(if (releaseSigningReady) "release" else "debug")
         }
+        create("play") {
+            initWith(getByName("release"))
+            // Intentionally unsigned, even on a developer machine with debug or GitHub signing configured.
+            // Sign the checked bundle separately with the registered upload key in the protected signer.
+            signingConfig = null
+            isDebuggable = false
+            buildConfigField("boolean", "PLAY_DISTRIBUTION", "true")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {
@@ -62,8 +72,23 @@ android {
     }
 
     sourceSets {
-        getByName("debug") { jniLibs.directories.add(layout.buildDirectory.dir("rust/debug").get().asFile.path) }
-        getByName("release") { jniLibs.directories.add(layout.buildDirectory.dir("rust/release").get().asFile.path) }
+        getByName("debug") { java.srcDir("src/github/java"); jniLibs.directories.add(layout.buildDirectory.dir("rust/debug").get().asFile.path) }
+        getByName("release") { java.srcDir("src/github/java"); jniLibs.directories.add(layout.buildDirectory.dir("rust/release").get().asFile.path) }
+        getByName("play") { jniLibs.directories.add(layout.buildDirectory.dir("rust/play").get().asFile.path) }
+    }
+}
+
+// Local unsigned QA inherits the source's version code. Never reserve a high code implicitly:
+// coordinate the next code across GitHub releases and every Play track, then pass it explicitly.
+val playVersionCode = providers.gradleProperty("phonedesksync.playVersionCode")
+androidComponents.onVariants(androidComponents.selector().withBuildType("play")) { variant ->
+    if (playVersionCode.isPresent) {
+        val prior = requireNotNull(android.defaultConfig.versionCode)
+        val next = playVersionCode.get().toIntOrNull()
+        require(next != null && next > prior && next <= 2_100_000_000) {
+            "Play version code must be a coordinated integer higher than the source version ($prior)."
+        }
+        variant.outputs.forEach { output -> output.versionCode.set(next) }
     }
 }
 
@@ -76,16 +101,17 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-fun cargoTask(name: String, release: Boolean, abis: List<String>) = tasks.register<Exec>(name) {
+fun cargoTask(name: String, release: Boolean, abis: List<String>, play: Boolean = false) = tasks.register<Exec>(name) {
     group = "build"
     description = "Builds libLumen.so with cargo-ndk"
-    val out = layout.buildDirectory.dir(if (release) "rust/release" else "rust/debug").get().asFile
+    val out = layout.buildDirectory.dir(if (play) "rust/play" else if (release) "rust/release" else "rust/debug").get().asFile
     workingDir = rootDir
     environment("ANDROID_NDK_HOME", androidComponents.sdkComponents.ndkDirectory.get().asFile.path)
     val args = mutableListOf("cargo", "ndk", "--platform", libs.versions.minSdk.get(), "-o", out.path)
     abis.forEach { args += listOf("-t", it) }
     args += listOf("build", "-p", "lumen-phone")
     if (release) args += listOf("--release", "--locked")
+    if (play) args += listOf("--features", "lumen-phone/play-distribution")
     commandLine(args)
     // Cargo decides what to rebuild; Gradle always asks it.
     outputs.upToDateWhen { false }
@@ -94,9 +120,12 @@ fun cargoTask(name: String, release: Boolean, abis: List<String>) = tasks.regist
 val cargoDebug = cargoTask("cargoDebug", release = false, abis = debugAbis)
 val cargoRelease = cargoTask("cargoRelease", release = true, abis = releaseAbis)
 
+val cargoPlay = cargoTask("cargoPlay", release = true, abis = releaseAbis, play = true)
+
 tasks.configureEach {
     when (name) {
         "mergeDebugJniLibFolders" -> dependsOn(cargoDebug)
         "mergeReleaseJniLibFolders" -> dependsOn(cargoRelease)
+        "mergePlayJniLibFolders" -> dependsOn(cargoPlay)
     }
 }

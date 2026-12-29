@@ -6,10 +6,10 @@ PhoneDeskSync has no analytics. The apps and the website count nothing, report n
 
 ## What PhoneDeskSync sends by itself
 
-- **To GitHub, to look for updates.** The phone app asks when you open it, at most every six hours. The desktop app asks after it starts and every six hours. GitHub sees your IP address, the app name and its version; older versions identify themselves as Lumen.
+- **To GitHub, to look for updates.** The Android app from GitHub asks when you open it, at most every six hours. The Google Play build never asks GitHub for updates or installs APKs: Google Play manages its updates. The desktop app asks after it starts and every six hours. GitHub sees your IP address, the app name and its version; older versions identify themselves as Lumen.
 - **On your own network, so that your devices find each other.** A phone with **Link** on or a shared screen announces its name and a random ID there. The PC only asks who is there.
 
-Nothing else leaves your devices unless you turn on Remote Link.
+These are automatic app connections. Features you turn on can send content to your paired computers. Optional Remote Link uses GitHub and a relay as described below. Opening the privacy policy or another website in your browser also sends a usual web request to that site.
 
 ## What is encrypted
 
@@ -22,7 +22,7 @@ Everything between the phone and the PC is, at home too.
 | Notifications, clipboard, texts, files, photos, mouse and keyboard | ChaCha20-Poly1305 with those keys. |
 | The phone's screen, the PC's screen and their sound | DTLS 1.2 and SRTP, as in WebRTC. The two compare certificates over the encrypted connection above. |
 | Remote Link | The same, inside TLS to the server. The server has no key for what passes. |
-| Updates | HTTPS. Each app compares the file's SHA-256 with GitHub's, and Android checks that the same key signed it. |
+| GitHub-distributed updates | HTTPS. Each app compares the file's SHA-256 with GitHub's, and Android checks that the same key signed it. |
 
 **With an older Lumen release.** Version 1.11 and older sent the PIN, and once the new key, for anyone on the same network to read. Now a phone or PC refuses that and says which of the two needs an update. A pair you saved before still links while only one of them is updated, encrypted with the saved key but without new keys each time. Once both are, neither accepts less again. If you saved a pair on a network you don't trust, such as a hotel's, forget it and save it anew.
 
@@ -47,6 +47,15 @@ On the PC:
 Notifications, texts, copied text and small pictures of your photos are in memory only, and gone when PhoneDeskSync quits. Neither app writes a log file. What they log goes to Android's log or the terminal, with the names and addresses of your own devices in it, and the address of a file that could not be opened, but no PIN, key, message or copied text.
 
 **Forget** on a phone or a PC deletes the key and what PhoneDeskSync kept about the other one. **Forget everything** in the desktop app's settings deletes the lot.
+
+## Optional phone permissions
+
+Your paired computers receive only the features you enable. You can turn sharing off in the app, remove a paired device, or revoke its permissions in Android settings. A connected computer may retain the files you explicitly sent it.
+
+- Notifications, photos, file browsing, SMS and live call controls are separate opt-in features. Android’s Call Log permission lets the phone receive an incoming caller’s number alongside the phone-state change; this feature does not export a list of previous calls. Linked computers can receive the categories of data you turn on. Sending a text or starting a call may incur charges from your carrier.
+- Phone screen sharing uses Android’s capture consent. Optional playback capture captures supported **app audio**, not speech from the microphone. PhoneDeskSync can play PC audio as a speaker.
+- Optional Accessibility access lets a paired computer send taps, swipes and keystrokes to your phone. The service can inspect focused interface elements for typing. It does not make PhoneDeskSync a general accessibility aid. The Google Play build doesn't use an invisible overlay to read the clipboard, change accessibility settings or re-enable itself after an update. Copies can be read in the visible app with clipboard sync on. Use Android’s Share menu to send selected content.
+- Nearby connections do not need a GitHub account. The optional public Remote Link relay uses GitHub sign-in as described below.
 
 ## What the Remote Link server knows
 

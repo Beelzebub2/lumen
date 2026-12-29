@@ -1,0 +1,197 @@
+name: Validate Android Play bundle
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact reviewed main commit (40 lowercase hex digits)
+        type: string
+        required: true
+      previous_code:
+        description: Highest confirmed code across Google Play tracks and GitHub
+        type: string
+        required: true
+      play_code:
+        description: Coordinated new Play version code, strictly greater than previous_code
+        type: string
+        required: true
+      bundle_recipient:
+        description: Optional public age1 recipient for PRIVATE delivery (otherwise reports only)
+        type: string
+        required: false
+      capture:
+        description: Try synthetic Android screenshots on this same runner (requires a private delivery recipient)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phonedesksync-play-validation
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository_id == '1491809710' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+      PREVIOUS_CODE: ${{ inputs.previous_code }}
+      VERSION_CODE: ${{ inputs.play_code }}
+      BUNDLE_RECIPIENT: ${{ inputs.bundle_recipient }}
+      CAPTURE: ${{ inputs.capture }}
+      RUSTUP_TOOLCHAIN: 1.101.0
+      LC_ALL: C.UTF-8
+      TZ: UTC
+      BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+    steps:
+      - name: Validate release coordinates before any build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
+          python3 - <<'PY'
+          import os, re
+          old, new = (os.environ[key] for key in ("PREVIOUS_CODE", "VERSION_CODE"))
+          assert all(re.fullmatch(r"[1-9][0-9]{0,9}", n) for n in (old, new)), "Expected decimal release codes"
+          assert int(old) < int(new) <= 2100000000, "Release code must increase"
+          recipient = os.environ.get("BUNDLE_RECIPIENT", "")
+          assert not recipient or re.fullmatch(r"age1[02-9ac-hj-np-z]{58}", recipient), "Expected public age recipient"
+          assert os.environ["CAPTURE"] != "true" or recipient, "Captures require private delivery"
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+          cache-read-only: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: android-full
+          save-if: 'false'
+      - name: Verify prerequisites and install pinned tools
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$REVIEWED_SHA" ]]
+          [[ ! -e keystore.properties && ! -d keystore ]]
+          ROOT="$RUNNER_TEMP/pds-play-review"
+          (umask 077; mkdir -p "$ROOT/public" "$ROOT/private")
+          echo "PDS_REVIEW=$ROOT" >> "$GITHUB_ENV"
+          echo "PDS_CAPTURE_DIR=$ROOT/private/capture" >> "$GITHUB_ENV"
+          echo "BUNDLETOOL=$ROOT/bundletool.jar" >> "$GITHUB_ENV"
+          echo "AAB=$GITHUB_WORKSPACE/phone/android/build/outputs/bundle/play/phone-play.aab" >> "$GITHUB_ENV"
+          # The hosted Android runner is already licensed. Do NOT accept or fabricate a new agreement.
+          [[ -s "$ANDROID_HOME/licenses/android-sdk-license" ]]
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358" </dev/null
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          cargo install --locked --version 4.1.2 cargo-ndk
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            -o "$ROOT/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$ROOT/bundletool.jar" | sha256sum --check
+          if [[ -n "$BUNDLE_RECIPIENT" ]] && ! command -v age >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get install -q -y --no-install-recommends age
+          fi
+      - name: Build, test and audit the unsigned AAB
+        shell: bash
+        timeout-minutes: 65
+        run: bash phone/android/tools/play/ci-verify.sh
+      - name: Deliver only non-sensitive verification reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: play-verification-${{ github.run_id }}
+          path: |
+            ${{ env.PDS_REVIEW }}/public/verification.txt
+            ${{ env.PDS_REVIEW }}/public/merged-manifest.xml
+            ${{ env.PDS_REVIEW }}/public/bundle-config.json
+            ${{ env.PDS_REVIEW }}/public/provenance.txt
+          if-no-files-found: error
+          retention-days: 3
+      - name: Seal verified bundle for the pre-approved private recipient
+        if: inputs.bundle_recipient != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          age -r "$BUNDLE_RECIPIENT" -o "$PDS_REVIEW/bundle.aab.age" "$AAB"
+      - name: Deliver encrypted unsigned AAB (never a public raw binary)
+        if: inputs.bundle_recipient != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sealed-play-bundle-${{ github.run_id }}
+          path: ${{ env.PDS_REVIEW }}/bundle.aab.age
+          if-no-files-found: error
+          retention-days: 3
+      - name: Optional clean-emulator capture (no raw upload)
+        id: capture
+        if: inputs.capture
+        continue-on-error: true
+        timeout-minutes: 18
+        shell: bash
+        env:
+          PDS_CAPTURE_API: '35'
+          PDS_CAPTURE_PYTHON: /usr/bin/python3
+        run: |
+          set -euo pipefail
+          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::This standard runner cannot access KVM"; exit 1; }
+          # The verified bundle was already sealed. Free the disposable runner's native build output for the AVD.
+          cargo clean --target-dir "$GITHUB_WORKSPACE/target"
+          test -s "$ANDROID_HOME/licenses/android-sdk-license"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            emulator platform-tools "system-images;android-35;default;x86_64" </dev/null
+          sudo apt-get -qq update
+          sudo apt-get install -q -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil
+          bash phone/android/tools/play/capture-android.sh
+      - name: Seal only a complete, verified two-image set and its private status
+        id: seal-capture
+        if: inputs.capture && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$PDS_CAPTURE_DIR/capture-provenance.json" ]]; then exit 0; fi
+          python3 - <<'PYCODE'
+          import hashlib, json, os
+          from pathlib import Path
+          folder = Path(os.environ["PDS_CAPTURE_DIR"])
+          p = folder / "capture-provenance.json"
+          assert not p.is_symlink() and p.stat().st_size < 65536
+          data = json.loads(p.read_bytes())
+          pages = data.get("screenshots", [])
+          if not pages: raise SystemExit(0)
+          assert data["commit"] == os.environ["REVIEWED_SHA"]
+          with Path(os.environ["AAB"]).open("rb") as f:
+              assert data["bundle_sha256"] == hashlib.file_digest(f, "sha256").hexdigest()
+          names = ["01-screen-sharing.png", "02-notifications.png"]
+          assert [x["file"] for x in pages] == names
+          for item in pages:
+              file = folder / item["file"]
+              assert file.is_file() and not file.is_symlink() and 0 < file.stat().st_size < 8388608
+              with file.open("rb") as f: assert hashlib.file_digest(f, "sha256").hexdigest() == item["sha256"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out: print("ready=true", file=out)
+          PYCODE
+          if ! grep -Fxq 'ready=true' "$GITHUB_OUTPUT"; then exit 0; fi
+          tar -C "$PDS_CAPTURE_DIR" -czf - capture-provenance.json 01-screen-sharing.png 02-notifications.png |
+            age -r "$BUNDLE_RECIPIENT" -o "$PDS_REVIEW/captures.tar.gz.age"
+      - name: Deliver only encrypted captures
+        if: inputs.capture && steps.seal-capture.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sealed-android-captures-${{ github.run_id }}
+          path: ${{ env.PDS_REVIEW }}/captures.tar.gz.age
+          if-no-files-found: error
+          retention-days: 3
+      - name: Report incomplete capture or consent check
+        if: inputs.capture && (steps.capture.outcome != 'success' || steps.seal-capture.outputs.ready != 'true')
+        run: |
+          echo "::error::Capture or consent validation incomplete. Any encrypted image set is for private review only."
+          exit 1
