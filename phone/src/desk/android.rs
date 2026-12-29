@@ -114,7 +114,9 @@ fn tell(session: u64, news: News) {
         News::Shows(screen) => change(session, |state| state.screen = screen),
         News::Live => change(session, |state| state.state = "live"),
         News::Picture(data, whole) => picture(session, data, whole),
-        News::Keyboard(show) => jvm::call("deskKeyboard", "(Z)V", &[JValue::Bool(show.into())]),
+        News::Keyboard(show) => {
+            jvm::call("deskKeyboard", "(Z)V", &[JValue::Bool(show.into())]);
+        }
     }
 }
 
