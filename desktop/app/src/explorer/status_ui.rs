@@ -1078,6 +1078,15 @@ impl Drop for StatusUiServer {
 mod tests {
     use super::*;
 
+    fn ensure_test_mta() {
+        use std::sync::OnceLock;
+        use windows::Win32::System::Com::CoIncrementMTAUsage;
+        static MTA: OnceLock<()> = OnceLock::new();
+        let _ = MTA.get_or_init(|| {
+            let _ = unsafe { CoIncrementMTAUsage() };
+        });
+    }
+
     #[test]
     fn current_user_sid_has_expected_prefix() {
         let sid = current_user_sid().expect("current user SID");
@@ -1086,7 +1095,7 @@ mod tests {
 
     #[test]
     fn status_ui_source_populates_fields_and_invokes_commands() {
-        let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        ensure_test_mta();
         {
             let tmp = std::env::temp_dir().join(format!("lumen-status-ui-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tmp);
@@ -1178,9 +1187,6 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&tmp);
         }
-        if ro.is_ok() {
-            unsafe { RoUninitialize() };
-        }
     }
 
     #[test]
@@ -1189,7 +1195,7 @@ mod tests {
         use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
         use windows::Win32::System::Com::{MSHCTX_LOCAL, MSHLFLAGS_NORMAL, STREAM_SEEK_SET};
 
-        let ro = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        ensure_test_mta();
         {
             let color_ref = box_color(Color { A: 255, R: 245, G: 158, B: 11 }).expect("box color");
             let inspectable: IInspectable = color_ref.cast().expect("IInspectable");
@@ -1213,9 +1219,6 @@ mod tests {
             .expect("CoMarshalInterface(MSHCTX_LOCAL) for IReference<Color>");
             let _ = unsafe { stream.Seek(0, STREAM_SEEK_SET, None) };
             let _ = unsafe { CoReleaseMarshalData(&stream) };
-        }
-        if ro.is_ok() {
-            unsafe { RoUninitialize() };
         }
     }
 

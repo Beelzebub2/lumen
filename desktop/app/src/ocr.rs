@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrResult {
@@ -29,28 +29,20 @@ pub struct OcrWord {
     pub rect: [f32; 4],
 }
 
-struct ComGuard(bool);
-
-impl ComGuard {
-    fn init_mta() -> ComGuard {
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        ComGuard(hr.is_ok())
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
+/// Keeps the Windows WinRT/COM MTA alive for the process so `windows-rs`'s static `FactoryCache` never dangles.
+fn ensure_mta() {
+    static MTA: OnceLock<()> = OnceLock::new();
+    let _ = MTA.get_or_init(|| {
+        // Intentionally leak the process-wide MTA usage cookie until process exit.
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
 }
 
 /// Whether Windows OCR has at least one recognizer language installed on this PC.
 pub fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        let _com = ComGuard::init_mta();
+        ensure_mta();
         OcrEngine::AvailableRecognizerLanguages()
             .and_then(|langs| langs.Size())
             .is_ok_and(|count| count > 0)
@@ -62,7 +54,7 @@ pub fn extract_text(image_bytes: &[u8]) -> Result<OcrResult, String> {
     if image_bytes.is_empty() {
         return Err("Empty image data.".into());
     }
-    let _com = ComGuard::init_mta();
+    ensure_mta();
     let engine = create_engine()?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600);
     let bitmap = decode_bitmap(image_bytes, max_dim)?;
