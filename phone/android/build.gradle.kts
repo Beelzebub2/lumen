@@ -78,6 +78,12 @@ android {
     }
 }
 
+// AGP 9 creates host tests only for debug by default. Also run the Play-only
+// disclosure and consent tests, without changing either GitHub build type.
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("play")) { variant ->
+    variant.enableUnitTest = true
+}
+
 // Local unsigned QA inherits the source's version code. Never reserve a high code implicitly:
 // coordinate the next code across GitHub releases and every Play track, then pass it explicitly.
 val playVersionCode = providers.gradleProperty("phonedesksync.playVersionCode")
