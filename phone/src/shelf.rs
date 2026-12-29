@@ -16,15 +16,17 @@ use jni::sys::jint;
 use jni::JNIEnv;
 use lumen_link::data::{Conversation, Entry, Person, Photo, Place, Text, What, Why};
 use lumen_link::message::{page, Call, CallState, Media, Offered, Remote};
-use lumen_link::{Channel, Message, Who};
+use lumen_link::{Channel, Message};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{self, Core, Out};
 use crate::data::{Failure, Going, Incoming, Opened, Phone, Result};
 use crate::folders::Folders;
+use crate::greet::Identity;
+use crate::pair_session::{Lease, Purpose};
+use crate::transfer_guard::Guarded;
 use crate::jvm;
-use crate::server::Socket;
 use crate::store::Settings;
 use crate::touch;
 
@@ -44,28 +46,18 @@ struct Ready {
 static READY: Mutex<Option<HashMap<String, Ready>>> = Mutex::new(None);
 
 /// A PC's data connection.
-pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
-    let settings = core.store.get();
-    if settings.link {
-        if let Some((Who::Saved(pc), session)) = crate::greet::arrive(&mut ws, remote, core, Channel::Data).await {
-            let name = settings.pcs.iter().find(|saved| saved.id == pc).map_or_else(|| "A PC".into(), |saved| saved.name.clone());
-            let phone: Arc<dyn Phone> = Arc::new(Android { core, pc: pc.clone() });
-            let mut changes = core.watch_settings();
-            // Link turned off, or this PC forgotten: whatever is on its way stops.
-            let revoked = async {
-                loop {
-                    let settings = core.store.get();
-                    if !settings.link || !settings.pcs.iter().any(|saved| saved.id == pc) || changes.changed().await.is_err() {
-                        return;
-                    }
+pub async fn serve(mut ws: crate::server::PendingSocket, remote: SocketAddr, core: &'static Core) {
+    if core.store.get().link {
+        if let Some((Identity::Saved(pc), session)) = crate::greet::arrive(&mut ws, remote, core, Channel::Data).await {
+            let mut ws = crate::server::established(ws, Channel::Data).await;
+            if let Some(lease) = core.store.lease(&pc, Purpose::Data) {
+                let phone = Arc::new(Android { core, pc: pc.id, lease: lease.clone() });
+                if let Some(Err(error)) = lease.during(crate::data::serve(&mut ws, session, phone, &pc.name)).await {
+                    log::info!("The data connection of {} ended: {error}", pc.name);
                 }
-            };
-            tokio::select! {
-                result = crate::data::serve(&mut ws, session, phone, &name) => if let Err(error) = result {
-                    log::info!("The data connection of {name} ended: {error}");
-                },
-                _ = revoked => log::info!("The data connection of {name} is no longer allowed"),
             }
+            let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+            return;
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
@@ -81,6 +73,7 @@ struct Android {
     core: &'static Core,
     /// The saved PC that asks.
     pc: String,
+    lease: Lease,
 }
 
 /// What Android answers, in JSON: what was asked for, or why not.
@@ -184,7 +177,11 @@ impl Write for Download {
 }
 
 impl Incoming for Download {
-    fn keep(mut self: Box<Self>) -> Result<String> {
+    fn keep(self: Box<Self>) -> Result<String> {
+        self.keep_if(&|| true)
+    }
+
+    fn keep_if(mut self: Box<Self>, allowed: &dyn Fn() -> bool) -> Result<String> {
         let file = self.file.take().ok_or(Failure::new(Why::Failed))?;
         if let Some(modified) = self.modified {
             // Only some phones let an app say this.
@@ -196,6 +193,7 @@ impl Incoming for Download {
         struct Kept {
             name: String,
         }
+        if !allowed() { return Err(Failure::new(Why::NotAllowed)); }
         let kept: Kept = ask("keepDownload", &[&self.uri])?;
         self.uri.clear();
         Ok(kept.name)
@@ -214,7 +212,7 @@ impl Drop for Download {
 impl Android {
     /// Whether the person lets linked PCs do this, now.
     fn allowed(&self, on: impl FnOnce(&Settings) -> bool) -> Result<()> {
-        if on(&self.core.store.get()) { Ok(()) } else { Err(Failure::new(Why::Off)) }
+        if on(&self.core.store.get()) && self.lease.active() { Ok(()) } else { Err(Failure::new(Why::Off)) }
     }
 
     fn folders(&self) -> Result<Folders> {
@@ -229,6 +227,8 @@ impl Android {
 }
 
 impl Phone for Android {
+    fn connected(&self) -> bool { self.lease.active() }
+
     fn photos(&self, before: Option<&str>, count: u32) -> Result<(Vec<Photo>, bool)> {
         self.allowed(|settings| settings.photos)?;
         let Photos { photos, more } = ask("photos", &[before.unwrap_or_default(), &count.to_string()])?;
@@ -240,7 +240,8 @@ impl Phone for Android {
     }
 
     fn open(&self, what: &What) -> Result<Opened> {
-        match what {
+        self.allowed(|_| true)?;
+        let mut opened = match what {
             What::Offered { id } => {
                 let mut ready = READY.lock().unwrap();
                 let file = ready.as_mut().and_then(|ready| ready.get_mut(id)).filter(|file| file.at.elapsed() < OFFERED_FOR && file.pc.as_ref().is_none_or(|pc| *pc == self.pc));
@@ -265,17 +266,19 @@ impl Phone for Android {
             }
             What::Path { path } => Ok(Opened { shown: false, ..self.folders()?.open(path)? }),
             What::Unknown => Err(Failure::new(Why::Failed)),
-        }
+        }?;
+        opened.file = Box::new(Guarded(self.lease.clone(), opened.file));
+        Ok(opened)
     }
 
     fn create(&self, name: &str, size: u64, to: &Place, modified: Option<u64>) -> Result<Box<dyn Incoming>> {
-        match to {
+        let incoming: Box<dyn Incoming> = match to {
             Place::Downloads { folder } => {
                 self.allowed(|settings| settings.files)?;
                 let (name, folder) = (lumen_link::data::safe_name(name), lumen_link::data::safe_folder(folder));
                 let about = serde_json::to_string(&NewDownload { name: &name, folder: &folder, size }).map_err(std::io::Error::from)?;
                 let opened: Fd = ask("newDownload", &[&about])?;
-                Ok(Box::new(Download { file: Some(opened.file()), uri: opened.uri, modified }))
+                Box::new(Download { file: Some(opened.file()), uri: opened.uri, modified })
             }
             Place::Path { path } => {
                 let folders = self.folders()?;
@@ -283,10 +286,11 @@ impl Phone for Android {
                 if room.is_some_and(|room| room < size) {
                     return Err(Failure::new(Why::Full));
                 }
-                Ok(Box::new(folders.create(path, name, modified)?))
+                Box::new(folders.create(path, name, modified)?)
             }
-            Place::Unknown => Err(Failure::new(Why::Failed)),
-        }
+            Place::Unknown => return Err(Failure::new(Why::Failed)),
+        };
+        Ok(Box::new(Guarded(self.lease.clone(), incoming)))
     }
 
     fn conversations(&self, count: u32) -> Result<Vec<Conversation>> {

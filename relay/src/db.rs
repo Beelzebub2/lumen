@@ -123,8 +123,19 @@ impl Store {
             )
             .optional()?;
         let Some((label, mailbox, role, account)) = token else { return Ok(false) };
-        // A code someone got by signing in only fits the other half of their own pair.
-        let fits = mailbox.is_none_or(|m| m == req.mailbox) && role.is_none_or(|r| r == req.role.name());
+        let fits = match (mailbox.as_deref(), role.as_deref(), account.as_ref()) {
+            (None, None, None) => true, // An unbound, one-use code from the operator.
+            (Some(room), Some(role), Some(owner)) if room == req.mailbox && role == req.role.name() => {
+                // Older relays could leave a partner code behind after its pair was forgotten.
+                // Check the opposite, still-active enrollment in the same transaction that consumes the code.
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM devices WHERE mailbox=? AND role=? AND account=? AND revoked=0)",
+                    params![room, req.role.peer().name(), owner],
+                    |r| r.get(0),
+                )?
+            }
+            _ => false,
+        };
         let added = fits && add(&tx, &req.public, &label, req.role, &req.mailbox, account.as_ref())?;
         tx.commit()?;
         Ok(added)
@@ -157,6 +168,7 @@ impl Store {
                 return Ok(Err(SignInFailure::TooManyPairs));
             };
             tx.execute(&format!("{FORGET} WHERE mailbox=? AND account=?"), params![unused, account])?;
+            tx.execute("DELETE FROM tokens WHERE mailbox=? AND account=?", params![unused, account])?;
         }
         if !add(&tx, &req.public, "github", req.role, &req.mailbox, Some(account))? {
             return Ok(Err(SignInFailure::Denied));
@@ -181,10 +193,16 @@ impl Store {
             )
             .optional()
     }
-    pub fn seen(&self, a: &Auth) -> rusqlite::Result<usize> {
-        // Only the day: when exactly someone was away from home is nobody's business.
+    /// Record just the day, after admission. The binding may have changed since the first check.
+    pub fn record_admission(&self, a: &Auth, account: Option<Account>) -> rusqlite::Result<bool> {
         let day = now() / 86_400 * 86_400;
-        self.db.execute("UPDATE devices SET seen=?1 WHERE public=?2 AND seen<>?1", params![day, a.public])
+        let changed = self.db.execute(
+            "UPDATE devices SET seen=?1 WHERE public=?2 AND role=?3 AND mailbox=?4
+             AND revoked=0 AND account IS ?5 AND seen<>?1",
+            params![day, a.public, a.role.name(), a.mailbox, account],
+        )?;
+        // An already-recorded day needs no write. Distinguish it from a binding that disappeared.
+        Ok(changed != 0 || self.device(a)? == Some(account))
     }
 
     pub fn forget(&mut self, a: &Auth) -> rusqlite::Result<bool> {
@@ -205,6 +223,7 @@ impl Store {
         // A retry after a lost acknowledgment must never revoke a later enrollment.
         if !revoked {
             tx.execute(&format!("{FORGET} WHERE mailbox=?"), [&a.mailbox])?;
+            tx.execute("DELETE FROM tokens WHERE mailbox=?", [&a.mailbox])?;
         }
         tx.commit()?;
         Ok(true)
@@ -291,6 +310,7 @@ fn add(tx: &Transaction, public: &str, label: &str, role: Role, mailbox: &str, a
 
 #[cfg(test)]
 mod tests {
+    mod retention;
     use super::*;
     use lumen_link::relay::mailbox;
 
@@ -339,7 +359,7 @@ mod tests {
         let (pc, phone) = (auth(Role::Pc, &room, false), auth(Role::Phone, &room, true));
         let code = db.sign_in(&sign_in(&pc), &me, 4).unwrap();
         assert!(db.enroll(&enrollment(&phone, code)).unwrap());
-        db.seen(&pc).unwrap();
+        assert!(db.record_admission(&pc, Some(me)).unwrap());
         let known = |db: &Store| -> u32 {
             db.db.query_row("SELECT COUNT(*) FROM devices WHERE account IS NOT NULL OR seen<>0", [], |row| row.get(0)).unwrap()
         };
@@ -389,7 +409,7 @@ mod tests {
         db.sign_in(&sign_in(&pairs[2]), &me, 2).unwrap();
         assert!(!allowed(&db, &pairs[0]) && allowed(&db, &pairs[1]) && allowed(&db, &pairs[2]));
         db.db.execute("UPDATE devices SET seen=1", []).unwrap();
-        db.seen(&pairs[1]).unwrap();
+        assert!(db.record_admission(&pairs[1], Some(me)).unwrap());
         let seen: i64 = db.db.query_row("SELECT MAX(seen) FROM devices", [], |r| r.get(0)).unwrap();
         assert!(seen > 1 && seen % 86_400 == 0);
     }

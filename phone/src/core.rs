@@ -455,22 +455,13 @@ impl Core {
         Some(if port == 80 { format!("http://{address}") } else { format!("http://{address}:{port}") })
     }
 
-    /// `/info`: what the PC app reads to know a phone; only what mDNS announces anyway.
-    pub fn info(&self) -> String {
-        let settings = self.store.get();
-        let mut info = serde_json::json!({
-            "app": "lumen",
-            "version": 1,
-            "name": self.name,
-            "id": settings.id,
-            "live": self.sharing(),
-            "link": if settings.link { 1 } else { 0 },
-            "pair": settings.link,
-        });
-        if let Some(port) = self.state().port {
-            info["port"] = serde_json::json!(port);
-        }
-        info.to_string()
+    /// Identical HTTP and UDP discovery response, with the same off switch.
+    pub(crate) fn discovery_info(&self, via: crate::net::Discovery, remote: std::net::IpAddr) -> Option<String> {
+        if !via.permits(remote) { return None; }
+        let live = self.sharing();
+        let (id, link) = self.store.discovery_identity(live)?;
+        let port = self.state.lock().unwrap().port;
+        crate::net::discovery_payload(&self.name, &id, live, link, port)
     }
 }
 

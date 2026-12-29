@@ -9,13 +9,18 @@ use lumen_link::{Channel, Session, Who};
 
 use crate::core::Core;
 use crate::gate;
-use crate::server::Socket;
+
+/// Keep the credential generation actually authenticated, not a later entry with the same PC ID.
+pub enum Identity {
+    Guest,
+    Saved(gate::SavedPc),
+}
 
 /// What the phone shows when a PC only knows the ways from before 1.12.
 const OUTDATED: &str = "A PC with an older PhoneDeskSync tried to connect. Update PhoneDeskSync there, or reload the page in its browser.";
 
 /// Finds out who the PC at `remote` is. `None` when it can't prove itself, and was told so.
-pub async fn arrive(ws: &mut Socket, remote: SocketAddr, core: &'static Core, channel: Channel) -> Option<(Who, Session)> {
+pub async fn arrive(ws: &mut impl lumen_link::greet::Socket, remote: SocketAddr, core: &'static Core, channel: Channel) -> Option<(Identity, Session)> {
     let settings = core.store.get();
     let saved = gate::pairs(&settings.pcs);
     let client = remote.ip().to_string();
@@ -28,11 +33,19 @@ pub async fn arrive(ws: &mut Socket, remote: SocketAddr, core: &'static Core, ch
         _ => {}
     });
     let (who, session) = found.map_err(|why| log::info!("{channel:?} from {client} refused: {why}")).ok()?;
-    if let Who::Saved(pc) = &who {
-        let known = saved.iter().any(|saved| saved.pc == *pc && saved.fresh);
-        if session.is_fresh() && !known {
-            core.store.update(|settings| gate::updated(&mut settings.pcs, pc));
+    let identity = match who {
+        Who::Guest => Identity::Guest,
+        Who::Saved(id) => {
+            let pc = settings.pcs.into_iter().find(|pc| pc.id == id)?;
+            if session.is_fresh() && !pc.fresh {
+                core.store.update(|settings| {
+                    if let Some(current) = settings.pcs.iter_mut().find(|p| p.id == id && p.key_hash == pc.key_hash) {
+                        current.fresh = true;
+                    }
+                });
+            }
+            Identity::Saved(pc)
         }
-    }
-    Some((who, session))
+    };
+    Some((identity, session))
 }

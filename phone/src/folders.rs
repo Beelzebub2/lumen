@@ -122,6 +122,10 @@ impl NewFile {
 
     /// Gives it its name; a taken one gets a number. Returns where it is.
     pub fn finish(&mut self) -> Result<PathBuf> {
+        self.finish_if(&|| true)
+    }
+
+    fn finish_if(&mut self, allowed: &dyn Fn() -> bool) -> Result<PathBuf> {
         let file = self.file.take().ok_or(Failure::new(Why::Failed))?;
         if let Some(modified) = self.modified {
             // Not every file system keeps it.
@@ -130,6 +134,7 @@ impl NewFile {
         file.sync_all()?;
         drop(file);
         for number in 1..10_000 {
+            if !allowed() { return Err(Failure::new(Why::NotAllowed)); }
             let name = if number == 1 { self.name.clone() } else { numbered(&self.name, number) };
             let path = self.folder.join(name);
             // Taking the name first keeps two files that finish at once from replacing each other.
@@ -160,8 +165,12 @@ impl Write for NewFile {
 }
 
 impl Incoming for NewFile {
-    fn keep(mut self: Box<Self>) -> Result<String> {
-        let path = self.finish()?;
+    fn keep(self: Box<Self>) -> Result<String> {
+        self.keep_if(&|| true)
+    }
+
+    fn keep_if(mut self: Box<Self>, allowed: &dyn Fn() -> bool) -> Result<String> {
+        let path = self.finish_if(allowed)?;
         Ok(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
     }
 }

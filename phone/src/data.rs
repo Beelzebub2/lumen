@@ -59,6 +59,11 @@ pub struct Opened {
 pub trait Incoming: Write + Send {
     /// All of it is there. Returns the name it got.
     fn keep(self: Box<Self>) -> Result<String>;
+
+    /// Re-check after slow preparation, immediately before making a staged file visible.
+    fn keep_if(self: Box<Self>, allowed: &dyn Fn() -> bool) -> Result<String> {
+        if allowed() { self.keep() } else { Err(Failure::new(Why::NotAllowed)) }
+    }
 }
 
 /// How a file goes, for the phone to show.
@@ -73,6 +78,8 @@ pub enum Going {
 /// What a PC can ask of a phone. All of it may take a while, and runs on a thread that may wait. Each checks what the
 /// person allows, every time.
 pub trait Phone: Send + Sync + 'static {
+    /// Whether this connection still owns its original grant.
+    fn connected(&self) -> bool { true }
     fn photos(&self, before: Option<&str>, count: u32) -> Result<(Vec<Photo>, bool)>;
     fn folder(&self, path: &str) -> Result<(Vec<Entry>, bool)>;
     fn open(&self, what: &What) -> Result<Opened>;
@@ -146,6 +153,7 @@ impl<S: Socket> Connection<'_, S> {
     }
 
     async fn send(&mut self, frame: Vec<u8>) -> std::result::Result<(), String> {
+        if !self.phone.connected() { return Err(CLOSED.into()); }
         match tokio::time::timeout(STUCK, self.ws.send(Frame::binary(frame))).await {
             Ok(sent) => sent.map_err(|error| error.to_string()),
             Err(_) => Err("the PC takes no more data".into()),

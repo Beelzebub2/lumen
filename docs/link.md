@@ -107,10 +107,16 @@ digits, as text), and both sides use that hash as the pair's secret: "key" below
 network again, nor does the PIN.
 
 While Link or screen sharing is on, the phone announces `_lumen._tcp` over mDNS and answers the single-packet
-LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. `/info` reports
-`"live": true|false`, `"link": 1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
+LAN UDP discovery probe (`LUMEN_DISCOVER_V1`) on port `45871` with the same JSON as `/info`. Both accept
+discovery from local IPv4 peers (including mesh VPN addresses); HTTP also permits loopback for explicit USB
+forwarding. With both switches off, UDP stays silent and HTTP returns an empty 404 instead of the phone's name
+and ID. Otherwise `/info` reports `"live": true|false`, `"link": 0|1`, `"pair": true|false`, and `"port"`. The PC probes remembered phone
 addresses and sends the UDP probe immediately on startup, wake, unlock, and network changes, falling back to a
 `/24` TCP sweep only when a phone is still missing.
+
+The phone admits up to 48 simultaneous LAN TCP connections, at most 12 per source IP, counting short HTTP
+requests and long-lived streams together. New excess connections close without evicting an existing one.
+Each WebSocket proof is capped at 8 KiB before authentication; authenticated transfers retain their normal limits.
 
 ### The handshake
 
@@ -370,7 +376,9 @@ notification access, each with "Not now" to hide the offer, and says so when Lin
 
 PCs lists the saved PCs with "Linked", "Watching this phone" or when each was last seen, buttons that play its sound
 here, open its screen and the remote and control what plays on it, and one that forgets it; Forget all asks first. The address and PIN
-for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, ends its link at once.
+for another PC, and a new PIN, are below. Forgetting a PC, or turning Link off, ends its link at once. Forgetting or re-pairing a saved PC also stops its existing
+local screen, sound, input and data sessions. Other saved PCs keep their sessions. A viewer that joined only with the
+PIN and was never saved is separate: stop screen sharing to disconnect it.
 
 Every switch in Settings takes effect at once:
 

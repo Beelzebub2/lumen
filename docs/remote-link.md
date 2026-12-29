@@ -12,7 +12,7 @@ Save the PC first, with the phone's PIN. That works at home only.
 
 To use another server, turn on **Use another server** on the PC or press **Another server** on the phone, and type its address. A server without GitHub sign-in needs a code from its owner.
 
-Turn the switch off to pause it. **Forget this PC** on the phone ends the pairing and frees its place on the server, as soon as the server can be reached.
+Turn the switch off to pause it. **Forget this PC** on the phone ends the pairing and frees its place on the server, as soon as the server can be reached. Any unused partner code for that pair stops working at the same time. Forgetting the old pair again does not cancel a new pairing.
 
 ## Away from home
 
@@ -46,7 +46,7 @@ When the server is full, the apps say so and try again later. When a month's dat
 
 ## What a server sees
 
-Everything between the two devices is encrypted from one to the other, video included. A server sees when they are connected, how much they send and what kind of traffic it is, their IP addresses and their public keys. For GitHub sign-in it reads the account's number and age once, and keeps only a keyed hash of the number, to count an account's pairs. It keeps no messages for later. When you forget a pair, it also forgets whose it was and when it was last used. [privacy.md](privacy.md) has the whole picture.
+Everything between the two devices is encrypted from one to the other, video included. A server sees when they are connected, how much they send and what kind of traffic it is, their IP addresses and their public keys. For GitHub sign-in it reads the account's number and age once, and keeps only a keyed hash of the number, to count an account's pairs. It keeps no messages for later. The server records only the day of enrollment or an accepted connection, not the time of day. A refused connection does not refresh it. When you forget a pair, the server also forgets whose it was and when it was last used. [privacy.md](privacy.md) has the whole picture.
 
 ## Run your own
 
