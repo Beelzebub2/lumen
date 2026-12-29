@@ -38,6 +38,19 @@ fn install_dir() -> Option<PathBuf> {
     dir.join(UNINSTALLER).is_file().then(|| dir.to_path_buf())
 }
 
+/// Whether this copy was installed from the Microsoft Store.
+pub fn from_store() -> bool {
+    static STORE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STORE.get_or_init(|| {
+        use windows::ApplicationModel::{Package, PackageSignatureKind};
+        use windows::Win32::System::Com::CoIncrementMTAUsage;
+        let _ = unsafe { CoIncrementMTAUsage() };
+        Package::Current()
+            .and_then(|pkg| pkg.SignatureKind())
+            .is_ok_and(|kind| kind == PackageSignatureKind::Store)
+    })
+}
+
 pub fn installed() -> bool {
     if crate::explorer::is_packaged() {
         return false;

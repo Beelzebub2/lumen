@@ -571,6 +571,7 @@ fn news(state: &UpdateState) -> (String, Color32) {
     match state {
         UpdateState::NotYet => ("New versions are found by themselves.".to_string(), FAINT),
         UpdateState::Never => (update::WORDS.never.to_string(), FAINT),
+        UpdateState::Store => ("Installed from Microsoft Store. Updates come through the Store.".to_string(), MUTED),
         UpdateState::Checking => ("Checking for updates…".to_string(), MUTED),
         UpdateState::Downloading { version, .. } => (format!("Downloading PhoneDeskSync {version}"), MUTED),
         UpdateState::Current { checked } => (format!("Up to date. Checked {}.", ago(update::now_ms(), *checked)), MUTED),
@@ -588,7 +589,7 @@ fn version(ui: &mut Ui, page: &Page, card: &mut Card, (update, getting): (&Flow<
         ui.ctx().request_repaint_after(Duration::from_secs(30));
     }
     let (label, kind) = match update.rested() {
-        UpdateState::Never => ("", Kind::Ghost),
+        UpdateState::Never | UpdateState::Store => ("", Kind::Ghost),
         UpdateState::Current { .. } => ("Check again", Kind::Ghost),
         UpdateState::Failed(_) => ("Try again", Kind::Ghost),
         UpdateState::Ready { .. } if getting => (update::WORDS.get.1, Kind::Primary),
@@ -631,4 +632,16 @@ fn version(ui: &mut Ui, page: &Page, card: &mut Card, (update, getting): (&Flow<
     let at = if below { pos2(text.x, rect.max.y - 16.0 - button.y) } else { pos2(rect.max.x - 14.0 - button.x, middle - button.y / 2.0) };
     let clicked = update.button(ui, Id::unique("update-button"), Rect::from_min_size(at, button), label, &look, !getting);
     clicked.then(|| if kind == Kind::Primary { Request::InstallUpdate } else { Request::CheckForUpdates })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_update_status_uses_store_message() {
+        let (text, color) = news(&UpdateState::Store);
+        assert_eq!(text, "Installed from Microsoft Store. Updates come through the Store.");
+        assert_eq!(color, MUTED);
+    }
 }
