@@ -23,8 +23,8 @@ exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" "$groupopt" --no-new-privs \
 '''
 CAPTURE_ENV = ("AAB", "BUNDLETOOL", "VERSION_CODE", "PDS_CAPTURE_DIR", "AAB_SHA256",
                "REVIEWED_SHA", "PDS_CAPTURE_COMMIT", "PDS_CAPTURE_API")
-EXTRA_ENV = {"capture": CAPTURE_ENV, "playback": ("PULSE_SERVER",)}
-ENTRY = {"capture": "capture-android.py", "playback": "playback-test.py"}
+EXTRA_ENV = {"capture": CAPTURE_ENV, "playback": ("PULSE_SERVER",), "boot": ()}
+ENTRY = {"capture": "capture-android.py", "playback": "playback-test.py", "boot": "boot-only.py"}
 
 
 def command(mode, args, parent, uid, gid, env, kvmgroup=None):
