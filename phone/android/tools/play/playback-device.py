@@ -39,7 +39,7 @@ def private_interface(guest):
     end = time.monotonic() + 30
     while time.monotonic() < end:
         try:
-            if guest.shell("id", "-u") != "0": break
+            if guest.shell("id", "-u") == "2000": break
         except CaptureError: pass
         time.sleep(1)
     else: raise CaptureError("fixture remained rooted; no app install permitted")
@@ -253,6 +253,7 @@ def one_api(guest, apk, viewer, tone, code, version, record):
     private_interface(guest)
     for artifact in (apk, viewer, tone):
         verify_interface(guest)
+        importlib.import_module("guest-network").normal_shell(guest)
         guest.adb(["install", str(artifact)], "fixture APK installation failed", 60)
     installed = guest.shell("dumpsys", "package", APP)
     need(re.search(rf"\bversionCode={code}(?:\s|$)", installed) and re.search(rf"\bversionName={re.escape(version)}(?:\s|$)", installed), "Play install does not match bundle")

@@ -30,6 +30,14 @@ EXACT = {
     "unexpected guest locale":"unexpected-locale",
     "guest is not offline":"airplane-mode-not-active",
     "guest retains an external route":"guest-default-route-present",
+    "guest route evidence invalid":"guest-route-evidence-invalid",
+    "guest offline state did not settle":"guest-offline-not-settled",
+    "guest default route interface unsupported":"guest-default-interface-unsupported",
+    "guest Ethernet setup needs stock userdebug AOSP":"guest-ethernet-not-stock",
+    "guest Ethernet root unavailable":"guest-ethernet-root-unavailable",
+    "guest Ethernet disable failed":"guest-ethernet-disable-failed",
+    "guest Ethernet unroot failed":"guest-ethernet-unroot-failed",
+    "guest shell is not unprivileged":"guest-shell-not-unprivileged",
     "guest command failed":"guest-command-failed",
     "guest cleanup failed":"cleanup-failed",
     "boot-only fixture interrupted":"interrupted",
@@ -60,9 +68,14 @@ def allowed(stage, code):
         "boot-completion":{"emulator-exited-before-boot", "boot-timeout"} | DIAGNOSTIC_CODES,
         "guest-abi":{"unexpected-abi", "guest-command-failed"}, "guest-api":{"unexpected-api", "guest-command-failed"},
         "guest-locale":{"unexpected-locale", "guest-command-failed"},
-        "offline-verification":{"airplane-mode-not-active", "guest-default-route-present", "guest-command-failed"},
+        "offline-verification":{"airplane-mode-not-active", "guest-default-route-present", "guest-command-failed",
+                                "guest-route-evidence-invalid", "guest-offline-not-settled", "guest-default-interface-unsupported",
+                                "guest-ethernet-not-stock", "guest-ethernet-root-unavailable", "guest-ethernet-disable-failed",
+                                "guest-ethernet-unroot-failed", "guest-shell-not-unprivileged"},
         "cleanup":{"cleanup-failed"},
     }
+    if stage == "final-isolation":
+        return code in {"airplane-mode-not-active", "guest-default-route-present", "guest-route-evidence-invalid", "guest-shell-not-unprivileged", "guest-command-failed"}
     if stage in ("airplane-mode","wifi-disable","data-disable","display-size","display-density","rotation-lock","rotation-setting","unlock"):
         return code == "guest-command-failed"
     return code in fixed.get(stage,set())

@@ -47,6 +47,7 @@ def build_apk(aab, tool, scratch, code):
 
 def open_app(guest, apk, version, code):
     guest.offline()
+    importlib.import_module("guest-network").normal_shell(guest)
     guest.adb(["install", str(apk)], "disposable APK installation failed", 60)
     installed = guest.shell("dumpsys", "package", APP)
     need(re.search(rf"\bversionCode={code}(?:\s|$)", installed)

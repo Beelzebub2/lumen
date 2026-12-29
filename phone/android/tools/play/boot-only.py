@@ -16,6 +16,7 @@ D=importlib.import_module("capture-device")
 I=importlib.import_module("host-isolation")
 B=importlib.import_module("boot-evidence")
 G=importlib.import_module("boot-diagnostics")
+N=importlib.import_module("guest-network")
 CaptureError, need = D.CaptureError, D.need
 
 
@@ -51,7 +52,8 @@ def worker(root, sdk):
         guest=D.Guest(root,sdk,35)
         locale=guest.boot(progress=trace.mark, diagnostics=G.start)
         need(locale=="en-US" and trace.stage=="guest-ready", "unexpected guest locale")
-        trace.mark("final-isolation"); I.verify()
+        trace.mark("final-isolation")
+        guest.offline(); N.normal_shell(guest); I.verify()
     except Exception as err:
         failure,stage=err,trace.stage
     finally:

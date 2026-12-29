@@ -14,13 +14,14 @@ I=importlib.import_module("host-isolation")
 B=importlib.import_module("boot-evidence")
 W=importlib.import_module("boot-only")
 G=importlib.import_module("boot-diagnostics")
+N=importlib.import_module("guest-network")
 
 PASS={"api":35,"status":"passed","stage":"ready","locale":"en-US","host_network":"fresh loopback-only namespace; privileges dropped"}
 FAIL={"api":35,"status":"failed","stage":"boot-completion","reason_code":"emulator_gpu_renderer_failed"}
 
 
 def fake_guest():
-    g=Mock();g.process=None;g.boot_diagnostics=None;g.port=12345
+    g=Mock();g.process=None;g.boot_diagnostics=None;g.port=12345;g.shell.return_value="2000"
     return g
 
 
@@ -29,6 +30,106 @@ def advance(progress, stage):
 
 
 class BootOnly(unittest.TestCase):
+    def test_guest_route_classification_both_families_no_raw_output(self):
+        loopback="local 127.0.0.1 dev lo table local proto kernel\n"
+        self.assertEqual(N.default_interfaces(loopback+"unreachable default dev lo table 99"),set())
+        for route in ("default via 10.0.2.2 dev eth0 table 1001", "::/0 via fe80::1 dev eth0 proto ra", "unicast 0.0.0.0/0 dev eth0 linkdown"):
+            self.assertEqual(N.default_interfaces(route),{N.ETH})
+        for route in ("default dev wlan0", "default nhid 6 dev eth0", "default nexthop dev eth0 nexthop dev wlan0",
+                      "default dev eth0\n  nexthop dev wlan0", "throw default", "local default dev eth0", "default via 192.0.2.1", "192.0.2.1/0 dev eth0", "0:0:0:0:0:0:0:0/0 dev eth0"):
+            self.assertIn(N.OTHER,N.default_interfaces(route))
+        for malformed in ("unexpected private output 123456", "nexthop dev eth0", "default dev eth0\n nexthop dev"):
+            with self.assertRaisesRegex(D.CaptureError,"^guest route evidence invalid$"):
+                N.default_interfaces(malformed)
+        guest=Mock();guest.shell.side_effect=["1", "default dev eth0", "default dev wlan0"]
+        with patch.object(I,"verify") as verified:
+            self.assertEqual(N.observe(guest),{N.ETH,N.OTHER});verified.assert_called_once()
+        self.assertEqual([x.args[1] for x in guest.shell.call_args_list[1:]],["-4","-6"])
+        guest.reset_mock()
+        with patch.object(I,"verify",side_effect=D.CaptureError("guest namespace contains a non-loopback route")):
+            with self.assertRaises(D.CaptureError):N.observe(guest)
+        guest.shell.assert_not_called();guest.adb.assert_not_called()
+
+    def test_guest_radio_settle_and_persistent_unknown_route_never_root(self):
+        guest=Mock()
+        with patch.object(N,"observe",side_effect=[{N.OTHER},set(),set()]),patch.object(N.time,"sleep"):
+            self.assertEqual(N.settle(guest),set())
+        with patch.object(N,"observe",return_value={N.OTHER}),patch.object(N.time,"sleep"),patch.object(N,"disable_ethernet") as disable:
+            with self.assertRaisesRegex(D.CaptureError,"guest default route interface unsupported"):N.prepare_offline(guest)
+            disable.assert_not_called();guest.adb.assert_not_called()
+        with patch.object(N,"observe",side_effect=[{N.ETH},set(),{N.ETH},set(),{N.ETH},set()]),patch.object(N.time,"sleep"):
+            with self.assertRaisesRegex(D.CaptureError,"guest offline state did not settle"):N.settle(guest)
+
+    def test_guest_eth0_remediation_requires_unprivileged_and_repeated_route_clear(self):
+        guest=Mock();guest.shell.return_value="2000"
+        with patch.object(N,"settle",side_effect=[{N.ETH},set()]),patch.object(N,"disable_ethernet") as disable,patch.object(N,"observe",return_value=set()):
+            N.prepare_offline(guest);disable.assert_called_once_with(guest)
+        with patch.object(N,"settle",side_effect=[{N.ETH},{N.ETH}]),patch.object(N,"disable_ethernet"),patch.object(N,"observe",return_value=set()):
+            with self.assertRaisesRegex(D.CaptureError,"guest retains an external route"):N.prepare_offline(guest)
+        with patch.object(N,"settle",return_value=set()),patch.object(N,"disable_ethernet") as disable,patch.object(N,"observe",return_value={N.OTHER}):
+            with self.assertRaisesRegex(D.CaptureError,"guest retains an external route"):N.prepare_offline(guest)
+            disable.assert_not_called()
+        guest.shell.return_value="0"
+        with patch.object(N,"settle",return_value=set()),patch.object(N,"disable_ethernet"):
+            with self.assertRaisesRegex(D.CaptureError,"guest shell is not unprivileged"):N.prepare_offline(guest)
+
+    def test_guest_only_eth0_link_down_and_unroot_on_failures(self):
+        def fixture():
+            guest=Mock();guest.api=35;guest.image="system-images;android-35;default;x86_64";guest.process.poll.return_value=None
+            guest.shell.side_effect=lambda *a,**_: {("getprop","ro.boot.qemu"):"1",("getprop","ro.build.type"):"userdebug",
+                ("getprop","ro.debuggable"):"1",("id","-u"):"2000",("ifconfig","eth0","down"):""}[a]
+            return guest
+        guest=fixture()
+        with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.ETH}),patch.object(N,"wait_uid") as wait:
+            N.disable_ethernet(guest)
+            self.assertEqual([x.args[0] for x in guest.adb.call_args_list],[["root"],["unroot"]])
+            self.assertEqual([x.args[1] for x in wait.call_args_list],["0","2000"])
+            self.assertIn(("ifconfig","eth0","down"),[x.args for x in guest.shell.call_args_list])
+        for failed in ("root","link","unroot"):
+            guest=fixture()
+            if failed=="link":
+                real=guest.shell.side_effect
+                def shell(*a,**kw):
+                    if a[0]=="ifconfig":raise D.CaptureError("private route 192.0.2.1")
+                    return real(*a,**kw)
+                guest.shell.side_effect=shell
+            def adb(args,reason,*_):
+                if args==[failed]:raise D.CaptureError(reason)
+            guest.adb.side_effect=adb
+            with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.ETH}),patch.object(N,"wait_uid") as wait:
+                with self.assertRaises(D.CaptureError) as error:N.disable_ethernet(guest)
+                self.assertNotIn("192.0.2.1",str(error.exception));self.assertEqual(guest.adb.call_args.args[0],["unroot"])
+                self.assertEqual(wait.call_args.args[1],"2000")
+        guest=fixture()
+        with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.OTHER}),patch.object(N,"wait_uid"):
+            with self.assertRaisesRegex(D.CaptureError,"guest default route interface unsupported"):N.disable_ethernet(guest)
+            guest.adb.assert_not_called()
+        guest=fixture()
+        with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.ETH}),patch.object(N,"wait_uid",side_effect=[D.CaptureError("guest Ethernet root unavailable"),None]):
+            with self.assertRaisesRegex(D.CaptureError,"guest Ethernet root unavailable"):N.disable_ethernet(guest)
+            self.assertEqual(guest.adb.call_args.args[0],["unroot"])
+            self.assertNotIn(("ifconfig","eth0","down"),[x.args for x in guest.shell.call_args_list])
+        guest=fixture()
+        with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.ETH}),patch.object(N,"wait_uid",side_effect=[None,D.CaptureError("guest Ethernet unroot failed")]):
+            with self.assertRaisesRegex(D.CaptureError,"guest Ethernet unroot failed"):N.disable_ethernet(guest)
+            self.assertEqual(guest.adb.call_args.args[0],["unroot"])
+        guest=fixture();guest.image="system-images;android-35;google_apis;x86_64"
+        with patch.object(I,"verify"),patch.object(N,"observe",return_value={N.ETH}):
+            with self.assertRaisesRegex(D.CaptureError,"stock userdebug AOSP"):N.disable_ethernet(guest)
+            guest.adb.assert_not_called()
+
+    def test_guest_root_transition_bounded_and_privilege_failure_sanitized(self):
+        guest=Mock();guest.shell.return_value="0"
+        with patch.object(N.time,"sleep"):
+            with self.assertRaisesRegex(D.CaptureError,"guest Ethernet unroot failed"):N.wait_uid(guest,"2000","guest Ethernet unroot failed")
+        self.assertEqual(guest.shell.call_count,10)
+        for msg in ("guest Ethernet root unavailable","guest Ethernet disable failed","guest Ethernet unroot failed",
+                    "guest default route interface unsupported","guest route evidence invalid"):
+            code=B.reason("offline-verification",D.CaptureError(msg));self.assertNotEqual(code,"stage-check-failed")
+            report=dict(FAIL,stage="offline-verification",reason_code=code)
+            self.assertEqual(B.sanitize(json.dumps(report),False),report)
+        self.assertEqual(B.reason("offline-verification",D.CaptureError("private route 192.0.2.1")),"stage-check-failed")
+
     def test_guest_adb_socket_starts_local_daemon_on_shared_custom_port(self):
         with tempfile.TemporaryDirectory() as td, patch.object(D.socket,"socket") as sock, \
              patch.dict(os.environ,{"ADB_SERVER_SOCKET":"tcp:example.invalid:5037","ANDROID_ADB_SERVER_PORT":"5037"}):
@@ -114,6 +215,10 @@ class BootOnly(unittest.TestCase):
         with patch.object(I,"verify"),patch.object(D,"Guest",return_value=guest),patch.object(W,"confirm_guest_closed"): self.assertEqual(W.worker(Path("/test"),Path("/sdk")),PASS)
         with patch.object(I,"verify",side_effect=[None,D.CaptureError("guest namespace contains a non-loopback route")]),patch.object(D,"Guest",return_value=guest),patch.object(W,"confirm_guest_closed"):
             result=W.worker(Path("/test"),Path("/sdk"));self.assertEqual(result["stage"],"final-isolation");self.assertEqual(result["reason_code"],"namespace-failed")
+        guest.offline.side_effect=D.CaptureError("guest retains an external route")
+        with patch.object(I,"verify"),patch.object(D,"Guest",return_value=guest),patch.object(W,"confirm_guest_closed"):
+            result=W.worker(Path("/test"),Path("/sdk"));self.assertEqual(result["stage"],"final-isolation");self.assertEqual(result["reason_code"],"guest-default-route-present")
+        guest.offline.side_effect=None
         guest.close.side_effect=RuntimeError("cleanup failed private text")
         with patch.object(I,"verify"),patch.object(D,"Guest",return_value=guest),patch.object(W,"confirm_guest_closed"): result=W.worker(Path("/test"),Path("/sdk"))
         self.assertEqual(result["stage"],"cleanup");self.assertEqual(result["reason_code"],"cleanup-failed")
@@ -145,11 +250,11 @@ class BootOnly(unittest.TestCase):
                 ("getprop","persist.sys.locale"):"en-US"}.get(a,"")
             proc=Mock();proc.poll.return_value=None;diagnostic=Mock();stages=[]
             with patch.object(I,"verify"),patch.object(D.os,"access",return_value=True),patch.object(D,"run"), \
-                 patch.object(D.socket,"socket"),patch.object(D.sp,"Popen",return_value=proc) as popen:
+                 patch.object(N,"prepare_offline") as offline,patch.object(D.socket,"socket"),patch.object(D.sp,"Popen",return_value=proc) as popen:
                 self.assertEqual(D.Guest.boot(guest,stages.append,diagnostic),"en-US")
                 self.assertEqual(stages,list(B.STAGES[B.STAGES.index("namespace-recheck"):B.STAGES.index("guest-ready")+1]))
                 self.assertEqual(popen.call_args.kwargs["stderr"],D.sp.PIPE);diagnostic.assert_called_once_with(proc.stderr)
-                self.assertIn("-no-audio",popen.call_args.args[0]);guest.adb.assert_not_called()
+                self.assertIn("-no-audio",popen.call_args.args[0]);guest.adb.assert_not_called();offline.assert_called_once_with(guest)
                 D.Guest.boot(guest);self.assertEqual(popen.call_args.kwargs["stderr"],D.sp.DEVNULL)
 
     def test_boot_namespace_forwarding_no_tokens_or_aab(self):
