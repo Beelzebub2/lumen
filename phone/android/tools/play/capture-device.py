@@ -175,33 +175,48 @@ class Guest:
     def package_revisions(self):
         return package_revisions(self.sdk, self.api)
 
-    def boot(self):
+    def boot(self, progress=None, diagnostics=None):
+        # Boot-only qualification may collect fixed stage labels and classify early emulator failures.
+        # Existing capture/playback callers keep their original silence and behavior.
+        mark = progress or (lambda _: None)
+        mark("namespace-recheck")
         importlib.import_module("host-isolation").verify()
+        mark("kvm-access")
         need(os.access("/dev/kvm", os.R_OK | os.W_OK), "KVM is unavailable; capture not attempted")
+        mark("acceleration")
         run([self.emulator_bin, "-accel-check"], "emulator hardware acceleration unavailable", 15, self.env)
+        mark("sdk-image")
         image_dir = self.sdk / f"system-images/android-{self.api}/default/x86_64"
         metadata = image_dir / "package.xml"
         need(metadata.is_file() and any(x.get("path") == self.image for x in ET.parse(metadata).getroot().iter()),
              "official AOSP default x86_64 image not installed")
+        mark("avdmanager")
         avdm = self.sdk / "cmdline-tools/latest/bin/avdmanager"
         need(avdm.is_file(), "official avdmanager is unavailable")
+        mark("avd-create")
         run([avdm, "create", "avd", "--name", "pds_capture", "--package", self.image, "--force"],
             "fresh AVD creation failed", 60, self.env, b"no\n")
         # No snapshots, no accounts/user data, no software fallback, no uncontrolled device connections.
         # Do not touch an emulator that another process might already own.
+        mark("adb-ports")
         for port in (5560, 5561):
             with socket.socket() as check:
                 try:
                     check.bind(("127.0.0.1", port))
                 except OSError:
                     raise CaptureError("fixed emulator port is in use") from None
+        mark("adb-server")
         self.server(["start-server"], "isolated ADB server failed")
         self.started_adb = True
         started = time.monotonic()
+        mark("emulator-launch")
         self.process = sp.Popen([str(self.emulator_bin), "-avd", "pds_capture", "-port", "5560",
                                 "-accel", "on", "-wipe-data", "-no-snapshot", "-no-window",
                                 *([] if self.audio else ["-no-audio"]), "-no-boot-anim", "-gpu", "swiftshader_indirect", "-memory", "3072", "-cores", "2"],
-                               stdout=sp.DEVNULL, stderr=sp.DEVNULL, env=self.env, start_new_session=True)
+                               stdout=sp.DEVNULL, stderr=sp.PIPE if diagnostics is not None else sp.DEVNULL,
+                               env=self.env, start_new_session=True)
+        if diagnostics is not None: self.boot_diagnostics = diagnostics(self.process.stderr)
+        mark("boot-completion")
         while time.monotonic() - started < BOOT_SECONDS:
             need(self.process.poll() is None, "emulator exited before boot")
             try:
@@ -213,19 +228,32 @@ class Guest:
             time.sleep(max(0, min(2, BOOT_SECONDS - (time.monotonic() - started))))
         else:
             raise CaptureError("guest did not boot within five minutes")
+        mark("guest-abi")
         need(self.shell("getprop", "ro.product.cpu.abi") == "x86_64", "unexpected guest ABI")
+        mark("guest-api")
         need(self.shell("getprop", "ro.build.version.sdk") == str(self.api), "unexpected guest API")
+        mark("guest-locale")
         locale = self.shell("getprop", "persist.sys.locale") or self.shell("getprop", "ro.product.locale")
         need(locale == "en-US", "unexpected guest locale")
+        mark("airplane-mode")
         self.shell("cmd", "connectivity", "airplane-mode", "enable")
+        mark("wifi-disable")
         self.shell("svc", "wifi", "disable")
+        mark("data-disable")
         self.shell("svc", "data", "disable")
+        mark("offline-verification")
         self.offline()
+        mark("display-size")
         self.shell("wm", "size", f"{WIDTH}x{HEIGHT}")
+        mark("display-density")
         self.shell("wm", "density", "320")
+        mark("rotation-lock")
         self.shell("settings", "put", "system", "accelerometer_rotation", "0")
+        mark("rotation-setting")
         self.shell("settings", "put", "system", "user_rotation", "0")
+        mark("unlock")
         self.shell("input", "keyevent", "82")
+        mark("guest-ready")
         return locale
 
     def offline(self):
