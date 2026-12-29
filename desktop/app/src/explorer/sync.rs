@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use lumen_link::data::{Answer, Ask, Entry, Photo, Place, What, Why};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, HANDLE, NTSTATUS, WAIT_OBJECT_0,
+    CloseHandle, ERROR_CLOUD_FILE_METADATA_CORRUPT, ERROR_IO_PENDING, HANDLE, NTSTATUS, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::CloudFilters::{
     CfConnectSyncRoot, CfConvertToPlaceholder, CfCreatePlaceholders, CfDisconnectSyncRoot, CfExecute,
@@ -50,7 +50,8 @@ use windows::Win32::Storage::CloudFilters::{
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FindClose, FindFirstFileW, FindNextFileW, ReadDirectoryChangesW,
     FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_RENAMED_NEW_NAME, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+    FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_OVERLAPPED,
     FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
     FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, WIN32_FIND_DATAW,
@@ -809,6 +810,18 @@ impl Explorer {
                     log::warn!("Packaged sync root registration failed for {}: {error}; falling back to unpackaged", phone.name);
                 }
             }
+        } else if self.register_shell && !self.packaged {
+            // Reuse an existing packaged sync root instead of overwriting its ProviderId and corrupting placeholders.
+            if let Some(id) = status_ui::current_user_sid()
+                .ok()
+                .map(|sid| super::sync_root_id(&sid, &phone.id))
+                .filter(|id| status_ui::namespace_clsid_for(id).is_some())
+            {
+                if is_registered(&root_h) {
+                    log::info!("Reusing existing packaged Explorer sync root {id} for {}", phone.name);
+                    sync_root_id = Some(id);
+                }
+            }
         }
 
         if sync_root_id.is_none() {
@@ -1232,6 +1245,11 @@ unsafe extern "system" fn on_fetch_data(info_ptr: *const CF_CALLBACK_INFO, param
         return;
     }
 
+    if is_search_indexer_process(info) {
+        let _ = transfer_data(connection_key, transfer_key, request_key, aligned_start as i64, total_needed as i64, ptr::null(), STATUS_CLOUD_FILE_ACCESS_DENIED);
+        return;
+    }
+
     let Some(context) = context_from_info(info) else {
         let _ = transfer_data(connection_key, transfer_key, request_key, aligned_start as i64, total_needed as i64, ptr::null(), STATUS_CLOUD_FILE_UNSUCCESSFUL);
         return;
@@ -1369,6 +1387,26 @@ unsafe extern "system" fn on_cancel_fetch_data(info_ptr: *const CF_CALLBACK_INFO
 
 fn is_self_process(info: &CF_CALLBACK_INFO) -> bool {
     !info.ProcessInfo.is_null() && unsafe { (*info.ProcessInfo).ProcessId } == std::process::id()
+}
+
+fn is_search_indexer_path(image_path: &str) -> bool {
+    let name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "searchprotocolhost.exe" | "searchfilterhost.exe" | "searchindexer.exe"
+    )
+}
+
+fn is_search_indexer_process(info: &CF_CALLBACK_INFO) -> bool {
+    if info.ProcessInfo.is_null() {
+        return false;
+    }
+    let image_path = unsafe { (*info.ProcessInfo).ImagePath };
+    if image_path.is_null() {
+        return false;
+    }
+    let path = String::from_utf16_lossy(unsafe { image_path.as_wide() });
+    is_search_indexer_path(&path)
 }
 
 unsafe extern "system" fn on_delete(info_ptr: *const CF_CALLBACK_INFO, _params_ptr: *const CF_CALLBACK_PARAMETERS) {
@@ -1721,8 +1759,8 @@ async fn upload_one(context: &PhoneContext, path: PathBuf) {
 
 // ---------------------------------------------------------------------- Reconciliation
 
-const MAX_CRAWL_DEPTH: usize = 8;
-const MAX_CRAWL_DIRS: usize = 500;
+const MAX_CRAWL_DEPTH: usize = 12;
+const MAX_CRAWL_DIRS: usize = 5_000;
 const CRAWL_CONCURRENCY: usize = 4;
 
 struct ReconcileGuard<'a>(&'a AtomicBool);
@@ -1751,8 +1789,9 @@ fn should_skip_crawl(android_path: &str, name: &str) -> bool {
 
 fn crawl_priority(name: &str) -> u8 {
     match name.to_ascii_lowercase().as_str() {
-        "dcim" | "download" | "pictures" | "movies" | "music" | "documents" | "recordings" | "audiobooks" | "podcasts" => 0,
-        _ => 1,
+        "dcim" | "download" | "pictures" | "movies" | "music" | "documents" | "recordings" | "audiobooks" | "podcasts" | "notifications" | "ringtones" | "alarms" => 0,
+        "android" => 1,
+        _ => 2,
     }
 }
 
@@ -1843,10 +1882,15 @@ async fn populate_volume(context: &Arc<PhoneContext>, vol_local: &Path, vol_entr
                 shell::notify_dir_updated(&local_dir);
             }
             if depth + 1 <= MAX_CRAWL_DEPTH {
-                for child in entries.iter().filter(|e| e.folder && !should_skip_crawl(&e.path, &e.name)) {
-                    let child_local = local_dir.join(safe_windows_name(&child.name));
+                let mut children: Vec<(u8, PathBuf, String)> = entries
+                    .iter()
+                    .filter(|e| e.folder && !should_skip_crawl(&e.path, &e.name))
+                    .map(|e| (crawl_priority(&e.name), local_dir.join(safe_windows_name(&e.name)), e.path.clone()))
+                    .collect();
+                children.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                for (_, child_local, child_android) in children {
                     if child_local.is_dir() && is_placeholder(&child_local) && visited.insert(child_local.clone()) {
-                        queue.push_back((child_local, child.path.clone(), depth + 1));
+                        queue.push_back((child_local, child_android, depth + 1));
                     }
                 }
             }
@@ -1865,11 +1909,21 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
     let mut existing_lower = HashSet::new();
     for item in existing {
         let lower = item.name.to_lowercase();
-        existing_lower.insert(lower.clone());
         let item_path = local_dir.join(&item.name);
         if is_root && ((!item.is_dir && lower.ends_with(".lnk")) || (item.is_dir && lower == "saved searches")) {
+            existing_lower.insert(lower);
             continue;
         }
+        if item.is_placeholder && placeholder_corrupt(&item_path) {
+            log::debug!("Removing corrupt placeholder {}", item_path.display());
+            if item.is_dir {
+                let _ = fs::remove_dir_all(&item_path);
+            } else {
+                let _ = fs::remove_file(&item_path);
+            }
+            continue;
+        }
+        existing_lower.insert(lower.clone());
         if let Some((_, remote)) = remote_map.get(&lower) {
             if item.is_dir && remote.folder && !item.is_placeholder {
                 if let Err(err) = convert_to_placeholder(&item_path, &remote.path) {
@@ -2032,6 +2086,27 @@ fn dir_placeholder_state(path: &Path) -> Option<(bool, bool)> {
 
 fn is_placeholder(path: &Path) -> bool {
     dir_placeholder_state(path).is_some_and(|(placeholder, _)| placeholder)
+}
+
+fn placeholder_corrupt(path: &Path) -> bool {
+    let wide = wide_os(path.as_os_str());
+    match unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    } {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            false
+        }
+        Err(err) => err.code() == ERROR_CLOUD_FILE_METADATA_CORRUPT.to_hresult(),
+    }
 }
 
 pub(crate) fn read_placeholder_identity(path: &Path) -> Option<String> {
@@ -2317,12 +2392,26 @@ mod tests {
 
     #[test]
     fn crawl_prioritizes_saved_search_folders() {
-        for name in ["DCIM", "Download", "Pictures", "Movies", "Music", "Documents", "Recordings", "Audiobooks", "Podcasts"] {
+        for name in [
+            "DCIM", "Download", "Pictures", "Movies", "Music", "Documents",
+            "Recordings", "Audiobooks", "Podcasts", "Notifications", "Ringtones", "Alarms",
+        ] {
             assert_eq!(crawl_priority(name), 0, "expected priority 0 for {name}");
             assert_eq!(crawl_priority(&name.to_ascii_lowercase()), 0);
         }
-        assert_eq!(crawl_priority("RandomFolder"), 1);
         assert_eq!(crawl_priority("Android"), 1);
+        assert_eq!(crawl_priority("android"), 1);
+        assert_eq!(crawl_priority("RandomFolder"), 2);
+    }
+
+    #[test]
+    fn search_indexer_paths_are_detected() {
+        assert!(is_search_indexer_path(r"\Device\HarddiskVolume3\Windows\System32\SearchProtocolHost.exe"));
+        assert!(is_search_indexer_path(r"C:\Windows\System32\SearchFilterHost.exe"));
+        assert!(is_search_indexer_path("SearchIndexer.exe"));
+        assert!(!is_search_indexer_path(r"C:\Windows\explorer.exe"));
+        assert!(!is_search_indexer_path(r"C:\Windows\System32\DllHost.exe"));
+        assert!(!is_search_indexer_path(r"C:\Program Files\WindowsApps\Photos.exe"));
     }
 
     #[test]
