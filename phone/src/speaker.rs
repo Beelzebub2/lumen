@@ -121,11 +121,17 @@ pub fn start(core: &'static Core, link: u64, pc: &str, name: &str) -> bool {
 
 /// Starts SpeakerService, which answers with `speakerReady` once sound may play.
 fn start_service(name: &str) -> Option<i32> {
+    let mix = core::get().is_some_and(|core| core.store.get().speaker_mix);
     jvm::with_env(|env| {
         let class = jvm::bridge(env)?;
         let name = env.new_string(name)?;
-        env.call_static_method(class, "startSpeaker", "(Ljava/lang/String;)I", &[JValue::Object(&name)])?.i()
+        env.call_static_method(class, "startSpeaker", "(Ljava/lang/String;Z)I", &[JValue::Object(&name), JValue::Bool(mix as u8)])?.i()
     })
+}
+
+/// Applies the audio-mixing setting to a running SpeakerService.
+pub fn set_mix(on: bool) {
+    jvm::call("speakerMix", "(Z)V", &[JValue::Bool(on as u8)]);
 }
 
 /// The person tapped Play in Lumen: with Lumen on screen, Android allows it.
@@ -381,5 +387,15 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_speakerHeld(_env: JNIEnv, _c
         playing.held = held != 0;
         playing.player.set_gain(if playing.held { 0.0 } else { 1.0 });
         show(core, playing);
+    }
+}
+
+/// The person toggled audio mixing from the speaker notification.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_speakerMixChanged(_env: JNIEnv, _class: JClass, on: jboolean) {
+    let Some(core) = core::get() else { return };
+    let mix = on != 0;
+    if core.store.get().speaker_mix != mix {
+        core.change_settings(|settings| settings.speaker_mix = mix);
     }
 }

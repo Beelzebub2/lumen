@@ -185,6 +185,8 @@ public final class ScreenActivity extends Activity {
             state = about.getString("state");
             list = about.getJSONArray("screens");
             if (!about.getString("screen").isEmpty()) current = about.getString("screen");
+            JSONObject active = list.optJSONObject(which());
+            screen.screen(current, active != null ? active.optInt("width") : 0, active != null ? active.optInt("height") : 0);
             boolean live = state.equals("live");
             boolean over = state.equals("over");
             if (live) retried = false;

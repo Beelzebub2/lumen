@@ -346,6 +346,7 @@ impl Core {
         }
         crate::control::refresh(self);
         crate::link::sync_service(self);
+        crate::speaker::set_mix(settings.speaker_mix);
         crate::shelf::watch(&settings);
         self.sync_announcement(false);
         self.notify();

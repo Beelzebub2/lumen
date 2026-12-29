@@ -668,8 +668,12 @@ public final class Bridge {
     // A PC's sound, played here.
 
     /** 0 when Android refuses, 1 when started, 2 when a notification asks the person first. */
-    static int startSpeaker(String pc) {
-        return SpeakerService.start(context, pc);
+    static int startSpeaker(String pc, boolean mix) {
+        return SpeakerService.start(context, pc, mix);
+    }
+
+    static void speakerMix(boolean on) {
+        SpeakerService.setMix(on);
     }
 
     static void stopSpeaker() {
@@ -722,6 +726,9 @@ public final class Bridge {
 
     /** Muted while something else plays for a moment, such as a call. */
     static native void speakerHeld(boolean held);
+
+    /** Audio mixing toggled from the speaker notification. */
+    static native void speakerMixChanged(boolean on);
 
     static void dismiss(String key) {
         LumenNotifications.dismiss(key);

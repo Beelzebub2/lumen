@@ -22,6 +22,10 @@ pub struct Download {
     page: String,
 }
 
+pub fn from_store() -> bool {
+    false
+}
+
 /// Whether this copy came from a package.
 pub fn installed() -> bool {
     // For testing a debug build: with LUMEN_VERSION set, it looks for updates as an installed one does.

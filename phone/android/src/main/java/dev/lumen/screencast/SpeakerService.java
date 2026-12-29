@@ -31,6 +31,7 @@ public class SpeakerService extends Service {
     private static final int NOTIFICATION = 3;
     private static final int ASK_NOTIFICATION = 4;
     private static final String ACTION_STOP = "dev.lumen.screencast.SPEAKER_STOP";
+    private static final String ACTION_TOGGLE_MIX = "dev.lumen.screencast.SPEAKER_MIX";
 
     /** What start() answers; speaker.rs knows the numbers. */
     private static final int FAILED = 0;
@@ -40,6 +41,7 @@ public class SpeakerService extends Service {
     private static volatile SpeakerService running;
     private static volatile String pc = "Your PC";
     private static volatile String text = "";
+    private static volatile boolean mix;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private AudioFocusRequest focus;
@@ -50,9 +52,10 @@ public class SpeakerService extends Service {
      * Starts playing. From the background, newer Android versions may refuse to start a service; a notification
      * then asks the person, whose tap allows it.
      */
-    static int start(Context context, String name) {
+    static int start(Context context, String name, boolean mixAudio) {
         pc = name;
         text = "";
+        mix = mixAudio;
         ensureChannels(context);
         try {
             context.startForegroundService(new Intent(context, SpeakerService.class));
@@ -91,6 +94,16 @@ public class SpeakerService extends Service {
         });
     }
 
+    static void setMix(boolean on) {
+        if (mix == on) return;
+        mix = on;
+        SpeakerService service = running;
+        if (service == null) return;
+        service.main.post(() -> {
+            if (running == service) service.applyMix(on);
+        });
+    }
+
     /** While the PC is silent the phone may sleep; sound arriving wakes it. */
     static void awake(boolean on) {
         SpeakerService service = running;
@@ -102,6 +115,17 @@ public class SpeakerService extends Service {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             Bridge.speakerStopped();
             finish();
+            return START_NOT_STICKY;
+        }
+        if (intent != null && ACTION_TOGGLE_MIX.equals(intent.getAction())) {
+            if (running == this) {
+                boolean next = !mix;
+                mix = next;
+                applyMix(next);
+                Bridge.speakerMixChanged(next);
+            } else {
+                stopSelf();
+            }
             return START_NOT_STICKY;
         }
         ensureChannels(this);
@@ -117,13 +141,31 @@ public class SpeakerService extends Service {
         if (running != this) {
             running = this;
             hold(true);
-            takeFocus();
+            if (!mix) takeFocus();
         }
         Bridge.speakerReady();
         return START_NOT_STICKY;
     }
 
+    private void applyMix(boolean on) {
+        if (on) {
+            dropFocus();
+            Bridge.speakerHeld(false);
+        } else {
+            takeFocus();
+        }
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
+    }
+
+    private void dropFocus() {
+        if (focus != null) {
+            getSystemService(AudioManager.class).abandonAudioFocusRequest(focus);
+            focus = null;
+        }
+    }
+
     private void takeFocus() {
+        dropFocus();
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -167,10 +209,7 @@ public class SpeakerService extends Service {
 
     private void finish() {
         if (running == this) running = null;
-        if (focus != null) {
-            getSystemService(AudioManager.class).abandonAudioFocusRequest(focus);
-            focus = null;
-        }
+        dropFocus();
         if (wake != null) hold(false);
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -193,6 +232,9 @@ public class SpeakerService extends Service {
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 3,
             new Intent(this, SpeakerService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent toggleMix = PendingIntent.getService(this, 5,
+            new Intent(this, SpeakerService.class).setAction(ACTION_TOGGLE_MIX),
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_lumen)
             .setContentTitle(getString(R.string.speaker_title, pc))
@@ -200,6 +242,7 @@ public class SpeakerService extends Service {
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(new Notification.Action.Builder(null, getString(mix ? R.string.speaker_mix_on : R.string.speaker_mix_off), toggleMix).build())
             .addAction(new Notification.Action.Builder(null, getString(R.string.speaker_stop), stop).build())
             .build();
     }

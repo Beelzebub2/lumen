@@ -40,6 +40,8 @@ pub enum UpdateState {
     NotYet,
     /// This copy was not installed, so it doesn't look for updates.
     Never,
+    /// Installed from the Microsoft Store, which delivers updates.
+    Store,
     Checking,
     /// On Windows: how much of its setup is here, in percent.
     Downloading { version: String, percent: u8 },
@@ -54,7 +56,7 @@ pub enum UpdateState {
 impl State for UpdateState {
     fn stage(&self) -> Stage {
         match self {
-            UpdateState::NotYet | UpdateState::Never => Stage::Rest,
+            UpdateState::NotYet | UpdateState::Never | UpdateState::Store => Stage::Rest,
             UpdateState::Checking => Stage::Looking,
             UpdateState::Downloading { percent, .. } => Stage::Getting(*percent as f32 / 100.0),
             UpdateState::Current { .. } => Stage::Current,
@@ -86,6 +88,10 @@ impl Updater {
         #[cfg(debug_assertions)]
         if let Ok(end) = std::env::var("LUMEN_UPDATE_PRETEND") {
             tokio::spawn(async move { updater.pretend(&end, &notify).await });
+            return;
+        }
+        if setup::from_store() {
+            *updater.state.lock().unwrap() = UpdateState::Store;
             return;
         }
         if !setup::installed() {
@@ -261,6 +267,16 @@ mod tests {
         *updater.state.lock().unwrap() = ready.clone();
         updater.check_now();
         assert_eq!(updater.state(), ready);
+    }
+
+    #[test]
+    fn store_state_stays_at_rest_and_unpackaged_is_not_store() {
+        assert_eq!(UpdateState::Store.stage(), Stage::Rest);
+        assert!(!setup::from_store());
+        let updater = Updater::new();
+        *updater.state.lock().unwrap() = UpdateState::Store;
+        updater.check_now();
+        assert_eq!(updater.state(), UpdateState::Store);
     }
 
     #[test]
