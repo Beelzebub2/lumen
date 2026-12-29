@@ -2,6 +2,7 @@
 mod budget;
 mod calendar;
 mod db;
+mod delete_account;
 mod github;
 mod hub;
 mod limits;
@@ -30,7 +31,7 @@ use std::{
     collections::HashMap,
     env,
     net::{IpAddr, Ipv6Addr},
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicU64, Ordering::SeqCst}, Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -51,11 +52,16 @@ struct Relay {
     strangers: Arc<Semaphore>,
     /// People looking for GitHub's page with their code.
     sign_ins: Arc<Semaphore>,
+    deletions: Semaphore,
+    deletion_attempts: Visits,
+    deletion_global: Visits,
+    deletion_flow: delete_account::Flow,
     attempts: Visits,
     sign_in_attempts: Visits,
     all_sign_ins: Visits,
     /// Goes up when devices may have been revoked.
     access: watch::Sender<u64>,
+    deletion_epoch: AtomicU64,
 }
 
 /// Counts visits per address in a fixed window.
@@ -145,9 +151,10 @@ fn upgrade(ws: WebSocketUpgrade, state: Shared, headers: HeaderMap, door: Door) 
                 Door::Connect => {
                     // Before the check below, so that a revocation in between isn't missed.
                     let access = state.access.subscribe();
-                    let Some((auth, account)) = admit(&mut ws, &state, ip).await else { return };
+                    let epoch = state.deletion_epoch.load(SeqCst);
+                    let Some((auth, account)) = admit(&mut ws, &state, ip, epoch).await else { return };
                     drop(stranger);
-                    route(ws, state, auth, account, access).await;
+                    route(ws, state, auth, account, access, epoch).await;
                 }
             }
         })
@@ -181,6 +188,22 @@ async fn enroll(mut ws: WebSocket, state: &Relay, ip: IpAddr) {
 /// Shows a code, waits until it was typed on GitHub's page, and enrolls the device. The error is None when the app
 /// went away.
 async fn sign_in(ws: &mut WebSocket, state: &Relay, ip: IpAddr, request: &SignIn) -> Result<String, Option<SignInFailure>> {
+    let epoch = state.deletion_epoch.load(SeqCst);
+    let person = prove_owner(ws, state, ip).await?;
+    if person.days < state.limits.account_days {
+        return Err(Some(SignInFailure::NewAccount));
+    }
+    let partner = {
+        let mut store = state.store.lock().unwrap();
+        if state.deletion_epoch.load(SeqCst) != epoch { return Err(Some(SignInFailure::Busy)); }
+        let account = store.account(person.number);
+        store.sign_in(request, &account, state.limits.saved_pairs)?
+    };
+    state.access.send_modify(|n| *n += 1);
+    Ok(partner)
+}
+
+async fn prove_owner(ws: &mut WebSocket, state: &Relay, ip: IpAddr) -> Result<github::Person, Option<SignInFailure>> {
     let github = state.github.as_ref().ok_or(SignInFailure::CodesOnly)?;
     let _place = state.sign_ins.try_acquire().map_err(|_| SignInFailure::Busy)?;
     if !state.sign_in_attempts.allow(visitor(ip)) || !state.all_sign_ins.allow(IpAddr::from([0, 0, 0, 0])) {
@@ -221,20 +244,10 @@ async fn sign_in(ws: &mut WebSocket, state: &Relay, ip: IpAddr, request: &SignIn
             Err(reason) => return Err(Some(reason)),
         }
     };
-    let person = github.person(token, relay::now()).await?;
-    if person.days < state.limits.account_days {
-        return Err(Some(SignInFailure::NewAccount));
-    }
-    let partner = {
-        let mut store = state.store.lock().unwrap();
-        let account = store.account(person.number);
-        store.sign_in(request, &account, state.limits.saved_pairs)?
-    };
-    state.access.send_modify(|n| *n += 1);
-    Ok(partner)
+    Ok(github.person(token, relay::now()).await?)
 }
 
-async fn admit(ws: &mut WebSocket, state: &Relay, ip: IpAddr) -> Option<(Auth, Option<Account>)> {
+async fn admit(ws: &mut WebSocket, state: &Relay, ip: IpAddr, epoch: u64) -> Option<(Auth, Option<Account>)> {
     let nonce = relay::random();
     ws.send(Message::text(lumen_link::to_hex(&nonce))).await.ok()?;
     let auth = read_request::<Auth>(ws).await.filter(|a| a.valid(&nonce, relay::now()));
@@ -243,7 +256,11 @@ async fn admit(ws: &mut WebSocket, state: &Relay, ip: IpAddr) -> Option<(Auth, O
         return None;
     };
     if auth.forget {
-        let result = state.store.lock().unwrap().forget(&auth);
+        let result = {
+            let mut store = state.store.lock().unwrap();
+            if state.deletion_epoch.load(SeqCst) != epoch { return None; }
+            store.forget(&auth)
+        };
         match result {
             Ok(true) => {
                 state.access.send_modify(|n| *n += 1);
@@ -270,36 +287,32 @@ async fn admit(ws: &mut WebSocket, state: &Relay, ip: IpAddr) -> Option<(Auth, O
     }
 }
 
-async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account>, mut access: watch::Receiver<u64>) {
+async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account>, mut access: watch::Receiver<u64>, epoch: u64) {
     let (mut sink, mut stream) = ws.split();
-    let mut seat = match state.hub.join(&auth, account) {
-        Ok(seat) => seat,
-        Err(why) => {
-            let _ = sink.send(goodbye(why)).await;
-            return;
+    let admitted = (|| {
+        let store = state.store.lock().unwrap();
+        match store.device(&auth) {
+            Ok(Some(bound)) if bound == account => {},
+            Ok(_) => return Err(closed::REVOKED),
+            Err(_) => return Err(closed::PARTNER_LEFT),
         }
+        // A deletion on an unrelated account can force a fresh proof, but
+        // must never send a permanent revocation for an unchanged binding.
+        if state.deletion_epoch.load(SeqCst) != epoch { return Err(closed::PARTNER_LEFT); }
+        let seat = state.hub.join(&auth, account)?;
+        let meter = account.as_ref().map(|account| state.usage.account(&store, account, relay::now()))
+            .transpose().map_err(|_| closed::PARTNER_LEFT)?;
+        match store.record_admission(&auth, account) {
+            Ok(true) => {},
+            Ok(false) => return Err(closed::REVOKED),
+            Err(_) => return Err(closed::PARTNER_LEFT),
+        }
+        Ok((seat, meter))
+    })();
+    let (mut seat, meter) = match admitted {
+        Ok(ready) => ready,
+        Err(why) => { let _ = sink.send(goodbye(why)).await; return; }
     };
-    let meter = match &account {
-        Some(account) => {
-            let store = state.store.lock().unwrap();
-            match state.usage.account(&store, account, relay::now()) {
-                Ok(meter) => Some(meter),
-                Err(_) => return,
-            }
-        }
-        None => None,
-    };
-    // A refused seat or an unavailable meter is not activity. Recheck the admitted binding
-    // in the activity update, since Forget or re-enrollment may have won the race.
-    let recorded = state.store.lock().unwrap().record_admission(&auth, account);
-    match recorded {
-        Ok(true) => {}
-        Ok(false) => {
-            let _ = sink.send(goodbye(closed::REVOKED)).await;
-            return;
-        }
-        Err(_) => return,
-    }
     let spent = || state.usage.server.spent() || meter.as_ref().is_some_and(|meter| meter.spent());
     let (mut stop, ended) = (seat.stopped(), seat.stopped());
     let idle = Duration::from_secs(130);
@@ -338,12 +351,11 @@ async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account
                     sleep(wait).await;
                 }
                 let Message::Binary(data) = &frame else { continue };
+                if meter.as_ref().is_some_and(|meter| !meter.active()) { break; }
                 // In and out again.
                 let carried = 2 * size as u64;
+                if meter.as_ref().is_some_and(|meter| !meter.add(carried)) { break; }
                 state.usage.server.add(carried);
-                if let Some(meter) = &meter {
-                    meter.add(carried);
-                }
                 // Never remove a sealed frame then forward a later counter. Shed a
                 // stalled audio stream immediately and negotiate fresh keys on retry.
                 let audio = handshake == 0 && data[0] == lumen_link::message::OPUS;
@@ -364,6 +376,7 @@ async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account
         };
         let send = async {
             while let Some((frame, _slot, _bytes)) = seat.queue.recv().await {
+                if meter.as_ref().is_some_and(|meter| !meter.active()) { break; }
                 if !matches!(timeout(Duration::from_secs(5), sink.send(frame)).await, Ok(Ok(()))) {
                     break;
                 }
@@ -405,13 +418,16 @@ async fn housekeeping(state: Shared) {
     let mut turn = 0u32;
     loop {
         sleep(Duration::from_secs(1)).await;
+        turn += 1;
+        if turn % 30 == 0 {
+            state.deletion_flow.purge_expired();
+        }
         let store = state.store.lock().unwrap();
         if let Ok(now) = store.version() {
             if version.replace(now).is_some_and(|before| before != now) {
                 state.access.send_modify(|n| *n += 1);
             }
         }
-        turn += 1;
         if turn % 30 == 0 {
             let _ = state.usage.save(&store, relay::now());
         }
@@ -498,13 +514,22 @@ async fn serve(store: Store) -> Result<(), Box<dyn std::error::Error>> {
         attempts: Visits::new(1, 60),
         sign_in_attempts: Visits::new(10, 3),
         all_sign_ins: Visits::new(60, SIGN_INS_PER_HOUR),
+        deletions: Semaphore::new(SIGN_INS),
+        deletion_attempts: Visits::new(10, 4),
+        deletion_global: Visits::new(60, SIGN_INS_PER_HOUR),
+        deletion_flow: delete_account::Flow::new(match github::WebAuth::new(var) {
+            Ok(provider) => provider,
+            Err(_) => { eprintln!("Account deletion disabled: invalid dedicated OAuth configuration"); None }
+        }),
         access: watch::channel(0).0,
+        deletion_epoch: AtomicU64::new(0),
     });
     let door = |door| get(move |ws, State(state), headers| async move { upgrade(ws, state, headers, door) });
     let app = Router::new()
         .route("/v1/enroll", door(Door::Enroll))
         .route("/v1/signin", door(Door::SignIn))
         .route("/v1/connect", door(Door::Connect))
+        .merge(delete_account::routes())
         .with_state(state.clone());
     let watched = state.clone();
     let metrics = Router::new().route("/health", get(|| async { "ok" })).route(

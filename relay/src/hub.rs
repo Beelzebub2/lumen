@@ -87,6 +87,17 @@ impl Hub {
         (count(Role::Phone), count(Role::Pc))
     }
 
+    /// Revoke this owner's current rooms and release their capacity; unrelated
+    /// rooms keep running. Call only under the relay store's admission lock.
+    pub fn close_owner(&self, owner: Account) {
+        let mut rooms = self.rooms.lock().unwrap();
+        let owned: Vec<_> = rooms.iter().filter(|(_, room)| room.account == Some(owner))
+            .map(|(mailbox, _)| mailbox.clone()).collect();
+        for mailbox in owned {
+            if let Some(room) = rooms.remove(&mailbox) { room.close(closed::REVOKED); }
+        }
+    }
+
     pub fn join(self: &Arc<Self>, auth: &Auth, account: Option<Account>) -> Result<Seat, u16> {
         let mut rooms = self.rooms.lock().unwrap();
         // A network change can leave a half-open TCP connection behind. Authentication

@@ -576,6 +576,9 @@ fn about(ui: &mut Ui, page: &Page, nav: &Nav, view: &View, action: &mut Option<A
         *action = Some(Action::PrivacyPolicy);
     }
     card.icon(&icons::CHECK, false).text(ui, "Open source", "Free software under the GPL-3.0 license.");
+    if card.button(ui, "delete-remote-account", "Delete Remote Link account", "Delete your account and its pairs from the official relay. A limited consumed-quota marker remains until the UTC monthly reset to prevent abuse. Opens a request page in your browser.", "Open", true) {
+        *action = Some(Action::DeleteRemoteAccount);
+    }
     card.end(ui);
 }
 

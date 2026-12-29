@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0e10">
+  <title>Delete your Remote Link account | PhoneDeskSync</title>
+  <link rel="canonical" href="https://phonedesksync.rrmtools.uk/delete-account/">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="delete.css">
+</head>
+<body>
+  <main class="deletion">
+    <a href="../">PhoneDeskSync</a>
+    <h1>Delete your Remote Link account</h1>
+    <p>Use this page to remove your account data from the official PhoneDeskSync Remote Link server. You do not need the app installed.</p>
+    <p>This disconnects all of this account’s Remote Link pairs, removes their server enrollment records and invitations, and deletes its linked individual usage records, including historical monthly totals. A limited current-month anti-abuse quota marker is retained as described below. The local app, local Wi-Fi pairs, and files saved on your own devices are not deleted. If you use your own relay, contact its operator.</p>
+    <p>The process signs you in to GitHub to verify account ownership. It does not delete your GitHub account. GitHub may record your authorization of the separate identity-verification app; you can revoke that authorization in GitHub settings. PhoneDeskSync does not receive your GitHub password. Confirmation is required after sign-in. The relay uses a secure, short-lived browser cookie to keep your verification in the same browser and shows your verified GitHub login before confirmation. Verification and confirmation sessions each expire after 10 minutes; remaining expired session data is removed from relay memory during its next routine cleanup (normally every 30 seconds).</p>
+    <p>To prevent repeatedly deleting and re-registering an account to bypass the monthly service quota, the relay retains only a month-specific keyed pseudonymous quota marker, the UTC calendar month and the consumed allowance capped at that month’s limit. It does not contain the account ID, pair, device, mailbox, profile, or historical totals. Re-registering during the same month does not restore already consumed allowance. The marker expires at the next UTC calendar month and is removed by the next successful periodic housekeeping pass (normally every 30 seconds) while the relay is operating, or at next startup if offline.</p>
+    <p>Previously forgotten pairs retain random public keys and mailbox identifiers, not their account association, to prevent stale pairing requests; these records have no automatic expiry. If the relay has permanently blocked an account for abuse, it retains only the keyed account hash needed to uphold that block. Aggregate anonymous service usage is not affected. These records cannot be used to connect to your devices after deletion.</p>
+    <p><a href="https://relay.lumen.rrmtools.uk/v1/delete-account/start" rel="nofollow">Verify account ownership and request deletion</a></p>
+    <p>Need private help with this request? Email <a href="mailto:support.phonedesksync@rrmtools.uk">support.phonedesksync@rrmtools.uk</a>. Do not send passwords, PINs, keys or sign-in codes. Account ownership must still be verified before deletion.</p>
+    <p><a href="../privacy/">Privacy policy</a> · <a href="../">Return to PhoneDeskSync</a></p>
+  </main>
+</body>
+</html>

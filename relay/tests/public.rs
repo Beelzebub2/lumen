@@ -84,6 +84,8 @@ impl Server {
             .env("LUMEN_GITHUB_CLIENT_ID", "test-client")
             .env("LUMEN_GITHUB_WEB", &github)
             .env("LUMEN_GITHUB_API", &github)
+            .env_remove("LUMEN_DELETE_GITHUB_CLIENT_ID")
+            .env_remove("LUMEN_DELETE_GITHUB_CLIENT_SECRET")
             .envs(settings.iter().copied())
             .stderr(log.try_clone().unwrap())
             .stdout(log)
@@ -332,4 +334,131 @@ async fn a_relay_without_a_way_for_video_offers_none() {
     let server = Server::start(&[]).await;
     let (pc, phone) = server.pair().await.connect().await;
     assert!(pc.door.is_none() && phone.door.is_none());
+}
+
+#[tokio::test]
+async fn verified_deletion_disconnects_only_its_owner_and_invalidates_invitations() {
+    let server = Server::start(&[("LUMEN_DELETE_GITHUB_CLIENT_ID", "test-delete-client"),
+        ("LUMEN_DELETE_GITHUB_CLIENT_SECRET", "test-only-secret")]).await;
+    let own = server.pair().await;
+    let waiting_key = random();
+    let (_waiting_pc, pending) = server.sign_in(Role::Pc, &waiting_key).await.unwrap();
+    server.script.lock().unwrap().account = 2;
+    let unrelated = server.pair().await;
+    let (mut owner_pc, mut owner_phone) = own.connect().await;
+    let (mut other_pc, mut other_phone) = unrelated.connect().await;
+    server.script.lock().unwrap().account = 1;
+    let base = format!("{}/v1/delete-account", server.url);
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let start = || async {
+        let response = client.get(format!("{base}/start")).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::SEE_OTHER);
+        let set_cookie = response.headers()["set-cookie"].to_str().unwrap();
+        assert!(set_cookie.contains("Secure; HttpOnly; SameSite=Lax; Path=/"));
+        let cookie = set_cookie.split(';').next().unwrap().to_string();
+        let redirect = reqwest::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+        let param = |name| redirect.query_pairs().find(|(k, _)| k == name).unwrap().1.into_owned();
+        assert_eq!(param("client_id"), "test-delete-client");
+        assert_eq!(param("code_challenge_method"), "S256");
+        assert_eq!(param("redirect_uri"), "https://relay.lumen.rrmtools.uk/v1/delete-account/callback");
+        let challenge = param("code_challenge");
+        assert_eq!(challenge.len(), 43);
+        (cookie, param("state"), challenge)
+    };
+    // Wrong state must consume no provider auth and no account data.
+    let (cookie, _, _) = start().await;
+    let before = server.script.lock().unwrap().asked.len();
+    let wrong = client.get(format!("{base}/callback?code=pretend&state=bad")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(wrong.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(server.script.lock().unwrap().asked.len(), before);
+    let (cookie, state, challenge) = start().await;
+    let callback = client.get(format!("{base}/callback?code=pretend&state={state}")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(callback.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(callback.headers()["location"], "/v1/delete-account/confirm");
+    let new_cookie = callback.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    assert_ne!(new_cookie, cookie);
+    let replay = client.get(format!("{base}/callback?code=pretend&state={state}")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(replay.status(), reqwest::StatusCode::FORBIDDEN);
+    let body = server.script.lock().unwrap().asked.last().unwrap().clone();
+    let form: std::collections::HashMap<_, _> = reqwest::Url::parse(&format!("https://example.invalid/?{body}")).unwrap().query_pairs().into_owned().collect();
+    assert_eq!(form["client_id"], "test-delete-client");
+    assert_eq!(form["client_secret"], "test-only-secret");
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+    assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())), challenge);
+    let review = client.get(format!("{base}/confirm")).header("cookie", &new_cookie).send().await.unwrap();
+    assert!(review.status().is_success());
+    let html = review.text().await.unwrap();
+    assert!(html.contains("secret-login"));
+    let csrf = html.split_once("name=csrf value='").unwrap().1.split_once("'").unwrap().0.to_string();
+    let clip = |text| Message::Clip(Clip::text(text, false));
+    pass(&mut owner_pc, &mut owner_phone, &clip("verified but not deleted")).await;
+    let send = |origin: &str, cookie: &str| client.post(format!("{base}/confirm")).header("cookie", cookie).header("origin", origin)
+        .form(&[("csrf", csrf.as_str()), ("decision", "delete")]);
+    assert_eq!(send("https://unrelated.invalid", &new_cookie).send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(send("https://relay.lumen.rrmtools.uk", &cookie).send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    // Start authenticating the unrelated PC before deletion. Complete the old
+    // proof afterward: it must get a transient retry, not permanent revocation
+    // or a new hub seat that tears down the existing unrelated pair.
+    let ws_url = format!("{}/v1/connect", server.url.replacen("http", "ws", 1));
+    let (mut delayed, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    let Frame::Text(nonce) = delayed.next().await.unwrap().unwrap() else { panic!("expected challenge") };
+    let nonce = lumen_link::from_hex::<32>(&nonce).unwrap();
+    let fixture = serde_json::to_value(&unrelated.pc).unwrap();
+    let seed: [u8; 32] = serde_json::from_value(fixture["seed"].clone()).unwrap();
+    let stale = lumen_link::relay::Auth::sign(&seed, &nonce, Role::Pc, unrelated.pc.mailbox.clone(), false);
+    let deleted = send("https://relay.lumen.rrmtools.uk", &new_cookie).send().await.unwrap();
+    assert_eq!(deleted.status(), reqwest::StatusCode::OK);
+    assert!(deleted.text().await.unwrap().contains("Account data deleted"));
+    assert_eq!(send("https://relay.lumen.rrmtools.uk", &new_cookie).send().await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    delayed.send(Frame::text(serde_json::to_string(&stale).unwrap())).await.unwrap();
+    let Frame::Close(Some(reason)) = timeout(Duration::from_secs(5), delayed.next()).await.unwrap().unwrap().unwrap()
+        else { panic!("stale admission was not rejected") };
+    assert_eq!(u16::from(reason.code), closed::PARTNER_LEFT);
+    assert_eq!(closed_with(&mut owner_pc).await, closed::REVOKED);
+    assert!(matches!(closed_with(&mut owner_phone).await, closed::REVOKED | closed::PARTNER_LEFT));
+    assert!(Device::enroll(&server.url, &pending, Role::Phone, &waiting_key).await.is_err());
+    assert!(own.pc.connect(Role::Pc, &own.key).await.is_err());
+    pass(&mut other_pc, &mut other_phone, &clip("unrelated pair still linked")).await;
+    assert_eq!(server.cli(&["list"]).lines().count(), 2);
+}
+
+#[tokio::test]
+async fn deletion_is_unavailable_without_a_dedicated_oauth_client() {
+    let server = Server::start(&[]).await;
+    let response = reqwest::get(format!("{}/v1/delete-account/start", server.url)).await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn deleting_and_reenrolling_cannot_reset_the_consumed_monthly_allowance() {
+    let server = Server::start(&[("LUMEN_DELETE_GITHUB_CLIENT_ID", "test-delete-client"),
+        ("LUMEN_DELETE_GITHUB_CLIENT_SECRET", "test-only-secret"), ("LUMEN_ACCOUNT_BYTES_PER_MONTH", "1000")]).await;
+    let (mut pc, mut phone) = server.pair().await.connect().await;
+    assert!(!pc.limited && !phone.limited);
+    pass(&mut pc, &mut phone, &Message::Clip(Clip::text("x".repeat(1000), false))).await;
+
+    let base = format!("{}/v1/delete-account", server.url);
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let start = client.get(format!("{base}/start")).send().await.unwrap();
+    assert_eq!(start.status(), reqwest::StatusCode::SEE_OTHER);
+    let cookie = start.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let redirect = reqwest::Url::parse(start.headers()["location"].to_str().unwrap()).unwrap();
+    let state = redirect.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    let callback = client.get(format!("{base}/callback?code=pretend&state={state}")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(callback.status(), reqwest::StatusCode::SEE_OTHER);
+    let verified = callback.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let review = client.get(format!("{base}/confirm")).header("cookie", &verified).send().await.unwrap().text().await.unwrap();
+    let csrf = review.split_once("name=csrf value='").unwrap().1.split_once("'").unwrap().0;
+    let deleted = client.post(format!("{base}/confirm")).header("cookie", &verified).header("origin", "https://relay.lumen.rrmtools.uk")
+        .form(&[("csrf", csrf), ("decision", "delete")]).send().await.unwrap();
+    assert_eq!(deleted.status(), reqwest::StatusCode::OK);
+    assert_eq!(closed_with(&mut pc).await, closed::REVOKED);
+    assert!(matches!(closed_with(&mut phone).await, closed::REVOKED | closed::PARTNER_LEFT));
+    let (mut new_pc, mut new_phone) = server.pair().await.connect().await;
+    assert!(new_pc.limited && new_phone.limited, "same authenticated identity keeps its consumed allowance");
+    pass(&mut new_pc, &mut new_phone, &Message::Ping).await;
+    server.script.lock().unwrap().account = 2;
+    let (other_pc, other_phone) = server.pair().await.connect().await;
+    assert!(!other_pc.limited && !other_phone.limited, "quota exception does not affect a different owner");
 }

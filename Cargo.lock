@@ -3459,6 +3459,7 @@ name = "lumen-relay"
 version = "1.4.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "hmac 0.13.0",
  "lumen-link",
