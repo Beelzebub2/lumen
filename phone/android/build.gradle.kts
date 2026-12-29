@@ -1,3 +1,5 @@
+import com.android.build.api.variant.HasHostTestsBuilder
+import com.android.build.api.variant.HostTestBuilder
 import java.util.Properties
 
 // Lumen for Android: a few Java classes Android needs by name, and libLumen.so, the Rust library (../, the
@@ -81,7 +83,8 @@ android {
 // AGP 9 creates host tests only for debug by default. Also run the Play-only
 // disclosure and consent tests, without changing either GitHub build type.
 androidComponents.beforeVariants(androidComponents.selector().withBuildType("play")) { variant ->
-    variant.enableUnitTest = true
+    val hostTests = (variant as HasHostTestsBuilder).hostTests
+    hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
 }
 
 // Local unsigned QA inherits the source's version code. Never reserve a high code implicitly:
