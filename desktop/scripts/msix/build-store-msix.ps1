@@ -9,7 +9,7 @@ param(
     [string]$Publisher,
     [Parameter(Mandatory = $true)]
     [string]$PublisherDisplayName,
-    [string]$Version = "1.15.0.0",
+    [string]$Version = "1.16.0.0",
     [string]$DisplayName = "PhoneDeskSync",
     [string]$IconSvg = "",
     [string]$BannerSvg = "",

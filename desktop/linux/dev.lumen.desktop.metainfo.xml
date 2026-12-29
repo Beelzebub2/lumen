@@ -23,7 +23,7 @@
     <p>The phone needs the PhoneDeskSync app for Android. On the same network the devices talk directly, without an account. Optional Remote Link uses a relay when you are away from home.</p>
   </description>
   <launchable type="desktop-id">dev.lumen.desktop.desktop</launchable>
-  <url type="homepage">https://lumen.rrmtools.uk</url>
+  <url type="homepage">https://phonedesksync.rrmtools.uk</url>
   <url type="bugtracker">https://github.com/Beelzebub2/phonedesksync/issues</url>
   <url type="vcs-browser">https://github.com/Beelzebub2/phonedesksync</url>
   <provides>

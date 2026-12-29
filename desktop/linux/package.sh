@@ -52,7 +52,7 @@ Package: $name
 Version: $version
 Architecture: amd64
 Maintainer: Beelzebub <65181309+Beelzebub2@users.noreply.github.com>
-Homepage: https://lumen.rrmtools.uk
+Homepage: https://phonedesksync.rrmtools.uk
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$files" | cut -f 1)
@@ -70,7 +70,7 @@ Version: $version
 Release: 1
 Summary: $summary
 License: GPL-3.0-only
-URL: https://lumen.rrmtools.uk
+URL: https://phonedesksync.rrmtools.uk
 Requires: libglvnd-egl
 Requires: libglvnd-gles
 Requires: libwayland-client
@@ -124,7 +124,7 @@ pkgver=$version
 pkgrel=1
 pkgdesc="$summary"
 arch=(x86_64)
-url=https://lumen.rrmtools.uk
+url=https://phonedesksync.rrmtools.uk
 license=(GPL-3.0-only)
 depends=(
   glibc libgcc glib2 openssl-3 alsa-lib libpipewire

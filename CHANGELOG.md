@@ -4,6 +4,38 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-29
+
+**Update both apps over your existing installation.** The app and package identities, saved pairs and existing download filenames remain unchanged. Version 1.15.0 and later can follow the planned repository rename. If an older app cannot find updates, download the [official update](https://github.com/Beelzebub2/lumen/releases/latest) manually and install it over the old version.
+
+### Added
+
+- Optional Windows File Explorer integration. Enable **Show your phones in File Explorer** in the desktop app's settings to browse linked phones from the sidebar, open files on demand and copy files to the phone. Phone placeholders cannot be deleted or renamed locally. Thumbnail, saved-search and status UI integration is included; some Explorer extensions require Windows package identity.
+- Selectable text extracted from photos with Windows' on-device OCR. This feature is Windows-only and uses the local operating system rather than an online OCR service.
+- A trackpad mode for controlling the PC from the phone, with scrolling and pointer movement.
+
+### Changed
+
+- The PC's screen and its controls on the phone have lower-overhead input, capture, encoding and playback paths, with smoother scrolling and reconnect behavior.
+- Reworked icons and branding throughout the apps; Android's adaptive and monochrome icons have vector artwork.
+- Windows MSIX packaging support for Store submission, with package-aware startup and update handling. This release's normal GitHub downloads still use the existing installer and package filenames; it does not announce a Microsoft Store listing.
+- Updated the website source to the original PhoneDeskSync SVG artwork and the phonedesksync.rrmtools.uk hostname.
+
+### Fixed
+
+- Suppress unchanged unread-chat notification re-posts, improve colour emoji rendering and retain notification pictures and avatars in the feed and tray.
+- Explorer filenames with multibyte characters no longer interrupt browsing. If a phone returns an invalid upload name or the local destination is occupied, the local copy is retained without overwriting another file.
+- Keep Windows' WinRT initialization available for the components that use it, fixing a native lifetime issue.
+
+### Security
+
+- Forgetting or re-pairing a saved PC now revokes that pairing's existing local screen, sound and control sessions without disconnecting unrelated PCs.
+- Local data sessions are also bound to the current saved pairing. Revocation stops queued data work and prevents a revoked upload from finalizing.
+- Bound the phone's connection admission and pre-authentication request sizes to protect legitimate connections.
+- Hide the phone's discovery metadata when both Link and screen sharing are off.
+- Remote Link server source: forgetting a pair now invalidates its outstanding partner invites.
+- Remote Link server source: rejected connections cannot restore a forgotten device's last-used date. The relay fixes require a separate server update, not merely installation of the apps.
+
 ## [1.15.0] - 2026-12-28
 
 **Update the phone app and desktop app before the GitHub repository changes its name.** Install this version over Lumen rather than uninstalling it. It keeps the existing app and package identities, settings and saved pairs. The download filenames still say Lumen so older releases can find this update. If you miss this update before the repository moves, an older app may fail to find new releases automatically; in that case, download and install the official update over your existing installation.
@@ -275,7 +307,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/Beelzebub2/lumen/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/Beelzebub2/lumen/compare/v1.12.0...v1.13.0

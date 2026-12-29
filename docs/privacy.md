@@ -69,7 +69,7 @@ You can [run your own server](remote-link.md#run-your-own).
 
 ## The website
 
-`lumen.rrmtools.uk` sets no cookies, and loads nothing from others but the list of releases, which your browser gets from GitHub. Its own server keeps no access log. Cloudflare carries it, and sees your IP address as any host does.
+`phonedesksync.rrmtools.uk` sets no cookies, and loads nothing from others but the list of releases, which your browser gets from GitHub. Its own server keeps no access log. Cloudflare carries it, and sees your IP address as any host does.
 
 ## Tell us about a mistake
 
