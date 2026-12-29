@@ -65,14 +65,14 @@ fn open(core: &'static Core, pc: String, screen: Option<String>) {
         Some((relay, door)) => Where::Away(relay, door),
         None => Where::Here(core.addresses().into_iter().map(IpAddr::V4).collect()),
     };
-    let link = linked.link;
+    let pc_for_stands = pc.clone();
     core.runtime.spawn(async move {
         let say = |mut data: Value| {
             data["session"] = json!(session);
             let _ = core.link_out.send(Out { to: Some(pc.clone()), ..Out::new(Message::Desktop { data }) });
         };
-        // The picture's connection belongs to the link its two ends were agreed on in.
-        let stands = || core.state().linked.iter().any(|linked| linked.link == link);
+        // Follow the PC's screen capability rather than a single ephemeral WebSocket link ID.
+        let stands = || core.state().linked.iter().any(|linked| linked.pc == pc_for_stands && linked.screen);
         let why = look(place, screen, say, hears, asked, stands, |news| tell(session, news)).await;
         log::info!("The PC's screen closed: {why}");
         change(session, |state| if state.state != "over" { (state.state, state.why) = ("over", why) });
@@ -114,6 +114,9 @@ fn tell(session: u64, news: News) {
         News::Shows(screen) => change(session, |state| state.screen = screen),
         News::Live => change(session, |state| state.state = "live"),
         News::Picture(data, whole) => picture(session, data, whole),
+        News::Keyboard(show) => {
+            jvm::call("deskKeyboard", "(Z)V", &[JValue::Bool(show.into())]);
+        }
     }
 }
 
@@ -180,6 +183,11 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_deskSurface(env: JNIEnv, _cl
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_deskPoint(_env: JNIEnv, _class: JClass, x: f32, y: f32) {
     ask(Ask::Touch(Remote::At { x, y }));
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_deskMove(_env: JNIEnv, _class: JClass, dx: f32, dy: f32) {
+    ask(Ask::Touch(Remote::Move { dx, dy }));
 }
 
 #[no_mangle]

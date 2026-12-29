@@ -17,7 +17,7 @@ import dev.lumen.screencast.R;
 final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
 
     /** One notch of the wheel moves a page on the PC by about this many of its pixels. */
-    private static final float PIXELS_A_NOTCH = 100;
+    private static final float PIXELS_A_NOTCH = 72;
 
     private final Zoom zoom = new Zoom();
     private final SurfaceView picture;
@@ -60,6 +60,10 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
 
     void release() {
         fingers.release();
+    }
+
+    void setTrackpad(boolean on) {
+        fingers.setTrackpad(on);
     }
 
     /** The keyboard covers this much from below: what was touched last stays in sight. */
@@ -119,19 +123,36 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
     }
 
     /** Lies over the picture, reads the fingers on it, and is what the phone's keyboard writes into. */
-    private final class Fingers extends TypingView implements TouchGestures.Screen {
+    private final class Fingers extends TypingView implements TouchGestures.Screen, TrackpadGestures.Pad {
 
         private final float density = getResources().getDisplayMetrics().density;
         private final TouchGestures touch = new TouchGestures(this, 8);
+        private final TrackpadGestures pad = new TrackpadGestures(this, 8);
         private final PcKeys keys;
-        private final Runnable rest = () -> touch.rested(SystemClock.uptimeMillis());
+        private boolean trackpad;
+        private final Runnable rest = () -> {
+            long now = SystemClock.uptimeMillis();
+            if (trackpad) {
+                pad.rested(now);
+            } else {
+                touch.rested(now);
+            }
+        };
         /** Where on the PC's screen the finger was last. */
         private float lastX = 0.5f;
         private float lastY = 0.5f;
         private boolean moved;
+        private float moveX;
+        private float moveY;
         private float scrollX;
         private float scrollY;
         private boolean waiting;
+        private float flingVx;
+        private float flingVy;
+        private long lastScrollMs;
+        private long lastFlingNs;
+        private boolean flinging;
+        private final Choreographer.FrameCallback flingStep = this::stepFling;
 
         Fingers(Context context, PcKeys keys) {
             super(context, keys);
@@ -139,20 +160,69 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             setContentDescription(context.getString(R.string.desk_picture));
         }
 
+        void setTrackpad(boolean on) {
+            if (trackpad == on) return;
+            stopFling();
+            release();
+            trackpad = on;
+        }
+
+        private void stopFling() {
+            if (flinging) {
+                Choreographer.getInstance().removeFrameCallback(flingStep);
+                flinging = false;
+            }
+            flingVx = flingVy = 0;
+        }
+
+        private void maybeStartFling() {
+            long age = SystemClock.uptimeMillis() - lastScrollMs;
+            if (age <= 80 && Math.hypot(flingVx, flingVy) > 1.5) {
+                flinging = true;
+                lastFlingNs = System.nanoTime();
+                Choreographer.getInstance().postFrameCallback(flingStep);
+            } else {
+                flingVx = flingVy = 0;
+            }
+        }
+
+        private void stepFling(long frameNs) {
+            if (!flinging) return;
+            float dt = Math.max(0.001f, Math.min(0.050f, (frameNs - lastFlingNs) / 1_000_000_000f));
+            lastFlingNs = frameNs;
+            double speed = Math.hypot(flingVx, flingVy);
+            if (speed < 0.4) {
+                stopFling();
+                return;
+            }
+            scrollX += flingVx * dt;
+            scrollY += flingVy * dt;
+            soon();
+            float decay = (float) Math.exp(-dt / 0.14);
+            flingVx *= decay;
+            flingVy *= decay;
+            Choreographer.getInstance().postFrameCallback(flingStep);
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             long now = event.getEventTime();
+            if (trackpad) {
+                return onTrackpadTouch(event, now);
+            }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     // Beside the picture there is nothing to touch.
                     if (!on(event.getX(), event.getY())) return false;
+                    stopFling();
                     requestUnbufferedDispatch(event);
                     touch.down(event.getX() / density, event.getY() / density, now);
                     removeCallbacks(rest);
                     postDelayed(rest, TouchGestures.HOLD_MS + 5);
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
+                    stopFling();
                     removeCallbacks(rest);
                     two(event, true);
                     break;
@@ -170,6 +240,7 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
                 case MotionEvent.ACTION_UP:
                     removeCallbacks(rest);
                     touch.up(now);
+                    maybeStartFling();
                     break;
                 case MotionEvent.ACTION_CANCEL:
                     release();
@@ -177,6 +248,74 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
                 default:
             }
             return true;
+        }
+
+        private boolean onTrackpadTouch(MotionEvent event, long now) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    stopFling();
+                    requestUnbufferedDispatch(event);
+                    pad.down(event.getX() / density, event.getY() / density, now);
+                    removeCallbacks(rest);
+                    postDelayed(rest, TrackpadGestures.HOLD_MS + 5);
+                    break;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    stopFling();
+                    removeCallbacks(rest);
+                    multi(event, -1, true, now);
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    multi(event, event.getActionIndex(), true, now);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (event.getPointerCount() > 1) removeCallbacks(rest);
+                    multi(event, -1, false, now);
+                    break;
+                case MotionEvent.ACTION_UP:
+                    removeCallbacks(rest);
+                    pad.up(now);
+                    maybeStartFling();
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    release();
+                    break;
+                default:
+            }
+            return true;
+        }
+
+        private void multi(MotionEvent event, int without, boolean changed, long now) {
+            float x = 0;
+            float y = 0;
+            float firstX = 0;
+            float firstY = 0;
+            float secondX = 0;
+            float secondY = 0;
+            int count = 0;
+            for (int finger = 0; finger < event.getPointerCount(); finger++) {
+                if (finger == without) continue;
+                float fx = event.getX(finger) / density;
+                float fy = event.getY(finger) / density;
+                if (count == 0) {
+                    firstX = fx;
+                    firstY = fy;
+                } else if (count == 1) {
+                    secondX = fx;
+                    secondY = fy;
+                }
+                x += fx;
+                y += fy;
+                count++;
+            }
+            if (count == 0) return;
+            x /= count;
+            y /= count;
+            float apart = count >= 2 ? (float) Math.hypot(secondX - firstX, secondY - firstY) : 0;
+            if (changed) {
+                pad.fingers(count, x, y, apart);
+            } else {
+                pad.move(x, y, apart, now);
+            }
         }
 
         /** The first two fingers there are, without one that goes up. */
@@ -201,8 +340,10 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         }
 
         void release() {
+            stopFling();
             removeCallbacks(rest);
             touch.cancel();
+            pad.cancel();
             flush();
         }
 
@@ -216,8 +357,10 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         private void flush() {
             waiting = false;
             if (moved) Bridge.deskPoint(lastX, lastY);
+            if (moveX != 0 || moveY != 0) Bridge.deskMove(moveX, moveY);
             if (scrollX != 0 || scrollY != 0) Bridge.deskScroll(scrollX, scrollY);
             moved = false;
+            moveX = moveY = 0;
             scrollX = scrollY = 0;
         }
 
@@ -226,6 +369,13 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             lastX = Math.max(0, Math.min(1, zoom.x(x * density)));
             lastY = Math.max(0, Math.min(1, zoom.y(y * density)));
             moved = true;
+            soon();
+        }
+
+        @Override
+        public void move(float dx, float dy) {
+            moveX += dx;
+            moveY += dy;
             soon();
         }
 
@@ -239,6 +389,11 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         public void scroll(float dx, float dy) {
             // The pointer is where it scrolls before the wheel turns.
             if (moved) flush();
+            long now = SystemClock.uptimeMillis();
+            float dt = Math.max(0.008f, Math.min(0.080f, (now - lastScrollMs) / 1000f));
+            lastScrollMs = now;
+            flingVx = flingVx * 0.45f + (dx / dt) * 0.55f;
+            flingVy = flingVy * 0.45f + (dy / dt) * 0.55f;
             scrollX += dx;
             scrollY += dy;
             soon();

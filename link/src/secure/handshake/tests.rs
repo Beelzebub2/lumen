@@ -40,7 +40,7 @@ fn both_sides_read_each_other() {
     assert!(pc.is_fresh() && phone.is_fresh());
     let clip = Message::Clip(Clip::text("hello from the PC", false));
     assert_eq!(phone.open(&pc.seal(&clip)).unwrap(), clip);
-    let status = Message::Status(Status { battery: Some(64), charging: false, dnd: true });
+    let status = Message::Status(Status { battery: Some(64), charging: false, dnd: true, ..Status::default() });
     assert_eq!(pc.open(&phone.seal(&status)).unwrap(), status);
     assert_eq!(pc.open(&phone.seal(&Message::Ping)).unwrap(), Message::Ping);
 }

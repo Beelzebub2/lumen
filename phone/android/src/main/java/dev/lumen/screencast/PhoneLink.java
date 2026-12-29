@@ -25,9 +25,11 @@ import android.net.nsd.NsdServiceInfo;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.StatFs;
 import android.os.SystemClock;
 import android.util.Log;
 import android.widget.Toast;
@@ -187,7 +189,16 @@ public final class PhoneLink {
         boolean charging = battery.isCharging();
         int filter = context.getSystemService(NotificationManager.class).getCurrentInterruptionFilter();
         boolean dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
-        Bridge.status(level, charging, dnd);
+        long used = -1L;
+        long total = -1L;
+        try {
+            StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getPath());
+            total = stat.getTotalBytes();
+            long avail = stat.getAvailableBytes();
+            used = Math.max(0L, total - avail);
+        } catch (RuntimeException ignored) {
+        }
+        Bridge.status(level, charging, dnd, used, total);
     }
 
     /** Puts text on the clipboard, from the PC called `pc` unless that is null. */

@@ -14,6 +14,7 @@ sound = ["dep:unsafe-libopus"]
 [dependencies]
 log = "0.4"
 egui = "0.38"
+epaint = { version = "0.38", default-features = false, features = ["color_fonts"] }
 png = "0.18"
 unsafe-libopus = { version = "0.2", optional = true }
 

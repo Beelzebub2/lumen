@@ -164,18 +164,80 @@ fn heading(text: &str, size: f32, color: Color32) -> LayoutJob {
 /// Geist, as shipped with the phone app (SIL Open Font License).
 const GEIST: &[u8] = include_bytes!("../../assets/geist.ttf");
 
+/// System fallback fonts for emoji and symbols Geist lacks, read once per process so every window shares them.
+fn fallback_fonts() -> &'static [(String, Arc<FontData>)] {
+    static LOADED: std::sync::OnceLock<Vec<(String, Arc<FontData>)>> = std::sync::OnceLock::new();
+    LOADED.get_or_init(load_fallback_fonts)
+}
+
+#[cfg(windows)]
+fn load_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
+    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let dir = root.join("Fonts");
+    // Emoji comes before symbols so emoji-capable codepoints like U+26A0 render in colour.
+    [("system-emoji", "seguiemj.ttf"), ("system-symbols", "seguisym.ttf"), ("system-ui", "segoeui.ttf")]
+        .into_iter()
+        .filter_map(|(name, file)| Some((name.to_string(), Arc::new(FontData::from_owned(std::fs::read(dir.join(file)).ok()?)))))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn load_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
+    let slots = [
+        (
+            "system-emoji",
+            &[
+                "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+                "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+                "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+            ][..],
+        ),
+        (
+            "system-symbols",
+            &[
+                "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+            ][..],
+        ),
+        (
+            "system-ui",
+            &["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"][..],
+        ),
+    ];
+    slots
+        .into_iter()
+        .filter_map(|(name, paths)| {
+            let bytes = paths.iter().find_map(|path| std::fs::read(path).ok())?;
+            Some((name.to_string(), Arc::new(FontData::from_owned(bytes))))
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn load_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
+    Vec::new()
+}
+
 /// Installs Geist at the three weights the design uses: 400 for text, 500 for labels, 600 for headings.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     for (name, weight) in [("geist", 400.0), ("geist-medium", 500.0), ("geist-semibold", 600.0)] {
         let mut tweak = egui::epaint::text::FontTweak::default();
         tweak.coords.push("wght", weight);
-        fonts.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_static(GEIST).tweak(tweak)));
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(GEIST).tweak(tweak)));
+    }
+    let fallbacks = fallback_fonts();
+    for (name, data) in fallbacks {
+        fonts.font_data.insert(name.clone(), Arc::clone(data));
     }
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts.families.entry(family).or_default().insert(0, "geist".into());
+        let chain = fonts.families.entry(family).or_default();
+        chain.insert(0, "geist".into());
+        chain.extend(fallbacks.iter().map(|(name, _)| name.clone()));
     }
-    // Each weight falls back to egui's own fonts for symbols Geist lacks.
+    // Each weight falls back to system emoji and symbol fonts for characters Geist lacks.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (family, face) in [(MEDIUM, "geist-medium"), (SEMIBOLD, "geist-semibold")] {
         let mut chain = vec![face.to_string()];
@@ -322,5 +384,39 @@ mod tests {
         assert_eq!(edge(), hairline());
         BLACK.set(0.0);
         assert_eq!((bg(), edge()), (DARK.bg, Color32::TRANSPARENT));
+    }
+
+    #[test]
+    fn emoji_and_symbol_fallbacks_resolve_without_tofu() {
+        let ctx = Context::default();
+        install(&ctx);
+        let sample = "Reply 👍 👎 ⚠️ ⚠ ❗ 📷 Photo";
+        let mut glyphs_by_font: Vec<Vec<(char, bool, bool)>> = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for font in [regular(14.0), medium(13.0), semibold(14.5)] {
+                let galley = ui.painter().layout_no_wrap(sample.to_string(), font, MUTED);
+                let glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter()).map(|glyph| (glyph.chr, glyph.is_color, !glyph.uv_rect.is_nothing())).collect();
+                glyphs_by_font.push(glyphs);
+            }
+        });
+        assert!(!output.textures_delta.set.is_empty());
+        output.textures_delta.clear();
+        for glyphs in &glyphs_by_font {
+            for &(chr, _is_color, has_pixels) in glyphs {
+                assert_ne!(chr, '\u{FFFD}', "replacement char in {glyphs:?}");
+                if !chr.is_whitespace() && chr != '\u{FE0F}' {
+                    assert!(has_pixels, "missing glyph pixels for {chr:?} (U+{:04X})", chr as u32);
+                }
+            }
+            for ascii in ['R', 'e', 'p', 'l', 'y'] {
+                let found = glyphs.iter().find(|&&(chr, _, _)| chr == ascii).expect("ascii glyph");
+                assert!(!found.1, "ASCII {ascii:?} should render from Geist, not colour font");
+            }
+            #[cfg(windows)]
+            for emoji in ['👍', '👎', '⚠', '❗', '📷'] {
+                let found = glyphs.iter().find(|&&(chr, _, _)| chr == emoji).unwrap_or_else(|| panic!("missing emoji {emoji:?}"));
+                assert!(found.1 && found.2, "emoji {emoji:?} (U+{:04X}) should be a colour glyph with pixels, got {found:?}", emoji as u32);
+            }
+        }
     }
 }

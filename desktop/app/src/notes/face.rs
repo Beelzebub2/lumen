@@ -87,7 +87,7 @@ impl<'a> Face<'a> {
         let title = lines(ui, title, theme::semibold(sizes.title), TEXT, room, 1);
         let shown = if open { sizes.lines.1 } else { sizes.lines.0 };
         let body = (!note.body.is_empty()).then(|| lines(ui, &note.body, theme::regular(sizes.body), MUTED, room, shown));
-        let picture = note.picture.as_ref().filter(|_| !sizes.row || open).map(|picture| {
+        let picture = note.picture.as_ref().map(|picture| {
             let size = picture.size();
             (room * size.y / size.x).clamp(48.0, sizes.picture)
         });
@@ -427,5 +427,21 @@ mod tests {
             (face.buttons.len(), face.folds)
         });
         assert_eq!(count, (2, false));
+    }
+
+    #[test]
+    fn a_row_shows_its_picture_even_when_closed() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(160, 90, image::Rgba([40, 160, 90, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = super::super::art::Art::read(&png.into_inner()).unwrap();
+        let (without, with) = in_ui(|ui| {
+            let plain = Note { body: "Photo".into(), buttons: Vec::new(), ..chat() };
+            let photo = Note { picture: Some(picture.clone()), ..plain.clone() };
+            let a = Face::new(ui, &plain, &ROW, 340.0, false);
+            let b = Face::new(ui, &photo, &ROW, 340.0, false);
+            (a.height, (b.height, b.picture))
+        });
+        assert!(with.1.is_some());
+        assert!(with.0 > without + 48.0, "{without} vs {with:?}");
     }
 }

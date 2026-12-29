@@ -727,7 +727,7 @@ public final class Bridge {
 
     static native void notificationRemoved(String key);
 
-    static native void status(int battery, boolean charging, boolean dnd);
+    static native void status(int battery, boolean charging, boolean dnd, long storageUsed, long storageTotal);
 
     /** Whether a copy made now would go to a PC: 0 when not, 1 unless it is sensitive, 2 in any case. */
     public static native int clipWanted();
@@ -849,6 +849,10 @@ public final class Bridge {
         main.post(() -> ScreenActivity.sized(width, height));
     }
 
+    static void deskKeyboard(boolean show) {
+        main.post(() -> ScreenActivity.keyboard(show));
+    }
+
     static native void mediaChanged(String json);
 
     /** 1 while it rings, 2 in a call, 0 for neither. */
@@ -890,6 +894,9 @@ public final class Bridge {
 
     /** Puts the PC's pointer on this part of its screen: 0 to 1 from its left and from its top. */
     public static native void deskPoint(float x, float y);
+
+    /** Moves the PC's pointer by this many pixels relative to where it is now. */
+    public static native void deskMove(float dx, float dy);
 
     public static native void deskScroll(float dx, float dy);
 

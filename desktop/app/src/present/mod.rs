@@ -7,13 +7,12 @@ pub mod limits;
 pub mod screens;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::gfx::Gpu;
 use capture::{Capture, Item};
-use encode::{Converter, Encoder, Input};
+use encode::{Converter, Encoder, Input, Mailbox, RING};
 use limits::Quality;
 
 /// Why showing this PC did not start: words for the user, and the details for the log.
@@ -33,7 +32,7 @@ fn send_failed(error: impl ToString) -> Failure {
 pub struct Presenter {
     _capture: Capture,
     stop: Arc<AtomicBool>,
-    keyframe: Arc<AtomicBool>,
+    mailbox: Mailbox,
     bitrate: Arc<AtomicU32>,
     closed: Arc<AtomicBool>,
     /// A whole screen is being shown, which includes Lumen's own window.
@@ -57,14 +56,14 @@ impl Presenter {
         let converter = Converter::new(Arc::clone(gpu), picture_size).map_err(send_failed)?;
         let textures = converter.textures();
         let encoder = Encoder::new(gpu, picture_size, &quality).map_err(|error| send_failed(format!("no H.264 encoder: {error}")))?;
-        let (inputs, queue) = sync_channel::<Input>(quality.fps as usize);
-        let keyframe = Arc::new(AtomicBool::new(true));
+        let mailbox = Mailbox::new(RING);
         let bitrate = Arc::new(AtomicU32::new(quality.bitrate));
         let closed = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let (wanted, rate) = (Arc::clone(&keyframe), Arc::clone(&bitrate));
+        let (encoder_mailbox, rate) = (mailbox.clone(), Arc::clone(&bitrate));
         let stopped = Arc::clone(&stop);
+        let every = quality.every();
         std::thread::Builder::new()
             .name("present encoder".into())
             .spawn(move || {
@@ -73,9 +72,9 @@ impl Presenter {
                 }
                 encoder.run(
                     textures,
-                    queue,
+                    encoder_mailbox,
+                    every,
                     &stopped,
-                    || wanted.swap(false, Ordering::Relaxed),
                     || rate.load(Ordering::Relaxed),
                     |output| {
                         let rtp_time = (output.time.as_secs_f64() * 90_000.0) as u64;
@@ -86,11 +85,10 @@ impl Presenter {
             })
             .map_err(send_failed)?;
 
-        // Pictures come as fast as the screen changes; the phone gets fewer.
+        // Never drop the trailing frame here: the mailbox keeps the newest frame and the encoder paces at `every`.
         let converter = Mutex::new(converter);
-        let mut last: Option<Duration> = None;
+        let capture_mailbox = mailbox.clone();
         let mut first: Option<Duration> = None;
-        let every = quality.every();
         let gone = Arc::clone(&closed);
         let wake = Arc::new(wake);
         let covering = capture::is_screen(&item) || cfg!(debug_assertions) && std::env::var_os("LUMEN_PRESENT_COVER").is_some();
@@ -99,16 +97,14 @@ impl Presenter {
             gpu,
             item,
             move |picture| {
-                if last.is_some_and(|at| picture.time < at + every) {
-                    return;
-                }
-                last = Some(picture.time);
+                let Some(index) = capture_mailbox.take_free() else { return };
                 let start = *first.get_or_insert(picture.time);
-                match converter.lock().unwrap().convert(picture.texture, picture.size) {
-                    Ok(index) => {
-                        let _ = inputs.try_send(Input { index, time: picture.time.saturating_sub(start) });
+                match converter.lock().unwrap().convert(picture.texture, picture.size, index) {
+                    Ok(()) => capture_mailbox.publish(Input { index, time: picture.time.saturating_sub(start) }),
+                    Err(error) => {
+                        capture_mailbox.recycle(index);
+                        log::warn!("Could not convert a captured picture: {error}");
                     }
-                    Err(error) => log::warn!("Could not convert a captured picture: {error}"),
                 }
             },
             move || {
@@ -120,16 +116,17 @@ impl Presenter {
             Ok(capture) => capture,
             Err(error) => {
                 stop.store(true, Ordering::Relaxed);
+                mailbox.stop();
                 return Err(capture_failed(error));
             }
         };
         log::info!("Showing {} on the phone at {}x{}", if covering { "a screen" } else { "a window" }, picture_size.0, picture_size.1);
-        Ok(Presenter { _capture: capture, stop, keyframe, bitrate, closed, covering, name, started: std::time::Instant::now() })
+        Ok(Presenter { _capture: capture, stop, mailbox, bitrate, closed, covering, name, started: std::time::Instant::now() })
     }
 
     /// The phone lost a picture and asked for a key frame.
     pub fn request_keyframe(&self) {
-        self.keyframe.store(true, Ordering::Relaxed);
+        self.mailbox.request_keyframe();
     }
 
     /// Encodes at this many bits per second from now on.
@@ -146,5 +143,6 @@ impl Presenter {
 impl Drop for Presenter {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.mailbox.stop();
     }
 }

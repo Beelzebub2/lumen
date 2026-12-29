@@ -105,6 +105,8 @@ pub struct Settings {
     pub background: bool,
     /// Lumen's phone panel stands in for Phone Link's in the Start menu.
     pub start_panel: bool,
+    /// Show linked phones inside File Explorer's navigation pane (Windows Cloud Files API).
+    pub explorer_folder: bool,
 
     /// Keep in touch with saved phones at all; each saved phone can also be left out.
     pub link: bool,
@@ -203,6 +205,7 @@ impl Default for Settings {
             start_at_sign_in: false,
             background: true,
             start_panel: false,
+            explorer_folder: false,
             link: true,
             notifications: true,
             notification_text: true,
@@ -530,11 +533,39 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(bytes)
 }
 
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Parses `--data-dir <PATH>` or `--data-dir=<PATH>` from CLI arguments so COM-activated launches keep the same data dir.
+pub fn init_data_dir_from_args() {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let candidate = if arg == "--data-dir" {
+            args.next()
+        } else {
+            arg.to_str()
+                .and_then(|s| s.strip_prefix("--data-dir="))
+                .map(|s| std::ffi::OsString::from(s.trim_matches('"')))
+        };
+        if let Some(dir) = candidate.filter(|d| !d.is_empty()) {
+            let _ = DATA_DIR_OVERRIDE.set(PathBuf::from(dir));
+            break;
+        }
+    }
+}
+
+/// Explicitly configured data dir override from `--data-dir` or `LUMEN_DATA_DIR`, if any.
+pub fn configured_data_dir() -> Option<PathBuf> {
+    DATA_DIR_OVERRIDE
+        .get()
+        .cloned()
+        .or_else(|| std::env::var_os("LUMEN_DATA_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+}
+
 /// Lumen's folder in the user's local application data; the same one the Tauri builds used. LUMEN_DATA_DIR
 /// points a test copy somewhere else.
 pub fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("LUMEN_DATA_DIR").filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = configured_data_dir() {
+        return Some(dir);
     }
     #[cfg(windows)]
     let shared = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);

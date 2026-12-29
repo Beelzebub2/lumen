@@ -39,6 +39,9 @@ fn install_dir() -> Option<PathBuf> {
 }
 
 pub fn installed() -> bool {
+    if crate::explorer::is_packaged() {
+        return false;
+    }
     install_dir().is_some()
 }
 

@@ -315,7 +315,7 @@ async fn serve(
                 look: std::env::var("FAKE_PHONE_LOOK").ok().map(|look| serde_json::from_str(&look).expect("FAKE_PHONE_LOOK is a Look")),
             }),
         ),
-        (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false })),
+        (0, Message::Status(Status { battery: Some(76), charging: true, dnd: false, ..Status::default() })),
         (0, song.lock().unwrap().media()),
     ];
     let mut script = script;
@@ -326,7 +326,7 @@ async fn serve(
             (3, Message::Notification(chat.clone())),
             (6, Message::Clip(Clip::text("Copied on the fake phone", false))),
             (9, Message::Notification(code)),
-            (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true })),
+            (12, Message::Status(Status { battery: Some(75), charging: false, dnd: true, ..Status::default() })),
             (40, Message::NotificationRemoved { key: chat.key.clone() }),
         ]);
     }
@@ -483,6 +483,7 @@ impl Looking {
                         println!("screen: {pictures} pictures, {bytes} bytes after {:?}", since.elapsed());
                     }
                 }
+                News::Keyboard(_) => {}
             };
             let place = Where::Here(vec![[127, 0, 0, 1].into()]);
             println!("screen: over, {}", desk::look(place, screen, say, said, asked, || true, tell).await);

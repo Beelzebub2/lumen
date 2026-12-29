@@ -11,9 +11,9 @@ pub struct Quality {
 }
 
 /// On this network: what the browser viewer captured, and asked of its own encoder.
-pub const HOME: Quality = Quality { most: (2560, 1440), fps: 60, bitrate: 12_000_000 };
-/// Over the internet, where the server passes 4 Mbps on for a pair.
-pub const AWAY: Quality = Quality { most: (1600, 900), fps: 30, bitrate: 2_000_000 };
+pub const HOME: Quality = Quality { most: (2560, 1440), fps: 60, bitrate: 14_000_000 };
+/// Over the internet, where RateControl scales down if bandwidth is tight and up to 12 Mbps direct / 3.4 Mbps relayed.
+pub const AWAY: Quality = Quality { most: (1920, 1080), fps: 60, bitrate: 3_500_000 };
 
 impl Quality {
     /// The size pictures are encoded at: the captured size made to fit, with even sides.
@@ -39,6 +39,7 @@ mod tests {
         assert_eq!(HOME.encode_size(3840, 2160), (2560, 1440));
         assert_eq!(HOME.encode_size(3440, 1440), (2560, 1072));
         assert_eq!(HOME.encode_size(1001, 777), (1000, 776));
-        assert_eq!(AWAY.encode_size(1920, 1080), (1600, 900));
+        assert_eq!(AWAY.encode_size(1920, 1080), (1920, 1080));
+        assert_eq!(AWAY.encode_size(3840, 2160), (1920, 1080));
     }
 }

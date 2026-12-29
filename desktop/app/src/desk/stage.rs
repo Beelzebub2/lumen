@@ -1,10 +1,11 @@
 //! What a phone sees of this PC and does to it: the screen it looks at, captured and encoded, and the hands that touch it.
 //! All on a thread of its own, as the desktop may ask the person first, and an encoder takes a moment to start.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use lumen_link::message::Remote as Asked;
+use lumen_link::message::{Button, Remote as Asked};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::Screen;
@@ -28,6 +29,8 @@ pub enum News {
     Shows(Screen),
     /// One encoded picture (H.264, Annex B) and its time on a 90 kHz clock.
     Picture(Arc<[u8]>, u64),
+    /// Focus landed in an editable text control on the PC; asks the phone to show or hide its keyboard.
+    Keyboard(bool),
     /// It ended, or never began, for this reason.
     Over(String),
 }
@@ -94,17 +97,49 @@ fn work(store: &Store, gpu: &Arc<Gpu>, mut quality: Quality, queue: &Receiver<Jo
     let mut presenter: Option<Presenter> = None;
     let mut result = Ok(());
     let mut waiting: Option<Job> = None;
-    while let Some(mut job) = waiting.take().or_else(|| queue.recv().ok()) {
-        // Only the last of several places the pointer was sent to matters.
-        while let Job::Touch(Asked::At { .. }) = job {
-            match queue.try_recv() {
-                Ok(next @ Job::Touch(Asked::At { .. })) => job = next,
-                Ok(next) => {
-                    waiting = Some(next);
-                    break;
+    let mut keyboard_check: Option<Instant> = None;
+    loop {
+        let next_job = if let Some(job) = waiting.take() {
+            Some(job)
+        } else if let Some(deadline) = keyboard_check {
+            let now = Instant::now();
+            if now >= deadline {
+                keyboard_check = None;
+                if hands.text_input_focused() {
+                    let _ = tell.send(News::Keyboard(true));
                 }
+                continue;
+            }
+            match queue.recv_timeout(deadline - now) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => {
+                    keyboard_check = None;
+                    if hands.text_input_focused() {
+                        let _ = tell.send(News::Keyboard(true));
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else {
+            queue.recv().ok()
+        };
+        let Some(mut job) = next_job else { break };
+        // Coalesce queued pointer updates: keep only the newest absolute position and sum relative moves and scrolls.
+        while matches!(job, Job::Touch(Asked::At { .. } | Asked::Move { .. } | Asked::Scroll { .. })) {
+            match queue.try_recv() {
+                Ok(next) => match coalesce(&mut job, next) {
+                    None => {}
+                    Some(other) => {
+                        waiting = Some(other);
+                        break;
+                    }
+                },
                 Err(_) => break,
             }
+        }
+        if matches!(job, Job::Touch(Asked::Button { button: Button::Left, down: false })) {
+            keyboard_check = Some(Instant::now() + Duration::from_millis(75));
         }
         result = match job {
             Job::Touch(asked) => hold.act(&mut hands, "", asked),
@@ -139,4 +174,48 @@ fn begin(gpu: &Arc<Gpu>, item: crate::present::capture::Item, quality: Quality, 
     let picture = move |data, time| pictures.send(News::Picture(data, time)).is_ok();
     let gone = move || drop(over.send(News::Over("the screen went away".into())));
     Presenter::start(gpu, item, quality, picture, gone).map_err(|failure| format!("{}: {}", failure.message, failure.detail))
+}
+
+/// Folds `next` into `job` when both are the same kind of pointer update; otherwise returns `next` to run after.
+fn coalesce(job: &mut Job, next: Job) -> Option<Job> {
+    match (&mut *job, next) {
+        (current @ Job::Touch(Asked::At { .. }), next @ Job::Touch(Asked::At { .. })) => {
+            *current = next;
+            None
+        }
+        (Job::Touch(Asked::Move { dx, dy }), Job::Touch(Asked::Move { dx: nx, dy: ny })) => {
+            *dx += nx;
+            *dy += ny;
+            None
+        }
+        (Job::Touch(Asked::Scroll { dx, dy }), Job::Touch(Asked::Scroll { dx: nx, dy: ny })) => {
+            *dx += nx;
+            *dy += ny;
+            None
+        }
+        (_, other) => Some(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_absolute_and_relative_pointer_jobs() {
+        let mut at = Job::Touch(Asked::At { x: 0.1, y: 0.2 });
+        assert!(coalesce(&mut at, Job::Touch(Asked::At { x: 0.8, y: 0.9 })).is_none());
+        assert!(matches!(at, Job::Touch(Asked::At { x, y }) if (x - 0.8).abs() < 1e-6 && (y - 0.9).abs() < 1e-6));
+
+        let mut mv = Job::Touch(Asked::Move { dx: 3.5, dy: -2.0 });
+        assert!(coalesce(&mut mv, Job::Touch(Asked::Move { dx: 1.5, dy: 5.0 })).is_none());
+        assert!(matches!(mv, Job::Touch(Asked::Move { dx, dy }) if (dx - 5.0).abs() < 1e-6 && (dy - 3.0).abs() < 1e-6));
+
+        let mut scroll = Job::Touch(Asked::Scroll { dx: 0.0, dy: 1.5 });
+        assert!(coalesce(&mut scroll, Job::Touch(Asked::Scroll { dx: -0.5, dy: 2.0 })).is_none());
+        assert!(matches!(scroll, Job::Touch(Asked::Scroll { dx, dy }) if (dx + 0.5).abs() < 1e-6 && (dy - 3.5).abs() < 1e-6));
+
+        assert!(coalesce(&mut mv, Job::Touch(Asked::At { x: 0.5, y: 0.5 })).is_some());
+        assert!(coalesce(&mut mv, Job::Keyframe).is_some());
+    }
 }

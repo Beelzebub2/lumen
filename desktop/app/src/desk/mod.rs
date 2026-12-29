@@ -31,7 +31,7 @@ use crate::sync::link::{Links, Reach};
 use stage::{News, Stage};
 
 /// How fast the picture may go at home. Wi-Fi takes far more; a phone's screen doesn't need it.
-const HOME_RATES: Rates = Rates { min: 1_500_000, start: HOME.bitrate, max: 20_000_000 };
+const HOME_RATES: Rates = Rates { min: 2_000_000, start: HOME.bitrate, max: 24_000_000 };
 /// The phone makes its offer, and the two find each other, within this long after the welcome.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(20);
 
@@ -145,9 +145,10 @@ impl Desk {
         ended
     }
 
-    /// These phones are linked. One that is not hears nothing from this PC, and sees nothing either.
-    pub fn linked(&self, phones: &[String]) {
-        self.end(|open| !phones.contains(&open.phone));
+    /// Keeps a live screen session alive across brief link reconnects; ends only if the phone was forgotten or disabled.
+    pub fn linked(&self, _phones: &[String]) {
+        let settings = self.store.get();
+        self.end(|open| !allowed(&settings, false) || !settings.phones.contains_key(&open.phone));
     }
 
     /// The person wants no phone to see this PC any more.
@@ -268,6 +269,11 @@ impl Looking<'_> {
                     Some(News::Open(screens)) => peer = Some(self.welcome(screens).await?),
                     Some(News::Shows(screen)) => self.desk.say(self.phone, self.number, json!({ "type": "screen", "id": screen.id })),
                     Some(News::Picture(data, time)) => peer.iter_mut().for_each(|peer| peer.send_present(Arc::clone(&data), time)),
+                    Some(News::Keyboard(show)) => {
+                        if let Some(peer) = &mut peer {
+                            peer.send_control(&json!({ "type": "keyboard", "show": show }).to_string(), false);
+                        }
+                    }
                     Some(News::Over(why)) => {
                         log::warn!("This PC's screen can't be shown on a phone: {why}");
                         return Ok(if self.since.is_some() { "gone" } else { "refused" });

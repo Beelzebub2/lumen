@@ -175,9 +175,26 @@ pub fn choose_files(title: &str, chosen: impl FnOnce(Result<Vec<PathBuf>, String
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Lumen";
+const STARTUP_TASK_ID: &str = "PhoneDeskSyncStartup";
 
-/// Starts Lumen, out of sight, when the person signs in to Windows; or stops doing so.
+/// Starts PhoneDeskSync, out of sight, when the person signs in to Windows; or stops doing so.
 pub fn set_start_at_sign_in(on: bool) -> Result<(), String> {
+    if crate::explorer::is_packaged() {
+        use windows::ApplicationModel::{StartupTask, StartupTaskState};
+        if let Ok(task) = StartupTask::GetAsync(&windows::core::HSTRING::from(STARTUP_TASK_ID)).and_then(|op| op.join()) {
+            if on {
+                let state = task.RequestEnableAsync().and_then(|op| op.join()).map_err(|error| error.to_string())?;
+                return match state {
+                    StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+                    StartupTaskState::DisabledByUser => Err("Startup is turned off in Windows Settings > Apps > Startup.".into()),
+                    StartupTaskState::DisabledByPolicy => Err("Startup is disabled by system policy.".into()),
+                    _ => Err("Windows could not enable startup.".into()),
+                };
+            }
+            task.Disable().map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+    }
     let key = windows_registry::CURRENT_USER.create(RUN_KEY).map_err(|error| error.to_string())?;
     if on {
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -192,8 +209,14 @@ pub fn set_start_at_sign_in(on: bool) -> Result<(), String> {
     }
 }
 
-/// Whether Windows starts this Lumen at sign-in now.
+/// Whether Windows starts this PhoneDeskSync at sign-in now.
 pub fn starts_at_sign_in() -> bool {
+    if crate::explorer::is_packaged() {
+        use windows::ApplicationModel::{StartupTask, StartupTaskState};
+        if let Ok(task) = StartupTask::GetAsync(&windows::core::HSTRING::from(STARTUP_TASK_ID)).and_then(|op| op.join()) {
+            return matches!(task.State(), Ok(StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy));
+        }
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     windows_registry::CURRENT_USER
         .open(RUN_KEY)

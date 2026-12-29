@@ -97,6 +97,8 @@ pub enum Request {
     ForgetEverything,
     /// Asks which files to send to this phone, into this folder of it.
     ChooseFiles(String, Option<String>),
+    /// Opens this phone's mounted folder (and optional subfolder path) in File Explorer.
+    OpenExplorer(String, Vec<String>),
     /// Opens a web page on this phone.
     OpenPage(String, String),
     /// Puts a photo of this phone on the clipboard.
@@ -290,6 +292,12 @@ impl MainWindow {
     /// The page of a saved phone is the one to show when the phones are opened.
     pub fn select(&mut self, phone: &str) {
         self.state.phones.select(phone);
+    }
+
+    /// Selects a phone for both the Phones page and the shared Files/Photos/Messages pages.
+    pub fn choose(&mut self, phone: &str) {
+        self.state.phones.select(phone);
+        self.state.chosen = Some(phone.to_string());
     }
 
     /// For testing a debug build: the notifications' options.

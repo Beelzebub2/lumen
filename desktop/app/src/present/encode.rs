@@ -2,11 +2,11 @@
 //! graphics card when it has one. Captured pictures are converted to NV12 by the card's video processor and
 //! handed to the encoder as textures, so the picture never leaves the graphics card before it is encoded.
 
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, Result, GUID};
 use windows::Win32::Foundation::{E_FAIL, RECT};
@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+    D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT_NV12,
@@ -25,14 +25,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
-    eAVEncCommonRateControlMode_LowDelayVBR, eAVEncH264VProfile_ConstrainedBase, ICodecAPI, IMFActivate,
-    IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, MFCreateDXGIDeviceManager,
-    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive, METransformHaveOutput,
-    METransformNeedInput, CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-    MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    eAVEncCommonRateControlMode_LowDelayVBR, eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_High,
+    eAVEncH264VProfile_Main, ICodecAPI, IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, METransformHaveOutput, METransformNeedInput, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncH264CABACEnable,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame,
+    CODECAPI_AVLowLatencyMode, MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
     MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
@@ -45,8 +46,68 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use super::limits::Quality;
 use crate::gfx::Gpu;
 
-/// Converted pictures waiting for the encoder; the converter writes round this ring.
-const RING: usize = 6;
+/// Converted pictures waiting for the encoder; the mailbox tracks which ring indices are free.
+pub const RING: usize = 6;
+
+/// Single-slot latest-frame mailbox sharing the converter's ring textures safely between capture and encoder.
+#[derive(Clone)]
+pub struct Mailbox(Arc<(Mutex<Slot>, Condvar)>);
+
+struct Slot {
+    free: VecDeque<usize>,
+    latest: Option<Input>,
+    keyframe: bool,
+    stop: bool,
+}
+
+impl Mailbox {
+    pub fn new(count: usize) -> Mailbox {
+        Mailbox(Arc::new((Mutex::new(Slot { free: (0..count).collect(), latest: None, keyframe: true, stop: false }), Condvar::new())))
+    }
+
+    /// Takes a free ring texture index (or steals the unencoded `latest` frame if all others are in flight).
+    pub fn take_free(&self) -> Option<usize> {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.free.pop_front().or_else(|| slot.latest.take().map(|input| input.index))
+    }
+
+    /// Publishes a newly converted frame, recycling any superseded unencoded frame and waking the encoder.
+    pub fn publish(&self, input: Input) {
+        let mut slot = self.0 .0.lock().unwrap();
+        if let Some(old) = slot.latest.replace(input) {
+            slot.free.push_back(old.index);
+        }
+        self.0 .1.notify_one();
+    }
+
+    /// Returns a texture index once the encoder (or a failed convert) no longer needs it.
+    pub fn recycle(&self, index: usize) {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.free.push_back(index);
+    }
+
+    pub fn request_keyframe(&self) {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.keyframe = true;
+        self.0 .1.notify_one();
+    }
+
+    pub fn stop(&self) {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.stop = true;
+        self.0 .1.notify_all();
+    }
+
+    fn take_work(&self, wait: Duration, allow_input: bool) -> (Option<Input>, bool, bool) {
+        let mut slot = self.0 .0.lock().unwrap();
+        if !slot.stop && !slot.keyframe && !(allow_input && slot.latest.is_some()) && !wait.is_zero() {
+            slot = self.0 .1.wait_timeout(slot, wait).unwrap().0;
+        }
+        let input = if allow_input { slot.latest.take() } else { None };
+        let keyframe = std::mem::take(&mut slot.keyframe);
+        (input, keyframe, slot.stop)
+    }
+}
 
 /// Converts captured BGRA pictures into a ring of NV12 textures for the encoder, scaled to fit.
 pub struct Converter {
@@ -55,7 +116,6 @@ pub struct Converter {
     textures: Vec<ID3D11Texture2D>,
     outputs: Vec<ID3D11VideoProcessorOutputView>,
     processor: Option<(ID3D11VideoProcessorEnumerator, ID3D11VideoProcessor, (u32, u32))>,
-    next: usize,
 }
 
 impl Converter {
@@ -64,11 +124,11 @@ impl Converter {
         for _ in 0..RING {
             textures.push(nv12_texture(&gpu, size)?);
         }
-        Ok(Converter { gpu, size, textures, outputs: Vec::new(), processor: None, next: 0 })
+        Ok(Converter { gpu, size, textures, outputs: Vec::new(), processor: None })
     }
 
-    /// Converts `input` (BGRA, `input_size`) into the next ring texture; returns its index.
-    pub fn convert(&mut self, input: &ID3D11Texture2D, input_size: (u32, u32)) -> Result<usize> {
+    /// Converts `input` (BGRA, `input_size`) into ring texture `index`.
+    pub fn convert(&mut self, input: &ID3D11Texture2D, input_size: (u32, u32), index: usize) -> Result<()> {
         if self.processor.as_ref().map(|(_, _, size)| *size) != Some(input_size) {
             self.processor = None;
             self.outputs.clear();
@@ -81,11 +141,31 @@ impl Converter {
                 OutputFrameRate: rate,
                 OutputWidth: self.size.0,
                 OutputHeight: self.size.1,
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
             };
             unsafe {
                 let enumerator = self.gpu.video_device.CreateVideoProcessorEnumerator(&desc)?;
                 let processor = self.gpu.video_device.CreateVideoProcessor(&enumerator, 0)?;
+                // Configure static rects, background, and colour spaces once per input size change.
+                let (iw, ih) = (input_size.0 as f64, input_size.1 as f64);
+                let (ow, oh) = (self.size.0 as f64, self.size.1 as f64);
+                let scale = (ow / iw).min(oh / ih);
+                let (w, h) = ((iw * scale).round() as i32 & !1, (ih * scale).round() as i32 & !1);
+                let left = ((ow as i32 - w) / 2) & !1;
+                let top = ((oh as i32 - h) / 2) & !1;
+                let dest = RECT { left, top, right: left + w, bottom: top + h };
+                let source = RECT { left: 0, top: 0, right: input_size.0 as i32, bottom: input_size.1 as i32 };
+                let context = &self.gpu.video_context;
+                context.VideoProcessorSetStreamFrameFormat(&processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+                context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+                context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
+                context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
+                let black = D3D11_VIDEO_COLOR { Anonymous: D3D11_VIDEO_COLOR_0 { RGBA: D3D11_VIDEO_COLOR_RGBA { R: 0.0, G: 0.0, B: 0.0, A: 1.0 } } };
+                context.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
+                if let Ok(context) = context.cast::<ID3D11VideoContext1>() {
+                    context.VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                    context.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+                }
                 self.processor = Some((enumerator, processor, input_size));
             }
         }
@@ -101,8 +181,6 @@ impl Converter {
                 self.outputs.push(view.unwrap());
             }
         }
-        let index = self.next;
-        self.next = (self.next + 1) % RING;
 
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
@@ -112,27 +190,8 @@ impl Converter {
         let mut input_view = None;
         unsafe { self.gpu.video_device.CreateVideoProcessorInputView(input, enumerator, &desc, Some(&mut input_view))? };
 
-        // The picture keeps its shape: a window that changes size is letterboxed in black.
-        let (iw, ih) = (input_size.0 as f64, input_size.1 as f64);
-        let (ow, oh) = (self.size.0 as f64, self.size.1 as f64);
-        let scale = (ow / iw).min(oh / ih);
-        let (w, h) = ((iw * scale).round() as i32 & !1, (ih * scale).round() as i32 & !1);
-        let left = ((ow as i32 - w) / 2) & !1;
-        let top = ((oh as i32 - h) / 2) & !1;
-        let dest = RECT { left, top, right: left + w, bottom: top + h };
-        let source = RECT { left: 0, top: 0, right: input_size.0 as i32, bottom: input_size.1 as i32 };
         let context = &self.gpu.video_context;
         unsafe {
-            context.VideoProcessorSetStreamFrameFormat(processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
-            context.VideoProcessorSetStreamAutoProcessingMode(processor, 0, false);
-            context.VideoProcessorSetStreamSourceRect(processor, 0, true, Some(&source));
-            context.VideoProcessorSetStreamDestRect(processor, 0, true, Some(&dest));
-            let black = D3D11_VIDEO_COLOR { Anonymous: D3D11_VIDEO_COLOR_0 { RGBA: D3D11_VIDEO_COLOR_RGBA { R: 0.0, G: 0.0, B: 0.0, A: 1.0 } } };
-            context.VideoProcessorSetOutputBackgroundColor(processor, false, &black);
-            if let Ok(context) = context.cast::<ID3D11VideoContext1>() {
-                context.VideoProcessorSetStreamColorSpace1(processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-                context.VideoProcessorSetOutputColorSpace1(processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
-            }
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 OutputIndex: 0,
@@ -152,7 +211,7 @@ impl Converter {
             result?;
             self.gpu.context.Flush();
         }
-        Ok(index)
+        Ok(())
     }
 
     /// The ring of converted pictures, for the encoder.
@@ -264,8 +323,11 @@ impl Encoder {
             let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &variant_u32_bool(true));
             let _ = codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variant_u32(eAVEncCommonRateControlMode_LowDelayVBR.0 as u32));
             let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate));
-            // A key frame every five seconds heals a lost one even when no request gets through.
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(fps * 5));
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &variant_u32(bitrate.saturating_mul(3) / 2));
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &variant_u32(0));
+            let _ = codec.SetValue(&CODECAPI_AVEncH264CABACEnable, &variant_u32_bool(true));
+            // Long GOP: rely on WebRTC PLI for recovery instead of periodic large keyframes on a still desktop.
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &variant_u32(fps * 60));
         }
 
         let output: IMFMediaType = MFCreateMediaType()?;
@@ -275,9 +337,18 @@ impl Encoder {
         output.SetUINT64(&MF_MT_FRAME_SIZE, (u64::from(size.0) << 32) | u64::from(size.1))?;
         output.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(fps) << 32) | 1)?;
         output.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        // Constrained baseline: what every phone's decoder takes, and no reordered frames to wait for.
-        output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_ConstrainedBase.0 as u32)?;
-        transform.SetOutputType(0, &output, 0)?;
+        // Prefer High profile (CABAC, 0 B-frames) for sharper text at lower bitrate; fall back for older decoders/drivers.
+        let mut accepted = false;
+        for profile in [eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH264VProfile_ConstrainedBase] {
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+            if transform.SetOutputType(0, &output, 0).is_ok() {
+                accepted = true;
+                break;
+            }
+        }
+        if !accepted {
+            transform.SetOutputType(0, &output, 0)?;
+        }
 
         let input: IMFMediaType = MFCreateMediaType()?;
         input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -322,25 +393,29 @@ impl Encoder {
         if let Some(codec) = self.codec.as_ref().filter(|_| bitrate != self.bitrate) {
             unsafe {
                 let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variant_u32(bitrate));
+                let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &variant_u32(bitrate.saturating_mul(3) / 2));
             }
             self.bitrate = bitrate;
         }
     }
 
-    /// Encodes pictures from `inputs` until it closes, passing each result to `output`. Before each picture, `keyframe`
-    /// is asked whether the phone wants a key frame, and `bitrate` how many bits per second it may take.
+    /// Encodes latest pictures from `mailbox` until stopped, passing each result to `output`. Blocks cleanly when idle
+    /// and never drops the final frame of a burst.
     pub fn run(
         mut self,
         textures: Vec<ID3D11Texture2D>,
-        inputs: Receiver<Input>,
+        mailbox: Mailbox,
+        every: Duration,
         stop: &AtomicBool,
-        mut keyframe: impl FnMut() -> bool,
         bitrate: impl Fn() -> u32,
         mut output: impl FnMut(Output),
     ) {
         let mut wanted = 0usize;
-        let mut last: Option<usize> = None;
-        let start = std::time::Instant::now();
+        let mut in_flight: VecDeque<usize> = VecDeque::new();
+        let mut last_kept: Option<usize> = None;
+        let mut last_encoded: Option<Instant> = None;
+        let mut pending_keyframe = false;
+        let start = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             // The graphics card's encoders say when they want a picture and when one is ready.
             if let Some(events) = self.events.clone() {
@@ -350,6 +425,11 @@ impl Encoder {
                             Ok(kind) if kind == METransformNeedInput.0 as u32 => wanted += 1,
                             Ok(kind) if kind == METransformHaveOutput.0 as u32 => {
                                 if let Some(encoded) = self.take_output() {
+                                    if let Some(done) = in_flight.pop_front() {
+                                        if let Some(prev) = last_kept.replace(done) {
+                                            mailbox.recycle(prev);
+                                        }
+                                    }
                                     output(encoded);
                                 }
                             }
@@ -362,50 +442,85 @@ impl Encoder {
                         }
                     }
                 }
-                if wanted == 0 {
-                    std::thread::sleep(Duration::from_millis(1));
+            }
+            let can_feed = self.events.is_none() || wanted > 0;
+            let now = Instant::now();
+            let pacing_wait = last_encoded.map_or(Duration::ZERO, |at| (at + every).saturating_duration_since(now));
+            let wait = if !can_feed {
+                Duration::from_millis(1)
+            } else if !in_flight.is_empty() {
+                Duration::from_millis(1)
+            } else if !pacing_wait.is_zero() {
+                pacing_wait
+            } else {
+                Duration::from_millis(200)
+            };
+            let allow_input = can_feed && pacing_wait.is_zero();
+            let (input, want_kf, stopped) = mailbox.take_work(wait, allow_input);
+            if stopped || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if want_kf {
+                pending_keyframe = true;
+            }
+            let input = match input {
+                Some(input) => input,
+                None if pending_keyframe && can_feed && in_flight.is_empty() => {
+                    if let Some(kept) = last_kept {
+                        // Repeat the last held frame as an IDR without stealing it from `last_kept`.
+                        self.force_keyframe();
+                        pending_keyframe = false;
+                        self.follow(bitrate());
+                        let sample = match sample(&textures[kept], start.elapsed(), self.fps) {
+                            Ok(sample) => sample,
+                            Err(error) => {
+                                log::warn!("Could not repeat a key frame: {error}");
+                                continue;
+                            }
+                        };
+                        if let Err(error) = unsafe { self.transform.ProcessInput(0, &sample, 0) } {
+                            log::debug!("The encoder skipped a key frame: {error}");
+                            continue;
+                        }
+                        last_encoded = Some(Instant::now());
+                        if self.events.is_some() {
+                            wanted -= 1;
+                        } else {
+                            while let Some(encoded) = self.take_output() {
+                                output(encoded);
+                            }
+                        }
+                    }
                     continue;
                 }
-            }
-            let input = match inputs.recv_timeout(Duration::from_millis(if self.events.is_some() { 2 } else { 50 })) {
-                Ok(mut input) => {
-                    // Only the newest picture matters.
-                    while let Ok(newer) = inputs.try_recv() {
-                        input = newer;
-                    }
-                    input
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    // A still screen sends nothing, but a phone that lost the picture needs a key frame now.
-                    match last {
-                        Some(index) if keyframe() => {
-                            self.force_keyframe();
-                            Input { index, time: start.elapsed() }
-                        }
-                        _ => continue,
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
+                None => continue,
             };
-            if keyframe() {
+            if pending_keyframe {
                 self.force_keyframe();
+                pending_keyframe = false;
             }
             self.follow(bitrate());
-            last = Some(input.index);
             let sample = match sample(&textures[input.index], input.time, self.fps) {
                 Ok(sample) => sample,
                 Err(error) => {
+                    mailbox.recycle(input.index);
                     log::warn!("Could not hand a picture to the encoder: {error}");
                     continue;
                 }
             };
             if let Err(error) = unsafe { self.transform.ProcessInput(0, &sample, 0) } {
+                mailbox.recycle(input.index);
                 log::debug!("The encoder skipped a picture: {error}");
                 continue;
             }
+            last_encoded = Some(Instant::now());
             if self.events.is_some() {
                 wanted -= 1;
+                in_flight.push_back(input.index);
             } else {
+                if let Some(prev) = last_kept.replace(input.index) {
+                    mailbox.recycle(prev);
+                }
                 while let Some(encoded) = self.take_output() {
                     output(encoded);
                 }
@@ -595,5 +710,27 @@ mod tests {
         let data = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 4];
         assert!(has_nal(&data, 7) && has_nal(&data, 8) && has_nal(&data, 5));
         assert!(!has_nal(&data, 1));
+    }
+
+    #[test]
+    fn mailbox_keeps_latest_and_recycles_without_leaks() {
+        let mb = Mailbox::new(2);
+        let a = mb.take_free().unwrap();
+        let b = mb.take_free().unwrap();
+        assert_eq!(mb.take_free(), None);
+        mb.publish(Input { index: a, time: Duration::from_millis(1) });
+        mb.publish(Input { index: b, time: Duration::from_millis(2) });
+        // `a` was recycled when `b` superseded it.
+        assert_eq!(mb.take_free(), Some(a));
+        let (input, kf, stopped) = mb.take_work(Duration::ZERO, true);
+        assert_eq!(input.unwrap().index, b);
+        assert!(kf && !stopped);
+        mb.recycle(a);
+        mb.recycle(b);
+        mb.request_keyframe();
+        let (_, kf, _) = mb.take_work(Duration::ZERO, true);
+        assert!(kf);
+        mb.stop();
+        assert!(mb.take_work(Duration::ZERO, true).2);
     }
 }

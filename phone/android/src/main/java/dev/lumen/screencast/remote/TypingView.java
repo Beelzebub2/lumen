@@ -22,11 +22,11 @@ abstract class TypingView extends View {
         setFocusableInTouchMode(true);
     }
 
-    /** Shows the phone's keyboard, or puts it away. */
+    /** Shows the phone's keyboard without toggling an already-open one closed. */
     void keyboard() {
         requestFocus();
         InputMethodManager keyboard = getContext().getSystemService(InputMethodManager.class);
-        if (!keyboard.showSoftInput(this, 0)) keyboard.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+        if (keyboard != null) keyboard.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
     }
 
     void hideKeyboard() {
@@ -48,13 +48,13 @@ abstract class TypingView extends View {
         return new BaseInputConnection(this, false) {
             @Override
             public boolean setComposingText(CharSequence text, int cursor) {
-                typed.compose(text);
+                typed.compose(text == null ? "" : text);
                 return true;
             }
 
             @Override
             public boolean commitText(CharSequence text, int cursor) {
-                typed.commit(text);
+                typed.commit(text == null ? "" : text);
                 return true;
             }
 
@@ -66,8 +66,10 @@ abstract class TypingView extends View {
 
             @Override
             public boolean deleteSurroundingText(int before, int after) {
-                typed.delete(before);
-                for (int left = after; left > 0; left--) keys.key("delete");
+                int back = Math.max(0, Math.min(64, before));
+                int forward = Math.max(0, Math.min(64, after));
+                typed.delete(back);
+                for (int left = forward; left > 0; left--) keys.key("delete");
                 return true;
             }
 

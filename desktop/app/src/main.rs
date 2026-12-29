@@ -9,6 +9,7 @@
 mod desk;
 mod discovery;
 mod events;
+mod explorer;
 #[cfg_attr(target_os = "linux", path = "linux/instance.rs")]
 mod instance;
 #[cfg(windows)]
@@ -16,6 +17,8 @@ mod legacy;
 mod media;
 mod net;
 mod notes;
+#[cfg_attr(target_os = "linux", path = "linux/ocr.rs")]
+mod ocr;
 #[cfg_attr(target_os = "linux", path = "linux/present.rs")]
 mod present;
 mod scene;
@@ -45,6 +48,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use discovery::Discovery;
+use explorer::{Explorer, PhoneSpec};
 use gfx::Gpu;
 use lumen_link::message::features;
 use notes::cards::{Cards, Job};
@@ -94,6 +98,8 @@ pub enum UserEvent {
     Chosen { phone: String, to: Option<String>, files: Result<Vec<PathBuf>, String> },
     /// A photo that the person wants to copy is here.
     Photo(Arc<Vec<u8>>),
+    /// Action requested from Windows 11 File Explorer's native status flyout.
+    ExplorerAction(explorer::ExplorerAction),
 }
 
 impl From<egui_winit::accesskit_winit::Event> for UserEvent {
@@ -164,6 +170,7 @@ impl App {
     fn refresh(&mut self) {
         self.redraw_main();
         self.update_tray();
+        self.sync_explorer();
         if self.menu.is_open() {
             let contents = self.menu_contents();
             self.menu.set(contents);
@@ -214,6 +221,41 @@ impl App {
                 }
             }
         }
+    }
+
+    fn sync_explorer(&self) {
+        let settings = self.shared.store.get();
+        let links = self.saved_links(&settings);
+        let specs = settings
+            .phones
+            .iter()
+            .map(|(id, saved)| {
+                let link = links.get(id);
+                let hello = link.and_then(|link| link.hello.as_ref());
+                let name = hello
+                    .map(|hello| hello.name.as_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&saved.name);
+                let model = hello
+                    .map(|hello| hello.model.as_str())
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or(&saved.model);
+                let look = hello.and_then(|hello| hello.look.clone()).or_else(|| saved.look.clone());
+                let status = link.and_then(|link| link.status.as_ref());
+                PhoneSpec {
+                    id: id.clone(),
+                    name: if name.is_empty() { "Phone".into() } else { name.into() },
+                    online: link.is_some_and(|link| link.state == sync::link::State::Linked && !link.remote),
+                    storage: link.is_some_and(|link| link.can(features::STORAGE)),
+                    model: model.into(),
+                    look,
+                    battery: status.and_then(|s| s.battery),
+                    storage_used: status.and_then(|s| s.storage_used),
+                    storage_total: status.and_then(|s| s.storage_total),
+                }
+            })
+            .collect();
+        self.shared.explorer.sync(settings.link && settings.explorer_folder, specs);
     }
 
     /// The saved phones and what can be done with each now.
@@ -525,6 +567,11 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Chosen { phone, to, files });
                     });
                 }
+                Request::OpenExplorer(phone, subpath) => {
+                    if let Err(error) = self.shared.explorer.open(&phone, &subpath) {
+                        log::warn!("Could not open File Explorer: {error}");
+                    }
+                }
                 Request::OpenPage(phone, url) => {
                     if let Some(hub) = &self.hub {
                         hub.open_page(&phone, &url);
@@ -755,6 +802,33 @@ impl ApplicationHandler<UserEvent> for App {
                     hub.copy_picture(&file);
                 }
             }
+            UserEvent::ExplorerAction(action) => match action {
+                explorer::ExplorerAction::OpenFiles(id) => {
+                    if let Some(main) = &mut self.main {
+                        main.choose(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Files));
+                }
+                explorer::ExplorerAction::OpenPhotos(id) => {
+                    if let Some(main) = &mut self.main {
+                        main.choose(&id);
+                    }
+                    self.show_main(event_loop, Some(Tab::Photos));
+                }
+                explorer::ExplorerAction::OpenSettings(_) => {
+                    self.show_main(event_loop, Some(Tab::Settings));
+                }
+                explorer::ExplorerAction::Ring(id) => {
+                    if let Some(hub) = &self.hub {
+                        hub.ring(&id);
+                    }
+                }
+                explorer::ExplorerAction::Refresh(id) => self.shared.explorer.refresh(&id),
+                explorer::ExplorerAction::Reconnect(_) => {
+                    self.shared.discovery.set_active(true);
+                    self.shared.links.look();
+                }
+            },
             UserEvent::Tray(event) => match event {
                 TrayEvent::Open => self.show_main(event_loop, None),
                 TrayEvent::Menu { x, y } => self.open_menu(event_loop, PhysicalPosition::new(x, y)),
@@ -903,6 +977,7 @@ fn tip(linked: usize, speakers: usize, notifications: usize, seen: bool) -> Stri
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,str0m=warn,mdns_sd=warn")).init();
+    store::init_data_dir_from_args();
     let background = std::env::args().any(|arg| arg == "--background");
     let Some(_only) = instance::claim(!background) else { return };
     system::prepare();
@@ -999,7 +1074,14 @@ fn main() {
         });
         Files::new(runtime.handle().clone(), Arc::clone(&doors), events)
     };
-    let shelf = Shelf::new(runtime.handle().clone(), doors, Arc::clone(&draw));
+    let shelf = Shelf::new(runtime.handle().clone(), Arc::clone(&doors), Arc::clone(&draw));
+    let explorer_action: Arc<dyn Fn(explorer::ExplorerAction) + Send + Sync> = {
+        let proxy = proxy.clone();
+        Arc::new(move |action| {
+            let _ = proxy.send_event(UserEvent::ExplorerAction(action));
+        })
+    };
+    let explorer = Explorer::new(runtime.handle().clone(), doors, Arc::clone(&draw), explorer_action);
     let updater = Arc::new(Updater::new());
     {
         let _guard = runtime.enter();
@@ -1023,6 +1105,7 @@ fn main() {
         links,
         files,
         shelf,
+        explorer,
         remote,
         desk,
         runtime: runtime.handle().clone(),
@@ -1048,6 +1131,7 @@ fn main() {
         log::error!("Window loop ended: {error}");
     }
     // Closing the windows says goodbye to each phone; give those messages a moment to leave.
+    app.shared.explorer.shutdown();
     app.viewers.clear();
     drop(app);
     runtime.shutdown_timeout(Duration::from_millis(500));

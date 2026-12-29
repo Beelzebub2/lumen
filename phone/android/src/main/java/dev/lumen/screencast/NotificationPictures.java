@@ -60,7 +60,7 @@ final class NotificationPictures {
             if (bitmap == null) {
                 Icon icon = parcelable(extras, "android.pictureIcon", Icon.class);
                 Drawable drawable = icon == null ? null : icon.loadDrawable(context);
-                if (drawable instanceof BitmapDrawable) bitmap = ((BitmapDrawable) drawable).getBitmap();
+                if (drawable != null) bitmap = drawPicture(drawable);
             }
             if (bitmap == null) bitmap = newestPicture(context, extras);
             return bitmap == null ? null : jpeg(bitmap);
@@ -124,6 +124,21 @@ final class NotificationPictures {
         drawable.setBounds((side - width) / 2, (side - height) / 2, (side - width) / 2 + width, (side - height) / 2 + height);
         drawable.draw(new Canvas(square));
         return square;
+    }
+
+    /** Extracts a bitmap from any Drawable, drawing non-BitmapDrawables into a bounded software bitmap. */
+    private static Bitmap drawPicture(Drawable drawable) {
+        if (drawable instanceof BitmapDrawable) return ((BitmapDrawable) drawable).getBitmap();
+        int width = Math.max(1, drawable.getIntrinsicWidth());
+        int height = Math.max(1, drawable.getIntrinsicHeight());
+        float scale = Math.min(1f, SHOWN / (float) Math.max(width, height));
+        int outW = Math.max(1, Math.round(width * scale));
+        int outH = Math.max(1, Math.round(height * scale));
+        Bitmap bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        drawable.setFilterBitmap(true);
+        drawable.setBounds(0, 0, outW, outH);
+        drawable.draw(new Canvas(bitmap));
+        return bitmap;
     }
 
     /** A picture in the graphics memory can't be drawn from. */

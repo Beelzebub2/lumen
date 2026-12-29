@@ -54,6 +54,8 @@ use toast::{ToastEvent, Toaster};
 
 /// How many notifications the list keeps, newest first. In memory only.
 const HISTORY: usize = 100;
+/// How many of the newest notifications in history keep their large picture preview.
+const HISTORY_PICTURES: usize = 20;
 /// How much of a notification goes to the Start menu's panel, which shows two lines of it.
 const RECENT_TEXT: usize = 160;
 /// What Lumen calls its own notifications; a phone's keys never start like this.
@@ -84,7 +86,7 @@ impl Entry {
 }
 
 /// A notification as Lumen's window lists it: only what the privacy settings let it say.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub phone: String,
     pub key: String,
@@ -96,6 +98,8 @@ pub struct Item {
     /// When it was posted, in milliseconds since 1970.
     pub time: u64,
     pub icon: Option<PathBuf>,
+    pub avatar: Option<Art>,
+    pub picture: Option<Art>,
 }
 
 /// What a notification shows on this PC, after the privacy settings.
@@ -181,7 +185,18 @@ fn listed<'a>(settings: &Settings, notification: &'a Notification, locked: bool,
 /// A notification as Lumen's window lists it, or `None` for one that must not show now.
 fn item(settings: &Settings, entry: &Entry, locked: bool, presenting: bool, icon: Option<PathBuf>) -> Option<Item> {
     let notification = &entry.notification;
-    let (title, text) = listed(settings, notification, locked, presenting)?;
+    let shown = showing(settings, notification, locked, false, presenting);
+    let (title, text) = match shown {
+        Showing::Nothing => return None,
+        Showing::Hidden => (app_name(notification), "New notification"),
+        Showing::Full if notification.title.is_empty() => (app_name(notification), notification.text.as_str()),
+        Showing::Full => (notification.title.as_str(), notification.text.as_str()),
+    };
+    let (avatar, picture) = if shown == Showing::Full {
+        (entry.arts.avatar.clone(), entry.arts.picture.clone())
+    } else {
+        (None, None)
+    };
     Some(Item {
         phone: entry.phone.clone(),
         key: notification.key.clone(),
@@ -191,7 +206,17 @@ fn item(settings: &Settings, entry: &Entry, locked: bool, presenting: bool, icon
         text: text.trim().to_string(),
         time: notification.time,
         icon,
+        avatar,
+        picture,
     })
+}
+
+/// Bounds history length and drops large picture previews from older entries.
+fn trim_history(history: &mut VecDeque<Entry>) {
+    history.truncate(HISTORY);
+    for old in history.iter_mut().skip(HISTORY_PICTURES) {
+        old.arts.picture = None;
+    }
 }
 
 /// By when the phones got them: one that links later brings notifications older than those already here. Those without a
@@ -854,6 +879,9 @@ impl Hub {
             // It was on its way when the person turned it off.
             return;
         }
+        if is_duplicate_plain(&self.history, &entry) {
+            return;
+        }
         self.history.retain(|known| !known.is(&entry.phone, &entry.notification.key));
         let known = self.live.iter().position(|known| known.is(&entry.phone, &entry.notification.key));
         match kind {
@@ -861,9 +889,8 @@ impl Hub {
                 if let Some(known) = known {
                     self.live.remove(known);
                 }
-                // The list has no room for large pictures.
-                self.history.push_front(Entry { arts: Arts { picture: None, ..entry.arts.clone() }, ..entry.clone() });
-                self.history.truncate(HISTORY);
+                self.history.push_front(entry.clone());
+                trim_history(&mut self.history);
             }
             // What goes on keeps its place in the list, however often it changes.
             _ => match known {
@@ -1548,6 +1575,35 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_recent_pictures_and_hidden_items_strip_them() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 120, 220, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let art = Art::read(&png.into_inner()).unwrap();
+        let arts = Arts { avatar: Some(art.clone()), picture: Some(art.clone()) };
+        let entry = Entry { phone: "phone".into(), notification: notification(), arts };
+
+        let full = item(&Settings::default(), &entry, false, false, None).unwrap();
+        assert_eq!((full.avatar.as_ref(), full.picture.as_ref()), (Some(&art), Some(&art)));
+        let locked = item(&Settings::default(), &entry, true, false, None).unwrap();
+        assert_eq!((locked.avatar, locked.picture), (None, None));
+        let sensitive = Entry { notification: Notification { sensitive: true, ..notification() }, ..entry.clone() };
+        let hidden = item(&Settings::default(), &sensitive, false, false, None).unwrap();
+        assert_eq!((hidden.avatar, hidden.picture), (None, None));
+        let mut no_text = Settings::default();
+        no_text.notification_text = false;
+        let hidden_text = item(&no_text, &entry, false, false, None).unwrap();
+        assert_eq!((hidden_text.avatar, hidden_text.picture), (None, None));
+
+        let mut history = VecDeque::new();
+        for i in 0..(HISTORY_PICTURES + 5) {
+            history.push_front(Entry { notification: Notification { key: format!("k{i}"), ..notification() }, ..entry.clone() });
+        }
+        trim_history(&mut history);
+        assert!(history.iter().take(HISTORY_PICTURES).all(|e| e.arts.picture.is_some()));
+        assert!(history.iter().skip(HISTORY_PICTURES).all(|e| e.arts.picture.is_none() && e.arts.avatar.is_some()));
+    }
+
+    #[test]
     fn the_person_can_choose_to_see_more() {
         let mut settings = Settings::default();
         settings.quiet_when_busy = false;
@@ -1658,4 +1714,35 @@ mod tests {
         state.record_outgoing(now, old, 42);
         assert_eq!(state.targets_for_pending(now + PENDING_CLIP_TTL, &with_p3), None);
     }
+
+    #[test]
+    fn silent_unchanged_plain_repost_is_suppressed() {
+        let mut history = VecDeque::new();
+        let entry = Entry { phone: "p1".into(), notification: notification(), arts: Arts::default() };
+        history.push_front(entry.clone());
+
+        let mut silent_same = entry.clone();
+        silent_same.notification.silent = true;
+        assert!(is_duplicate_plain(&history, &silent_same));
+
+        let mut silent_new = entry.clone();
+        silent_new.notification.silent = true;
+        silent_new.notification.text = "Actually at 1:30?".into();
+        assert!(!is_duplicate_plain(&history, &silent_new));
+
+        let mut loud_same = entry;
+        loud_same.notification.silent = false;
+        assert!(!is_duplicate_plain(&history, &loud_same));
+    }
+}
+
+/// Skips silent plain re-posts that carry the exact same title and text as the notification already listed.
+fn is_duplicate_plain(history: &VecDeque<Entry>, entry: &Entry) -> bool {
+    entry.notification.kind == Kind::Plain
+        && entry.notification.silent
+        && history.iter().any(|known| {
+            known.is(&entry.phone, &entry.notification.key)
+                && known.notification.title == entry.notification.title
+                && known.notification.text == entry.notification.text
+        })
 }

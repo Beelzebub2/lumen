@@ -16,7 +16,7 @@ pub struct Rates {
 }
 
 /// For a picture that leaves the network.
-pub const AWAY: Rates = Rates { min: 400_000, start: 2_000_000, max: 8_000_000 };
+pub const AWAY: Rates = Rates { min: 400_000, start: 3_500_000, max: 12_000_000 };
 /// A little less than the relay lets through, which leaves room for sound and for packets sent again.
 const RELAYED_MAX: u32 = 3_400_000;
 
@@ -91,6 +91,11 @@ impl RateControl {
         self.rate = (self.rate * factor).clamp(self.rates.min as f64, self.rates.max as f64);
         self.rate()
     }
+}
+
+/// Only RTP media packets should be paced; STUN, DTLS/SCTP control channels, and RTCP (RFC 5761) go out immediately.
+pub fn should_pace(packet: &[u8]) -> bool {
+    matches!(packet.first(), Some(128..=191)) && !matches!(packet.get(1), Some(192..=223))
 }
 
 /// Spreads packets out so a big picture doesn't leave as one burst, which Wi-Fi and the PC's socket drop
@@ -212,5 +217,16 @@ mod tests {
         let mut control = RateControl::new(RATES);
         let rate = control.report(Some(0.5), 3, 5);
         assert!(rate > RATES.start);
+    }
+
+    #[test]
+    fn only_rtp_media_is_paced() {
+        assert!(should_pace(&[0x80, 96, 0, 1]), "RTP video");
+        assert!(should_pace(&[0x90, 111, 0, 1]), "RTP audio with extension");
+        assert!(!should_pace(&[0x80, 200, 0, 1]), "RTCP SR");
+        assert!(!should_pace(&[0x80, 206, 0, 1]), "RTCP PLI/PSFB");
+        assert!(!should_pace(&[0x00, 0x01, 0, 0]), "STUN");
+        assert!(!should_pace(&[0x17, 0xfe, 0xfd]), "DTLS/SCTP");
+        assert!(!should_pace(&[]));
     }
 }

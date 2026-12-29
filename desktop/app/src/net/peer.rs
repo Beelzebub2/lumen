@@ -23,7 +23,7 @@ use super::session::Event;
 /// Larger control messages are never needed; anything bigger is not from Lumen.
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
 /// A path that stops answering for this long is given up and the connection starts over.
-const DISCONNECT_GRACE: Duration = Duration::from_secs(4);
+const DISCONNECT_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -292,7 +292,7 @@ impl Peer {
         let pt = match self.present_pt {
             Some(pt) => pt,
             None => {
-                // Packetization mode 1 splits big pictures over many packets; constrained baseline first.
+                // Packetization mode 1 splits big pictures over many packets; High profile first for sharper text.
                 let mut choices: Vec<_> = writer
                     .payload_params()
                     .filter(|params| params.spec().codec == Codec::H264)
@@ -301,9 +301,11 @@ impl Peer {
                         let mode = format.packetization_mode == Some(1);
                         let profile = format.profile_level_id.map(|id| id >> 8);
                         let rank = match profile {
-                            Some(0x42e0) => 0,
-                            Some(0x4200) | Some(0x4d00) | Some(0x6400) => 1,
-                            _ => 2,
+                            Some(0x6400) => 0,
+                            Some(0x4d00) => 1,
+                            Some(0x42e0) => 2,
+                            Some(0x4200) => 3,
+                            _ => 4,
                         };
                         (!mode, rank, params.pt())
                     })
@@ -352,11 +354,11 @@ impl Peer {
             match self.rtc.poll_output().map_err(|error| format!("WebRTC failed: {error}"))? {
                 Output::Timeout(at) => break at,
                 Output::Transmit(transmit) => match &mut self.pace {
-                    Some((_, pacer)) => {
+                    Some((_, pacer)) if lumen_link::rate::should_pace(&transmit.contents) => {
                         let contents: Vec<u8> = transmit.contents.into();
                         pacer.push(contents.len(), (transmit.source, transmit.destination, contents));
                     }
-                    None => self.transmit(transmit.source, transmit.destination, &transmit.contents),
+                    _ => self.transmit(transmit.source, transmit.destination, &transmit.contents),
                 },
                 Output::Event(event) => self.on_event(event, events, media),
             }

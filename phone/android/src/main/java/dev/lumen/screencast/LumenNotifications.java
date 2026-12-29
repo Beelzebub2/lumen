@@ -47,11 +47,8 @@ public class LumenNotifications extends NotificationListenerService {
     private static volatile LumenNotifications connected;
     /** Apps whose icon Rust already has. */
     private final Set<String> iconsGiven = new HashSet<>();
-    /**
-     * Notifications on the phone now, to tell a new one from an update, with the time of the newest chat message
-     * already passed on (0 when it isn't a chat).
-     */
-    private final Map<String, Long> shown = new HashMap<>();
+    /** Tracks active notifications and recent chat watermarks to suppress unchanged re-posts. */
+    private final NotificationDedup dedup = new NotificationDedup();
     /** What goes on for a while now, by its key. */
     private final Map<String, Going> going = new HashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -74,9 +71,40 @@ public class LumenNotifications extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         connected = this;
+        seedActiveNotifications();
         LinkService.syncIfNeeded(this);
         PhoneMedia.refresh();
         Log.i(TAG, "Reading notifications");
+    }
+
+    /** Seeds already-posted unread notifications so they are not re-sent when another chat updates. */
+    private void seedActiveNotifications() {
+        try {
+            StatusBarNotification[] all = getActiveNotifications();
+            if (all == null) return;
+            for (StatusBarNotification posted : all) {
+                Notification notification = posted.getNotification();
+                if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                if (!kindOf(posted).equals(NotificationKind.PLAIN)) continue;
+                if (posted.isOngoing() || !posted.isClearable()) continue;
+                Bundle extras = notification.extras;
+                CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
+                CharSequence text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                if (text == null) text = extras.getCharSequence(Notification.EXTRA_TEXT);
+                CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+                if (lines != null && lines.length > 0) text = firstLines(lines);
+                Chat chat = Chat.of(extras, 0);
+                if (chat != null) {
+                    if (chat.title != null) title = chat.title;
+                    text = chat.text;
+                    dedup.seed(posted.getKey(), true, chat.newest, str(title), str(text));
+                } else {
+                    dedup.seed(posted.getKey(), false, 0L, str(title), str(text));
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.i(TAG, "Could not seed active notifications");
+        }
     }
 
     @Override
@@ -160,7 +188,7 @@ public class LumenNotifications extends NotificationListenerService {
         // Nobody gets this kind. One that was of another kind before has to end there, so Rust hears of it.
         int bit = elsewhere ? 0 : kind.equals(NotificationKind.RINGING) ? Bridge.WANTS_CALLS : Bridge.WANTS_LIVE;
         if (!plain && (wanted & bit) == 0 && (known == null || kind.equals(known.kind))) {
-            shown.putIfAbsent(key, 0L);
+            dedup.seed(key, false, 0L, "", "");
             return;
         }
         if (plain || elsewhere) {
@@ -173,28 +201,34 @@ public class LumenNotifications extends NotificationListenerService {
         }
         // It only says that something runs, or is told of elsewhere. What went on before is over.
         if (elsewhere || (plain && ongoing)) {
-            shown.putIfAbsent(key, 0L);
+            dedup.seed(key, false, 0L, "", "");
             if (known != null) worker.execute(() -> Bridge.notificationRemoved(key));
             return;
         }
-        Long passedOn = shown.get(key);
-        boolean update = passedOn != null;
+        long after = dedup.chatWatermark(key);
+        boolean update = dedup.isKnown(key);
         CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
         CharSequence text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
         if (text == null) text = extras.getCharSequence(Notification.EXTRA_TEXT);
         CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
         if (lines != null && lines.length > 0) text = firstLines(lines);
-        Chat chat = Chat.of(extras, update ? passedOn : 0);
+        Chat chat = Chat.of(extras, after);
         boolean nothingNew = false;
         if (chat != null) {
             if (chat.title != null) title = chat.title;
             text = chat.text;
             nothingNew = !chat.news;
-            shown.put(key, Math.max(chat.newest, update ? passedOn : 0));
-        } else {
-            shown.put(key, 0L);
         }
         Ranking ranking = rankingOf(key);
+        maybeSendScreenshot(posted, notification, extras, ranking, app);
+        String named = str(title);
+        String said = str(text);
+        if (plain && !dedup.shouldSendPlain(key, chat != null, chat != null && chat.news, chat != null ? chat.newest : 0L, named, said)) {
+            return;
+        }
+        if (!plain) {
+            dedup.seed(key, chat != null, chat != null ? chat.newest : 0L, named, said);
+        }
         boolean isPrivate = isPrivate(notification, ranking);
         // A chat updated with no new message from someone else (say, the person's own reply) makes no sound.
         boolean silent = nothingNew || isSilent(notification, ranking, update);
@@ -207,12 +241,9 @@ public class LumenNotifications extends NotificationListenerService {
             replies[i] = buttons.get(i).takesText();
             roles[i] = buttons.get(i).role;
         }
-        maybeSendScreenshot(posted, notification, extras, ranking, app);
         // What counts the time, such as a call, says since when. A timer counts towards a time that is yet to come.
         boolean since = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && notification.when > 0 && notification.when < posted.getPostTime();
         long time = since ? notification.when : posted.getPostTime();
-        String named = str(title);
-        String said = str(text);
         String about = str(extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
         int percent = percentOf(extras);
         boolean newApp = iconsGiven.add(app);
@@ -229,7 +260,7 @@ public class LumenNotifications extends NotificationListenerService {
     @Override
     public void onNotificationRemoved(StatusBarNotification removed) {
         String key = removed.getKey();
-        shown.remove(key);
+        dedup.removed(key);
         going.remove(key);
         // After what is still on its way there.
         worker.execute(() -> Bridge.notificationRemoved(key));
@@ -402,7 +433,7 @@ public class LumenNotifications extends NotificationListenerService {
             for (int i = 0; i < bodies.size(); i++) {
                 String line = named ? senders.get(i) + ": " + bodies.get(i) : bodies.get(i).toString();
                 last = line;
-                if (times.get(i) <= after) continue;
+                if (after > 0 && times.get(i) <= after) continue;
                 picked.addLast(line);
                 if (picked.size() > MAX_LINES) picked.removeFirst();
             }

@@ -105,6 +105,7 @@ New screenshots can go to the PC by themselves, ready to paste. Press **Set up**
 - **Web pages:** share a page with **Send to PC** and it opens on the PC. To open one on the phone, type or paste its address on the **Files** page. A locked phone shows a notification instead.
 - **Photos:** the **Photos** page shows the phone's photos and videos, the newest first. Click one to see it large, copy it or save it, or pick several and save them together.
 - **Folders:** the lower half of the **Files** page opens the phone's folders. You can save files from them and send files to them; PhoneDeskSync never changes or deletes what is there.
+- **File Explorer (Windows):** turn on **Show your phones in File Explorer** under **Settings** to pin linked phones in File Explorer's sidebar using Windows' built-in Cloud Files API (no admin rights or extra driver). Files stay on the phone until opened, and files copied into a phone folder are sent there. Deleting or renaming phone placeholders is blocked to match PhoneDeskSync's non-destructive storage policy. If the phone returns an invalid name or a renamed upload would collide with another local entry, PhoneDeskSync keeps the local copy instead of replacing that entry.
 
 Files go in both directions as soon as the phone and the PC are linked; each side has a switch to refuse them. Photos and folders are off until you turn them on under **Settings > Files and photos** on the phone, and Android asks for its own permission.
 

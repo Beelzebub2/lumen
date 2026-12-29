@@ -22,11 +22,11 @@ impl Drop for Only {
     }
 }
 
-/// What the running Lumen is found by. A test copy with its own LUMEN_DATA_DIR is a Lumen of its own.
+/// What the running Lumen is found by. A test copy with its own data dir is a Lumen of its own.
 pub fn name() -> String {
-    match std::env::var("LUMEN_DATA_DIR") {
-        Ok(dir) if !dir.is_empty() => format!("Lumen {}", dir.replace('\\', "/").to_lowercase()),
-        _ => "Lumen".into(),
+    match crate::store::configured_data_dir() {
+        Some(dir) => format!("Lumen {}", dir.display().to_string().replace('\\', "/").to_lowercase()),
+        None => "Lumen".into(),
     }
 }
 
