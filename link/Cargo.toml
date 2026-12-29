@@ -1,6 +1,6 @@
 [package]
 name = "lumen-link"
-version = "1.16.0"
+version = "1.17.0"
 description = "How a PhoneDeskSync phone and a PhoneDeskSync PC keep in touch: the messages, the handshake and the encrypted frames"
 license = "GPL-3.0-only"
 edition = "2021"

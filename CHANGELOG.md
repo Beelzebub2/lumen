@@ -4,6 +4,31 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-29
+
+**Update both apps over your existing installation.** App and package identities, saved pairs and existing download filenames remain unchanged. This is the GitHub release; the separate Google Play and Microsoft Store submission processes are not part of this release.
+
+### Added
+
+- **Play with other audio** on Android, under **Settings > Link**, plays a PC's sound alongside other apps instead of requesting exclusive audio focus. It starts off, and can also be toggled from the playback notification.
+- The phone's About page links to the repository's public privacy policy and has clearer privacy and optional-permission information.
+
+### Changed
+
+- In trackpad mode while zoomed into the PC's screen on the phone, the viewport follows the pointer, including in portrait and landscape, while keeping the screen's edges reachable.
+- Windows installations from the Microsoft Store identify the Store as their update channel rather than suggesting PhoneDeskSync Setup. Normal GitHub installer and Linux package updates are unchanged.
+- Clarified that remote browsing exposes only accessible shared storage and authorized photos and videos, and cannot delete or overwrite existing files.
+
+### Fixed
+
+- If Android refuses to start app-audio playback capture, release the recorder and keep video sharing available without falling back to the microphone.
+- Queued remote-control gestures check that the accessibility service and the viewer are still authorized before continuing.
+
+### Distribution and server notes
+
+- The source now includes a separate, unsigned Google Play build and its permission-specific behavior. It is not being published by this GitHub release; the direct APK retains its existing signed APK update path and background clipboard options.
+- The source includes the new verified-account deletion flow and relay revocation/retention safeguards. The official relay and website require a separate, verified deployment. The GitHub APK does not expose the account-deletion request button while that flow is being prepared; existing local pairing and Forget remain available.
+
 ## [1.16.0] - 2026-12-29
 
 **Update both apps over your existing installation.** The app and package identities, saved pairs and existing download filenames remain unchanged. Version 1.15.0 and later can follow the planned repository rename. If an older app cannot find updates, download the [official update](https://github.com/Beelzebub2/lumen/releases/latest) manually and install it over the old version.
@@ -307,7 +332,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/lumen/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/phonedesksync/compare/v1.17.0...HEAD
+[1.17.0]: https://github.com/Beelzebub2/phonedesksync/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/Beelzebub2/lumen/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/Beelzebub2/lumen/compare/v1.13.0...v1.14.0
