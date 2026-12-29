@@ -44,6 +44,8 @@
     <string name="speaker_ask_channel_description">Asks before this phone plays a PC\'s sound, when Android needs a tap to allow it</string>
     <string name="speaker_title">Playing %1$s\'s sound</string>
     <string name="speaker_stop">Stop</string>
+    <string name="speaker_mix_on">Mix audio: On</string>
+    <string name="speaker_mix_off">Mix audio: Off</string>
     <string name="speaker_ask_title">%1$s wants to play its sound here</string>
     <string name="speaker_ask_text">Tap to use this phone as its speaker.</string>
 

@@ -100,6 +100,8 @@ pub struct Settings {
     pub ring: bool,
     /// Whether this phone may play a linked PC's sound, as its speaker.
     pub speaker: bool,
+    /// Whether a PC's sound plays alongside other apps here instead of pausing them.
+    pub speaker_mix: bool,
     /// Whether linked PCs may put files in Lumen's folder in the downloads.
     pub files: bool,
     /// Whether a linked PC may open a web page here.
@@ -156,6 +158,7 @@ impl Default for Settings {
             status: true,
             ring: true,
             speaker: true,
+            speaker_mix: false,
             files: true,
             open_links: true,
             media: true,
@@ -662,5 +665,19 @@ mod tests {
         assert!(settings.complete());
         assert!(is_pin(&settings.pin));
         assert_eq!((settings.fps, settings.bitrate_mbps, settings.sound), (60, 50, false));
+    }
+
+    #[test]
+    fn speaker_mix_defaults_off_and_persists() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.speaker_mix);
+        assert!(!Settings::default().speaker_mix);
+        let dir = std::env::temp_dir().join(format!("lumen-phone-speaker-mix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir);
+        store.update(|settings| settings.speaker_mix = true);
+        assert!(Store::open(&dir).get().speaker_mix);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

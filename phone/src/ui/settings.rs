@@ -278,6 +278,10 @@ fn link(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, now: f64, action: 
     if let Some(on) = card.icon(&icons::SPEAKER, false).switch(ui, "speaker", "Play a PC's sound", detail, settings.speaker, settings.link) {
         change(action, move |settings| settings.speaker = on);
     }
+    let detail = "Keep a PC's sound playing alongside music, videos and other apps on this phone.";
+    if let Some(on) = card.icon(&icons::SPEAKER, false).switch(ui, "speaker-mix", "Play with other audio", detail, settings.speaker_mix, settings.link && settings.speaker) {
+        change(action, move |settings| settings.speaker_mix = on);
+    }
     card.end(ui);
     page.note(ui, "Link always uses your own network when both devices are on it.", theme::FAINT);
 }
