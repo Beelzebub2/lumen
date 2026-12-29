@@ -93,11 +93,11 @@ impl Hands {
 
     /// From now on, pointing at something means on this screen. Returns it, to be captured.
     pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
-        let item: Item = match self {
+        let item = match self {
             Hands::X11(x11) => {
                 x11.on = Some(screen.clone());
                 let from = (screen.left.max(0) as u32, screen.top.max(0) as u32);
-                Ok(Item::screen(Source::X11 { from, to: (from.0 + screen.width - 1, from.1 + screen.height - 1) }))
+                Item::screen(Source::X11 { from, to: (from.0 + screen.width - 1, from.1 + screen.height - 1) })
             }
             Hands::Portal(portal) => {
                 let node = screen.id.parse().map_err(|_| "no such screen")?;
@@ -105,9 +105,9 @@ impl Hands {
                 let remote = zbus::block_on(async {
                     Screencast::new().await?.open_pipe_wire_remote(&portal.session, OpenPipeWireRemoteOptions::default()).await
                 });
-                Ok(Item::screen(Source::PipeWire { remote: remote.map_err(text_of)?, node }))
+                Item::screen(Source::PipeWire { remote: remote.map_err(text_of)?, node })
             }
-        }?;
+        };
         let _ = self.point_at(0.5, 0.5);
         Ok(item)
     }
