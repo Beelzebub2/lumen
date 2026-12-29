@@ -10,7 +10,7 @@ This is an optional, once-per-reviewed-bundle smoke test, not store publication,
 - Optional `AAB_SHA256`: expected AAB SHA-256; mismatch aborts. `REVIEWED_SHA` (or `PDS_CAPTURE_COMMIT`) verifies the actual checkout and records the reviewed commit. `PDS_CAPTURE_API` defaults to 35 (35 or 36 allowed). `PDS_CAPTURE_PYTHON` defaults to python3 (use /usr/bin/python3 for Ubuntu distro Pillow).
 - Official Android SDK CLI installed and Android licenses already accepted; standard `emulator`, `platform-tools`, and `system-images;android-35;default;x86_64` (or API 36). This procedure downloads nothing. Java/keytool, Tesseract English OCR, and Python Pillow must already be installed.
 
-Run `bash phone/android/tools/play/capture-android.sh`. Missing/inaccessible KVM is a clean failure, without software emulation or retry.
+Run `bash phone/android/tools/play/capture-android.sh`. Missing/inaccessible KVM is a clean failure, without software emulation or retry. The hosted workflow first checks the real KVM character device, repairs access only if needed with exact ephemeral runner ownership and owner-only mode `0600`, and probes KVM API version 12. It emits only a fixed public preflight status, never device ownership or host identifiers. This repair refuses self-hosted runners and never grants broad permissions or changes group memberships.
 
 ## Process and limits
 

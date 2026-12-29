@@ -139,9 +139,27 @@ jobs:
           path: ${{ env.PDS_REVIEW }}/bundle.aab.age
           if-no-files-found: error
           retention-days: 3
+      - name: Check hardware acceleration on this disposable hosted runner
+        id: runtime-preflight
+        if: inputs.capture || inputs.playback != 'none'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 phone/android/tools/play/runtime-kvm-test.py
+          /usr/bin/python3 phone/android/tools/play/runtime-kvm.py
+      - name: Deliver only fixed KVM preflight status
+        if: steps.runtime-preflight.outcome == 'success' || steps.runtime-preflight.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: play-runtime-preflight-${{ github.run_id }}
+          path: ${{ env.PDS_REVIEW }}/public/runtime-preflight.json
+          if-no-files-found: warn
+          retention-days: 3
       - name: Optional clean-emulator capture (no raw upload)
         id: capture
-        if: inputs.capture
+        if: inputs.capture && steps.runtime-preflight.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 18
         shell: bash
@@ -200,7 +218,7 @@ jobs:
           retention-days: 3
       - name: Optional genuine synthetic playback qualification (same AAB, no external network)
         id: playback
-        if: inputs.playback != 'none'
+        if: inputs.playback != 'none' && steps.runtime-preflight.outcome == 'success'
         continue-on-error: true
         timeout-minutes: ${{ inputs.playback == 'api35-34-36' && 55 || 23 }}
         shell: bash
@@ -246,13 +264,27 @@ jobs:
           path: ${{ env.PDS_REVIEW }}/public/playback-report.json
           if-no-files-found: warn
           retention-days: 3
-      - name: Report incomplete playback qualification
-        if: inputs.playback != 'none' && steps.playback.outcome != 'success'
+      - name: Report incomplete requested runtime qualification
+        if: always() && (steps.runtime-preflight.outcome == 'success' || steps.runtime-preflight.outcome == 'failure')
+        shell: bash
+        env:
+          KVM_OUTCOME: ${{ steps.runtime-preflight.outcome }}
+          PLAYBACK_OUTCOME: ${{ steps.playback.outcome }}
+          CAPTURE_OUTCOME: ${{ steps.capture.outcome }}
+          CAPTURE_SEALED: ${{ steps.seal-capture.outputs.ready }}
         run: |
-          echo "::error::Playback fixture incomplete; no API/device approval inferred. Review aggregate report if available."
-          exit 1
-      - name: Report incomplete capture or consent check
-        if: inputs.capture && (steps.capture.outcome != 'success' || steps.seal-capture.outputs.ready != 'true')
-        run: |
-          echo "::error::Capture or consent validation incomplete. Any encrypted image set is for private review only."
-          exit 1
+          set -euo pipefail
+          failed=0
+          if [[ "$KVM_OUTCOME" != success ]]; then
+            echo "::error::Hosted KVM preflight failed. Review fixed runtime-preflight status; no emulator ran."
+            failed=1
+          fi
+          if [[ "$PDS_PLAYBACK" != none && "$PLAYBACK_OUTCOME" != success ]]; then
+            echo "::error::Playback fixture incomplete; no API/device approval inferred. Review aggregate report if available."
+            failed=1
+          fi
+          if [[ "$CAPTURE" == true && ( "$CAPTURE_OUTCOME" != success || "$CAPTURE_SEALED" != true ) ]]; then
+            echo "::error::Capture or consent validation incomplete. Any encrypted image set is for private review only."
+            failed=1
+          fi
+          exit "$failed"
