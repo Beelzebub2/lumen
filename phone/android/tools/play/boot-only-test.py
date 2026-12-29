@@ -29,6 +29,18 @@ def advance(progress, stage):
 
 
 class BootOnly(unittest.TestCase):
+    def test_guest_adb_socket_starts_local_daemon_on_shared_custom_port(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(D.socket,"socket") as sock, \
+             patch.dict(os.environ,{"ADB_SERVER_SOCKET":"tcp:example.invalid:5037","ANDROID_ADB_SERVER_PORT":"5037"}):
+            sock.return_value.__enter__.return_value.getsockname.return_value=("127.0.0.1",43127)
+            guest=D.Guest(Path(td),Path("/sdk"),35)
+            self.assertEqual(guest.env["ADB_SERVER_SOCKET"],"tcp:43127")
+            self.assertEqual(guest.env["ANDROID_ADB_SERVER_PORT"],"43127")
+            self.assertEqual(guest.env["ANDROID_SERIAL"],D.SERIAL)
+            with patch.object(D,"run",return_value=b"") as run:
+                guest.server(["start-server"],"isolated ADB server failed")
+                run.assert_called_once_with([guest.adb_bin,"start-server"],"isolated ADB server failed",15,guest.env)
+
     def test_trace_rejects_skipped_reordered_or_unknown_stage(self):
         trace=W.Trace();trace.mark("guest-setup")
         for bad in ("guest-ready","namespace","unknown"):

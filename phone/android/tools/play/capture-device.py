@@ -158,9 +158,11 @@ class Guest:
         home, avd = root / "android-home", root / "avd"
         home.mkdir()
         avd.mkdir()
+        # A host-prefixed tcp:127.0.0.1:<port> spec is treated as remote by adb start-server.
+        # tcp:<port> starts the local loopback daemon; the emulator uses the same custom port.
         self.env.update(HOME=str(home), ANDROID_HOME=str(sdk), ANDROID_SDK_ROOT=str(sdk), ANDROID_USER_HOME=str(home),
                         ANDROID_EMULATOR_HOME=str(home), ANDROID_AVD_HOME=str(avd),
-                        ANDROID_ADB_SERVER_PORT=str(self.port), ADB_SERVER_SOCKET=f"tcp:127.0.0.1:{self.port}",
+                        ANDROID_ADB_SERVER_PORT=str(self.port), ADB_SERVER_SOCKET=f"tcp:{self.port}",
                         ANDROID_SERIAL=SERIAL)
 
     def server(self, args, reason, seconds=15):
