@@ -1,11 +1,9 @@
+# Offline release-notes preview only. Store upload and submission automation
+# are intentionally disabled pending a lossless Partner Center metadata path.
+[CmdletBinding()]
 param(
-    [string]$MsixPath = "",
-    [string]$AppId = "",
     [string]$ChangelogPath = "",
     [string]$Version = "",
-    [string]$ReleaseNotes = "",
-    [string]$ListingLocale = "en-us",
-    [switch]$Commit,
     [switch]$SelfTest
 )
 
@@ -58,7 +56,7 @@ function Update-SubmissionReleaseNotes([string]$SubmissionJson, [string]$Locale,
     }
     $target = $props | Where-Object { $_.Name -ieq $Locale } | Select-Object -First 1
     if ($null -eq $target) {
-        $target = $props[0]
+        throw "Requested listing locale is absent; no other locale will be changed."
     }
     if ($null -eq $target.Value.baseListing) {
         throw "Listing '$($target.Name)' does not contain baseListing."
@@ -69,7 +67,17 @@ function Update-SubmissionReleaseNotes([string]$SubmissionJson, [string]$Locale,
     } else {
         $base | Add-Member -MemberType NoteProperty -Name "releaseNotes" -Value $Notes
     }
-    return ($submission | ConvertTo-Json -Depth 32 -Compress)
+    return ($submission | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop)
+}
+
+function Assert-Throws([scriptblock]$Action, [string]$ExpectedMessage) {
+    $caught = $false
+    try { & $Action | Out-Null }
+    catch {
+        if ($_.Exception.Message -notlike "*$ExpectedMessage*") { throw }
+        $caught = $true
+    }
+    if (-not $caught) { throw "Expected rejection: $ExpectedMessage" }
 }
 
 function Invoke-SelfTest {
@@ -119,13 +127,14 @@ Intro with **bold** text, ``inline code``, and a [link](https://example.com/rele
         }
 
         $mockMissing = '{"id":"2","listings":{"fr-FR":{"baseListing":{"description":"App"}}}}'
-        $patchedFallback = Update-SubmissionReleaseNotes $mockMissing "en-us" "Added notes"
-        $parsedFallback = $patchedFallback | ConvertFrom-Json
-        if ($parsedFallback.listings.'fr-FR'.baseListing.releaseNotes -ne "Added notes") {
-            throw "Release notes patch failed (fallback + missing property)"
-        }
-
-        Write-Host "publish-store-msix.ps1 self-test passed."
+        Assert-Throws { Update-SubmissionReleaseNotes $mockMissing "en-us" "Added notes" } "locale is absent"
+        $added = Update-SubmissionReleaseNotes $mockMissing "fr-fr" "Added notes" | ConvertFrom-Json
+        if ($added.listings.'fr-FR'.baseListing.releaseNotes -ne "Added notes") { throw "Missing property patch failed" }
+        $localized = Update-SubmissionReleaseNotes '{"listings":{"en-us":{"baseListing":{"releaseNotes":"Old"}},"fr-fr":{"baseListing":{"releaseNotes":"Francais"}}}}' "en-us" "New" | ConvertFrom-Json
+        if ($localized.listings.'fr-fr'.baseListing.releaseNotes -cne "Francais") { throw "Unrelated locale changed" }
+        # This command is a local release-notes preview only. A missing locale
+        # must fail closed even in offline JSON tests; no Store API is used.
+        Write-Host "Release-notes preview self-test passed."
     } finally {
         Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
     }
@@ -136,56 +145,7 @@ if ($SelfTest) {
     exit 0
 }
 
-if ([string]::IsNullOrWhiteSpace($MsixPath)) { throw "-MsixPath is required." }
-if (-not (Test-Path -LiteralPath $MsixPath)) { throw "MSIX file not found: $MsixPath" }
-$MsixPath = (Resolve-Path -LiteralPath $MsixPath).Path
-if ([System.IO.Path]::GetExtension($MsixPath) -ine ".msix") {
-    throw "Expected an .msix package path: $MsixPath"
+if ([string]::IsNullOrWhiteSpace($ChangelogPath) -or $Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Automated Store publication is disabled. Pass -ChangelogPath and a three-part -Version for an offline release-notes preview, or -SelfTest."
 }
-if ([string]::IsNullOrWhiteSpace($AppId)) { throw "-AppId is required." }
-
-foreach ($name in @("MSSTORE_TENANT_ID", "MSSTORE_SELLER_ID", "MSSTORE_CLIENT_ID", "MSSTORE_CLIENT_SECRET")) {
-    $value = [Environment]::GetEnvironmentVariable($name)
-    if ([string]::IsNullOrWhiteSpace($value)) {
-        throw "Missing required environment variable: $name"
-    }
-}
-
-& msstore reconfigure `
-    --tenantId $env:MSSTORE_TENANT_ID `
-    --sellerId $env:MSSTORE_SELLER_ID `
-    --clientId $env:MSSTORE_CLIENT_ID `
-    --clientSecret $env:MSSTORE_CLIENT_SECRET
-if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed with exit code $LASTEXITCODE" }
-
-$notes = $ReleaseNotes
-if ([string]::IsNullOrWhiteSpace($notes) -and -not [string]::IsNullOrWhiteSpace($ChangelogPath) -and -not [string]::IsNullOrWhiteSpace($Version)) {
-    $notes = Get-ChangelogNotes $ChangelogPath $Version
-}
-
-if (-not [string]::IsNullOrWhiteSpace($notes) -or -not $Commit) {
-    & msstore publish $MsixPath --appId $AppId --replacePackages --noCommit
-    if ($LASTEXITCODE -ne 0) { throw "msstore publish --noCommit failed with exit code $LASTEXITCODE" }
-
-    if (-not [string]::IsNullOrWhiteSpace($notes)) {
-        $submissionJson = (& msstore submission get $AppId) -join "`n"
-        if ($LASTEXITCODE -ne 0) { throw "msstore submission get failed with exit code $LASTEXITCODE" }
-        $updatedJson = Update-SubmissionReleaseNotes $submissionJson $ListingLocale $notes
-        $tempJson = Join-Path ([System.IO.Path]::GetTempPath()) ("msstore-submission-" + [Guid]::NewGuid().ToString("N") + ".json")
-        try {
-            [System.IO.File]::WriteAllText($tempJson, $updatedJson, (New-Object System.Text.UTF8Encoding $false))
-            & msstore submission update $AppId $tempJson
-            if ($LASTEXITCODE -ne 0) { throw "msstore submission update failed with exit code $LASTEXITCODE" }
-        } finally {
-            Remove-Item -LiteralPath $tempJson -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    if ($Commit) {
-        & msstore submission publish $AppId
-        if ($LASTEXITCODE -ne 0) { throw "msstore submission publish failed with exit code $LASTEXITCODE" }
-    }
-} else {
-    & msstore publish $MsixPath --appId $AppId --replacePackages
-    if ($LASTEXITCODE -ne 0) { throw "msstore publish failed with exit code $LASTEXITCODE" }
-}
+Get-ChangelogNotes $ChangelogPath $Version
