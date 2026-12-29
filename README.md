@@ -17,7 +17,7 @@ A saved PC connects without the PIN from then on, as soon as you go live. The ph
 
 The page reconnects by itself if Wi-Fi drops or sharing restarts. Tap **Stop sharing**, or use **Stop** in the notification, to end sharing.
 
-Downloads are also on [lumen.rrmtools.uk](https://lumen.rrmtools.uk).
+Downloads are also on [phonedesksync.rrmtools.uk](https://phonedesksync.rrmtools.uk).
 
 ### Updates
 
@@ -311,7 +311,7 @@ The workflow signs with the key stored in the repository secrets `ANDROID_KEYSTO
 
 ## Website
 
-`website/` holds lumen.rrmtools.uk: static pages, served by Caddy with `website/Caddyfile`. The downloads page reads the files, their checksums and the release notes from the GitHub releases API. Browsers and Cloudflare keep scripts, styles and pictures for a while, so raise the `?v=` on `site.css`, `site.js` and `scene.js` when you change them, and give a changed picture a new name.
+`website/` holds phonedesksync.rrmtools.uk: static pages, served by Caddy with `website/Caddyfile`. The downloads page reads the files, their checksums and the release notes from the GitHub releases API. Browsers and Cloudflare keep scripts, styles and pictures for a while, so raise the `?v=` on `site.css`, `site.js` and `scene.js` when you change them, and give a changed picture a new name.
 
 ## Libraries
 
