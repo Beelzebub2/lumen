@@ -93,6 +93,7 @@ impl Video {
 
     /// Lets one half of a pair in, as long as the returned pass exists.
     pub fn admit(self: &Arc<Self>, mailbox: &str, role: Role, meter: Option<Arc<Meter>>) -> Option<(Door, Pass)> {
+        if meter.as_ref().is_some_and(|meter| !meter.active()) { return None; }
         let door = Door::new(self.port);
         let (id, key) = door.parts()?;
         let mut sides = self.sides.lock().unwrap();
@@ -115,6 +116,7 @@ impl Video {
         let mut sides = self.sides.lock().unwrap();
         let sides = &mut *sides;
         let side = sides.by_id.get_mut(&id)?;
+        if side.meter.as_ref().is_some_and(|meter| !meter.active()) { return None; }
         let knock = Knock::read(data, &side.key)?;
         if knock.counter <= side.counter {
             return None;
@@ -136,7 +138,10 @@ impl Video {
         let mut sides = self.sides.lock().unwrap();
         let sides = &mut *sides;
         let side = sides.by_id.get(sides.by_address.get(&from)?)?;
-        let fresh = |side: &Side| side.address.filter(|(_, at)| now.saturating_duration_since(*at) < LASTS);
+        let fresh = |side: &Side| {
+            if side.meter.as_ref().is_some_and(|meter| !meter.active()) { return None; }
+            side.address.filter(|(_, at)| now.saturating_duration_since(*at) < LASTS)
+        };
         fresh(side).filter(|(address, _)| *address == from)?;
         let (mailbox, role) = &side.pair;
         let (halves, bucket) = sides.pairs.get_mut(mailbox)?;
@@ -152,10 +157,8 @@ impl Video {
         sides.server.take(size, now);
         // In and out again.
         let carried = 2 * size as u64;
+        if side.meter.as_ref().is_some_and(|meter| !meter.add(carried)) { return None; }
         self.month.add(carried);
-        if let Some(meter) = &side.meter {
-            meter.add(carried);
-        }
         Some(to)
     }
 
@@ -211,6 +214,27 @@ mod tests {
             assert_eq!(video.sides.lock().unwrap().by_address.values().any(|id| *id == door.parts().unwrap().0), opens);
         }
         way
+    }
+
+    #[tokio::test]
+    async fn deleted_account_cannot_use_an_existing_video_pass() {
+        let limits = Limits::default();
+        let mut store = Store::open(":memory:").unwrap();
+        let usage = Usage::open(&store, limits.account_month, limits.server_month, 0).unwrap();
+        let owner = store.account(1);
+        let meter = usage.account(&store, &owner, 0).unwrap();
+        let video = Video::new(5000, &limits, usage.server.clone());
+        let now = Instant::now();
+        let (phone, pc) = (address(1), address(2));
+        let (phone_door, _phone_pass) = video.admit("a", Role::Phone, Some(meter.clone())).unwrap();
+        let (pc_door, _pc_pass) = video.admit("a", Role::Pc, Some(meter.clone())).unwrap();
+        enter(&video, &phone_door, phone, now).await;
+        enter(&video, &pc_door, pc, now).await;
+        assert!(matches!(video.packet(&[128; 1200], phone, now), Next::Forward(_)));
+        usage.delete_account(&mut store, &owner, 0).unwrap();
+        assert_eq!(video.packet(&[128; 1200], phone, now), Next::Drop);
+        assert_eq!(video.packet(&[128; 1200], pc, now), Next::Drop);
+        assert!(video.admit("a", Role::Phone, Some(meter)).is_none());
     }
 
     #[tokio::test]

@@ -64,7 +64,8 @@ Remote Link is off until you turn it on for a pair. [What a server sees](remote-
 - For its limits, it also knows how many phones and PCs are connected right now and how much data all of them used this month. Those numbers name nobody.
 - IP addresses are in its memory while you are connected and a while after, to slow down attackers. It writes one to its log only when someone shows a wrong key or code. The log holds at most 6 MB and then drops its oldest lines.
 - When you forget a pair, the server also forgets which account it belonged to and when it was last used.
-- When GitHub signs you in, the server reads your account's number and age, then throws GitHub's answer and access away. GitHub lists the Remote Link sign-in app you authorized in your settings; it may appear under the old Lumen name.
+- Account deletion on the official relay removes all account-linked device enrollments, invitations, and individual usage history. To prevent repeatedly deleting and creating accounts solely to reset the monthly allowance, the relay retains only a purpose-separated keyed pseudonymous marker for the UTC month, that month number and consumed allowance capped at the monthly limit. No account ID, device keys, mailbox, profile or historical monthly totals are stored in that marker. If you register again in the same month, the consumed allowance still applies. The marker has no effect after the next UTC month starts and the relay purges it on the next successful housekeeping pass (normally every 30 seconds) while running, or at startup if offline. Permanent abuse blocks retain the keyed account hash necessary to uphold the block; previously forgotten pairs keep disassociated random key/mailbox tombstones for replay safety, with no automatic expiry. The account deletion page explains these exceptions before confirmation.
+- When GitHub signs you in, the server reads your account's number and age, then throws GitHub's answer and access away. During browser account deletion, the relay also temporarily holds the displayed verified GitHub identity and the request proof in memory, using a secure browser session cookie. Each step expires after 10 minutes; routine cleanup normally removes remaining expired sessions within 30 seconds. GitHub lists the Remote Link sign-in app you authorized in your settings; it may appear under the old Lumen name.
 
 You can [run your own server](remote-link.md#run-your-own).
 
@@ -82,4 +83,4 @@ You can [run your own server](remote-link.md#run-your-own).
 
 ## Tell us about a mistake
 
-If something here doesn't match what PhoneDeskSync does, or you found a hole, please report it under [Issues](https://github.com/Beelzebub2/lumen/issues). Leave out PINs, keys and anything personal.
+For private privacy questions or account-deletion help, email [support.phonedesksync@rrmtools.uk](mailto:support.phonedesksync@rrmtools.uk). Never send passwords, PINs, keys or sign-in codes. Account deletion still requires verified ownership. Other non-personal issues can be reported under [Issues](https://github.com/Beelzebub2/phonedesksync/issues); do not post personal data there.

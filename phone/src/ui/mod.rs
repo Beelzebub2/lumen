@@ -464,6 +464,8 @@ pub enum Action {
     StopPlaying,
     /// View the PC's screen.
     Present,
+    /// Open the official account deletion request page in a browser.
+    DeleteRemoteAccount,
     CheckForUpdates,
     PrivacyPolicy,
     Update,

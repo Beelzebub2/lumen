@@ -88,6 +88,18 @@ public final class Bridge {
     }
 
     /** Copies the sign-in code and opens the page to type it on. Rust passes GitHub's fixed address. */
+    static void openDeleteRemoteAccount() {
+        main.post(() -> {
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://phonedesksync.rrmtools.uk/delete-account/"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Toast.makeText(context, "Open phonedesksync.rrmtools.uk/delete-account/ in your browser.", Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     static void openSignIn(String code, String page) {
         PhoneLink.setClip(code, false, null);
         Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

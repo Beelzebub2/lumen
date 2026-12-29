@@ -87,6 +87,13 @@ impl Store {
                 CREATE TABLE blocked(account BLOB PRIMARY KEY) WITHOUT ROWID;
                 PRAGMA user_version=1;")?;
         }
+        // Version 2 preserves only a month-scoped, purpose-separated quota
+        // marker after account erasure, never a linked account or device record.
+        if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+            tx.execute_batch("CREATE TABLE deleted_quota(month INTEGER NOT NULL, quota BLOB NOT NULL,
+                bytes INTEGER NOT NULL CHECK(bytes>0), PRIMARY KEY(month,quota)) WITHOUT ROWID;
+                PRAGMA user_version=2;")?;
+        }
         tx.commit()?;
         Ok(Self { db, key })
     }
@@ -229,6 +236,41 @@ impl Store {
         Ok(true)
     }
 
+    /// One purpose-separated HMAC for a verified owner and UTC month. The
+    /// deletion ledger stores neither the owner hash nor any device reference.
+    fn quota_key(&self, owner: &Account, month: i64) -> [u8; 32] {
+        let mut hash = Hmac::<Sha256>::new_from_slice(&self.key).unwrap();
+        hash.update(b"phonedesksync:deleted-quota:v1:");
+        hash.update(&month.to_be_bytes());
+        hash.update(owner);
+        hash.finalize().into_bytes().into()
+    }
+
+    /// Called only for a freshly verified owner, with any live accounting
+    /// snapshot locked by the caller. Erase every linked account record and
+    /// retain only consumed allowance (capped at the limit) until month reset.
+    /// A separately justified permanent abuse block is not erased here.
+    pub(crate) fn delete_associated_data(&mut self, owner: &Account, month: i64, pending: u64, allowance: u64) -> rusqlite::Result<()> {
+        if *owner == [0; 32] { return Err(rusqlite::Error::InvalidQuery); }
+        let quota = self.quota_key(owner, month);
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let linked: Option<i64> = tx.query_row("SELECT bytes FROM usage WHERE account=? AND month=?", params![owner, month], |row| row.get(0)).optional()?;
+        let retained: Option<i64> = tx.query_row("SELECT bytes FROM deleted_quota WHERE month=? AND quota=?", params![month, quota], |row| row.get(0)).optional()?;
+        let consumed = (linked.unwrap_or(0).max(0) as u64)
+            .saturating_add(retained.unwrap_or(0).max(0) as u64).saturating_add(pending)
+            .min(allowance).min(i64::MAX as u64) as i64;
+        tx.execute("DELETE FROM deleted_quota WHERE month<?", [month])?;
+        if consumed > 0 {
+            tx.execute("INSERT INTO deleted_quota(month,quota,bytes) VALUES(?,?,?) ON CONFLICT(month,quota) DO UPDATE SET bytes=excluded.bytes", params![month, quota, consumed])?;
+        } else {
+            tx.execute("DELETE FROM deleted_quota WHERE month=? AND quota=?", params![month, quota])?;
+        }
+        tx.execute("DELETE FROM tokens WHERE account=?", [owner])?;
+        tx.execute("DELETE FROM devices WHERE account=?", [owner])?;
+        tx.execute("DELETE FROM usage WHERE account=?", [owner])?;
+        tx.commit()
+    }
+
     pub fn revoke(&self, id: i64) -> rusqlite::Result<usize> {
         self.db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", [id])
     }
@@ -274,6 +316,17 @@ impl Store {
             .query_row("SELECT bytes FROM usage WHERE account=? AND month=?", params![account, month], |r| r.get(0))
             .optional()?;
         Ok(bytes.unwrap_or(0).max(0) as u64)
+    }
+    /// Current enforcement data only: linked traffic plus a deletion marker
+    /// for the same month. Never consult a marker from a previous month.
+    pub(crate) fn quota_used(&self, account: &Account, month: i64) -> rusqlite::Result<u64> {
+        let quota = self.quota_key(account, month);
+        let retained: Option<i64> = self.db.query_row("SELECT bytes FROM deleted_quota WHERE month=? AND quota=?", params![month, quota], |row| row.get(0)).optional()?;
+        Ok(self.used(account, month)?.saturating_add(retained.unwrap_or(0).max(0) as u64))
+    }
+    pub(crate) fn purge_quota(&self, month: i64) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM deleted_quota WHERE month<?", [month])?;
+        Ok(())
     }
     pub fn add_used(&self, account: &Account, month: i64, bytes: u64) -> rusqlite::Result<()> {
         self.db.execute(
@@ -412,6 +465,124 @@ mod tests {
         assert!(db.record_admission(&pairs[1], Some(me)).unwrap());
         let seen: i64 = db.db.query_row("SELECT MAX(seen) FROM devices", [], |r| r.get(0)).unwrap();
         assert!(seen > 1 && seen % 86_400 == 0);
+    }
+
+    #[test]
+    fn deleting_an_owner_erases_only_their_associated_data() {
+        let mut db = Store::open(":memory:").unwrap();
+        let mine = db.account(1);
+        let theirs = db.account(2);
+        let room = mailbox(&random());
+        let phone = auth(Role::Phone, &room, false);
+        let pc = auth(Role::Pc, &room, false);
+        let invite = db.sign_in(&sign_in(&pc), &mine, 4).unwrap();
+        assert!(db.enroll(&enrollment(&phone, invite)).unwrap());
+        let waiting = auth(Role::Pc, &mailbox(&random()), false);
+        let pending = db.sign_in(&sign_in(&waiting), &mine, 4).unwrap();
+        let other = auth(Role::Pc, &mailbox(&random()), false);
+        let other_invite = db.sign_in(&sign_in(&other), &theirs, 4).unwrap();
+        let month = crate::calendar::month(now());
+        db.add_used(&mine, month, 123).unwrap();
+        db.add_used(&theirs, month, 456).unwrap();
+        db.add_used(&[0; 32], month, 999).unwrap();
+        assert!(db.delete_associated_data(&[0; 32], month, 0, 1000).is_err());
+        db.delete_associated_data(&mine, month, 0, 1000).unwrap();
+        db.delete_associated_data(&mine, month, 0, 1000).unwrap(); // idempotent retry
+        for device in [&phone, &pc, &waiting] {
+            assert_eq!(db.device(device).unwrap(), None);
+        }
+        assert!(!db.enroll(&enrollment(&auth(Role::Phone, &waiting.mailbox, false), pending)).unwrap());
+        assert_eq!(db.device(&other).unwrap(), Some(Some(theirs)));
+        assert!(db.enroll(&enrollment(&auth(Role::Phone, &other.mailbox, false), other_invite)).unwrap());
+        assert_eq!(db.used(&mine, month).unwrap(), 0);
+        assert_eq!(db.quota_used(&mine, month).unwrap(), 123);
+        assert_eq!(db.quota_used(&theirs, month).unwrap(), 456);
+        assert_eq!(db.quota_used(&mine, month + 1).unwrap(), 0);
+        assert_eq!(db.used(&theirs, month).unwrap(), 456);
+        assert_eq!(db.used(&[0; 32], month).unwrap(), 999);
+    }
+
+    #[test]
+    fn deletion_rolls_back_if_any_table_cannot_be_erased() {
+        let mut db = Store::open(":memory:").unwrap();
+        let owner = db.account(1);
+        let pc = auth(Role::Pc, &mailbox(&random()), false);
+        let pending = db.sign_in(&sign_in(&pc), &owner, 4).unwrap();
+        let month = crate::calendar::month(now());
+        db.add_used(&owner, month, 123).unwrap();
+        db.db.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON usage
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
+        assert!(db.delete_associated_data(&owner, month, 17, 1000).is_err());
+        assert_eq!(db.device(&pc).unwrap(), Some(Some(owner)));
+        assert_eq!(db.used(&owner, month).unwrap(), 123);
+        let kept: i64 = db.db.query_row("SELECT COUNT(*) FROM deleted_quota", [], |row| row.get(0)).unwrap();
+        assert_eq!(kept, 0, "quota move also rolls back");
+        let phone = auth(Role::Phone, &pc.mailbox, false);
+        assert!(db.enroll(&enrollment(&phone, pending)).unwrap());
+    }
+
+    #[test]
+    fn deletion_retains_one_month_marker_without_linked_account_history() {
+        let mut db = Store::open(":memory:").unwrap();
+        let owner = db.account(1);
+        let other = db.account(2);
+        let month = crate::calendar::month(now());
+        db.add_used(&owner, month - 2, 45).unwrap();
+        db.add_used(&owner, month - 1, 25).unwrap();
+        db.add_used(&owner, month, 20).unwrap();
+        db.add_used(&other, month, 77).unwrap();
+        db.delete_associated_data(&owner, month, 10, 100).unwrap();
+        let row: (i64, [u8; 32], i64) = db.db.query_row("SELECT month,quota,bytes FROM deleted_quota", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!(row.0, month);
+        assert_eq!(row.1, db.quota_key(&owner, month));
+        assert_ne!(row.1, owner);
+        assert_ne!(row.1, db.quota_key(&other, month));
+        assert_ne!(row.1, db.quota_key(&owner, month + 1));
+        assert_eq!(row.2, 30);
+        for past in [month - 2, month - 1, month] { assert_eq!(db.used(&owner, past).unwrap(), 0); }
+        assert_eq!(db.quota_used(&other, month).unwrap(), 77);
+        db.purge_quota(month + 1).unwrap();
+        let count: i64 = db.db.query_row("SELECT COUNT(*) FROM deleted_quota", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn failed_deletion_preserves_live_meter_and_pending_accounting() {
+        let mut db = Store::open(":memory:").unwrap();
+        let owner = db.account(1);
+        let now = now();
+        let month = crate::calendar::month(now);
+        let usage = crate::budget::Usage::open(&db, 1000, 10000, now).unwrap();
+        let meter = usage.account(&db, &owner, now).unwrap();
+        meter.add(20);
+        usage.save(&db, now).unwrap();
+        meter.add(15);
+        db.db.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON usage BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        assert!(usage.delete_account(&mut db, &owner, now).is_err());
+        assert!(meter.active());
+        assert_eq!(meter.used(), 35);
+        assert_eq!(db.quota_used(&owner, month).unwrap(), 20);
+        db.db.execute_batch("DROP TRIGGER fail_delete").unwrap();
+        meter.add(5);
+        usage.delete_account(&mut db, &owner, now).unwrap();
+        assert!(!meter.active());
+        assert_eq!(db.used(&owner, month).unwrap(), 0);
+        assert_eq!(db.quota_used(&owner, month).unwrap(), 40);
+    }
+
+    #[test]
+    fn deletion_does_not_remove_other_code_or_security_block() {
+        let mut db = Store::open(":memory:").unwrap();
+        let owner = db.account(1);
+        let pc = auth(Role::Pc, &mailbox(&random()), false);
+        db.sign_in(&sign_in(&pc), &owner, 4).unwrap();
+        assert!(db.block(1).unwrap());
+        let operator_code = db.issue("operator").unwrap();
+        db.delete_associated_data(&owner, crate::calendar::month(now()), 0, 1000).unwrap();
+        assert_eq!(db.sign_in(&sign_in(&auth(Role::Pc, &pc.mailbox, false)), &owner, 4), Err(SignInFailure::Blocked));
+        let unrelated = auth(Role::Pc, &mailbox(&random()), false);
+        assert!(db.enroll(&enrollment(&unrelated, operator_code)).unwrap());
+        assert_eq!(db.device(&unrelated).unwrap(), Some(None));
     }
 
     #[test]

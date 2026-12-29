@@ -1,0 +1,6 @@
+.deletion { max-width: 46rem; margin: 3rem auto; padding: 1.5rem; line-height: 1.6; }
+.deletion section { margin: 2rem 0; padding: 1.25rem; border: 1px solid #686870; border-radius: .75rem; }
+.deletion [hidden] { display: none; }
+.deletion button { font: inherit; margin: .5rem .5rem .5rem 0; padding: .65rem 1rem; border-radius: .5rem; color: #fff; background: #663b37; border: 1px solid #af7770; cursor: pointer; }
+.deletion button:focus-visible, .deletion a:focus-visible { outline: 2px solid #f7a173; outline-offset: .25rem; }
+.deletion button:disabled { opacity: .6; cursor: default; }

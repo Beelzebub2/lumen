@@ -1,6 +1,7 @@
 //! GitHub's device sign-in, run by the relay itself. It asks for no permission, so the token can only read what is
 //! public about the account. The token is used once, to learn the account's number and age, and then dropped: it is
-//! never stored, logged or sent to the app. Asking GitHub from here also means that a token made for some other app
+//! never stored, logged or sent to the app. The separate browser deletion proof may display the verified login in a
+//! private confirmation page, but does not store it in the account database. Asking GitHub from here also means that a token made for some other app
 //! can't be used to get in.
 use crate::calendar;
 use lumen_link::relay::SignInFailure;
@@ -13,6 +14,46 @@ pub struct Github {
     web: String,
     api: String,
 }
+/// Separate OAuth app for destructive account deletion. The ordinary device
+/// authorization app cannot create a deletion session.
+pub struct WebAuth {
+    github: Github,
+    secret: String,
+}
+impl WebAuth {
+    pub fn new(get: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
+        let id = get("LUMEN_DELETE_GITHUB_CLIENT_ID");
+        let secret = get("LUMEN_DELETE_GITHUB_CLIENT_SECRET");
+        match (id, secret) {
+            (None, None) => Ok(None),
+            (Some(id), Some(secret)) if !id.trim().is_empty() && !secret.trim().is_empty() && get("LUMEN_GITHUB_CLIENT_ID").as_deref() != Some(id.as_str()) => {
+                let github = Github::new(|key| if key == "LUMEN_GITHUB_CLIENT_ID" { Some(id.clone()) } else { get(key) })?
+                    .ok_or("invalid deletion OAuth client")?;
+                Ok(Some(Self { github, secret }))
+            }
+            _ => Err("deletion OAuth client ID and secret must both be configured".into()),
+        }
+    }
+    pub fn authorization_url(&self, state: &str, challenge: &str) -> Result<reqwest::Url, SignInFailure> {
+        let mut url = reqwest::Url::parse(&format!("{}/login/oauth/authorize", self.github.web))
+            .map_err(|_| SignInFailure::GithubUnavailable)?;
+        url.query_pairs_mut().extend_pairs([
+            ("client_id", self.github.id.as_str()), ("redirect_uri", crate::delete_account::CALLBACK),
+            ("state", state), ("code_challenge", challenge), ("code_challenge_method", "S256"), ("scope", ""),
+        ]);
+        Ok(url)
+    }
+    pub async fn complete(&self, code: &str, verifier: &str, now: u64) -> Result<Person, SignInFailure> {
+        #[derive(Deserialize)]
+        struct Answer { access_token: Option<String> }
+        let answer: Answer = self.github.post("/login/oauth/access_token", &[
+            ("client_id", &self.github.id), ("client_secret", &self.secret), ("code", code),
+            ("redirect_uri", crate::delete_account::CALLBACK), ("code_verifier", verifier),
+        ]).await?;
+        self.github.person(Token(answer.access_token.ok_or(SignInFailure::Denied)?), now).await
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Code {
     device_code: String,
@@ -31,6 +72,7 @@ pub struct Token(String);
 pub struct Person {
     pub number: u64,
     pub days: u64,
+    pub login: Option<String>,
 }
 
 impl Github {
@@ -111,6 +153,7 @@ impl Github {
         struct User {
             id: u64,
             created_at: String,
+            login: Option<String>,
         }
         let user: User = self
             .client
@@ -125,6 +168,7 @@ impl Github {
             .await
             .map_err(|_| SignInFailure::GithubUnavailable)?;
         // An account whose age can't be read counts as brand new.
-        Ok(Person { number: user.id, days: calendar::age_in_days(&user.created_at, now).unwrap_or(0) })
+        Ok(Person { number: user.id, days: calendar::age_in_days(&user.created_at, now).unwrap_or(0),
+            login: user.login.filter(|login| !login.is_empty() && login.len() <= 64 && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) })
     }
 }

@@ -587,6 +587,9 @@ impl Phone {
                 jvm::tell("openSignIn", &[&code, lumen_link::relay::SIGN_IN_PAGE]);
             }
             (Some(Action::RemoteCancel(pc)), Some(core)) => crate::remote::cancel(core, &pc),
+            (Some(Action::DeleteRemoteAccount), _) => {
+                jvm::call("openDeleteRemoteAccount", "()V", &[]);
+            }
             (Some(Action::NotificationAccess), _) => {
                 // Asked again when the person comes back from Android's page.
                 self.said = None;
