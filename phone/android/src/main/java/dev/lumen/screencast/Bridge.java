@@ -849,6 +849,10 @@ public final class Bridge {
         main.post(() -> ScreenActivity.sized(width, height));
     }
 
+    static void deskKeyboard(boolean show) {
+        main.post(() -> ScreenActivity.keyboard(show));
+    }
+
     static native void mediaChanged(String json);
 
     /** 1 while it rings, 2 in a call, 0 for neither. */

@@ -93,7 +93,7 @@ impl Hands {
 
     /// From now on, pointing at something means on this screen. Returns it, to be captured.
     pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
-        match self {
+        let item = match self {
             Hands::X11(x11) => {
                 x11.on = Some(screen.clone());
                 let from = (screen.left.max(0) as u32, screen.top.max(0) as u32);
@@ -107,7 +107,13 @@ impl Hands {
                 });
                 Ok(Item::screen(Source::PipeWire { remote: remote.map_err(text_of)?, node }))
             }
-        }
+        }?;
+        let _ = self.point_at(0.5, 0.5);
+        Ok(item)
+    }
+
+    pub fn text_input_focused(&mut self) -> bool {
+        false
     }
 
     fn press(&mut self, sym: u32, with: &[&str]) -> Result<(), String> {

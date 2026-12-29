@@ -286,9 +286,9 @@ public class ScreenTest {
         pad.down(100, 100, 2_000);
         pad.fingers(2, 120, 100, 60);
         pad.move(120, 120, 60, 2_020);
-        pad.move(120, 172, 60, 2_040);
-        pad.fingers(1, 100, 172, 0);
-        pad.move(140, 172, 0, 2_060);
+        pad.move(120, 160, 60, 2_040);
+        pad.fingers(1, 100, 160, 0);
+        pad.move(140, 160, 0, 2_060);
         pad.up(2_080);
         assertEquals(List.of("scroll"), events);
         assertEquals(-2f, scrolled[1], 0.01f);

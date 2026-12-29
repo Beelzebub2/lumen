@@ -47,6 +47,8 @@ public final class ScreenActivity extends Activity {
     private final Look look = new Look(this);
     private final PcKeys keys = new PcKeys(look, Bridge::deskDo);
     private final Runnable hideBar = () -> showBar(false);
+    private final Runnable retry = this::begin;
+    private boolean retried;
     private String pc;
     private FrameLayout root;
     private ScreenView screen;
@@ -87,6 +89,12 @@ public final class ScreenActivity extends Activity {
         if (shown == null) return;
         shown.screen.sized(width, height);
         if (!shown.turned) shown.turn(width >= height);
+    }
+
+    public static void keyboard(boolean show) {
+        if (shown == null || !show || !shown.state.equals("live")) return;
+        if (shown.modeOverlay != null && shown.modeOverlay.getVisibility() == View.VISIBLE) return;
+        shown.screen.keyboard();
     }
 
     @Override
@@ -140,6 +148,7 @@ public final class ScreenActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (root != null) root.removeCallbacks(retry);
         if (shown == this) {
             shown = null;
             Bridge.deskClose();
@@ -153,6 +162,7 @@ public final class ScreenActivity extends Activity {
     }
 
     private void begin() {
+        root.removeCallbacks(retry);
         String about = Bridge.remoteState(pc);
         try {
             if (about != null) title.setText(new JSONObject(about).getString("name"));
@@ -177,12 +187,21 @@ public final class ScreenActivity extends Activity {
             if (!about.getString("screen").isEmpty()) current = about.getString("screen");
             boolean live = state.equals("live");
             boolean over = state.equals("over");
+            if (live) retried = false;
             message.setVisibility(live ? View.GONE : View.VISIBLE);
             again.setVisibility(over ? View.VISIBLE : View.GONE);
-            words.setText(over ? why(about.getString("why")) : state.equals("waiting") ? R.string.desk_waiting : R.string.desk_connecting);
+            String whyWord = about.getString("why");
+            words.setText(over ? why(whyWord) : state.equals("waiting") ? R.string.desk_waiting : R.string.desk_connecting);
             screens.setVisibility(list.length() > 1 ? View.VISIBLE : View.GONE);
             updateStatus();
-            if (over) screen.hideKeyboard();
+            if (over) {
+                screen.hideKeyboard();
+                if ("lost".equals(whyWord) && !retried && shown == this) {
+                    retried = true;
+                    root.removeCallbacks(retry);
+                    root.postDelayed(retry, 1_500);
+                }
+            }
             // It goes a while after the picture came, and comes back with bad news.
             if (over || live && !before) showBar(true);
         } catch (JSONException impossible) {
@@ -238,7 +257,10 @@ public final class ScreenActivity extends Activity {
         words.setMaxWidth(look.dp(420));
         words.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(words, new LinearLayout.LayoutParams(-2, -2));
-        TextView button = look.button(getString(R.string.desk_again), null, view -> begin());
+        TextView button = look.button(getString(R.string.desk_again), null, view -> {
+            retried = false;
+            begin();
+        });
         look.light(button, true);
         LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, look.dp(48));
         under.topMargin = look.dp(20);

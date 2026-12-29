@@ -483,6 +483,7 @@ impl Looking {
                         println!("screen: {pictures} pictures, {bytes} bytes after {:?}", since.elapsed());
                     }
                 }
+                News::Keyboard(_) => {}
             };
             let place = Where::Here(vec![[127, 0, 0, 1].into()]);
             println!("screen: over, {}", desk::look(place, screen, say, said, asked, || true, tell).await);

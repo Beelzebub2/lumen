@@ -2,6 +2,12 @@
 //! questions and from programs that run as administrator.
 
 use lumen_link::message::Button;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsTextEditPatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_PROPERTY_ID, UIA_ValueIsReadOnlyPropertyId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
@@ -9,8 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT,
     VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
-
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorInfo, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, LoadCursorW, CURSORINFO, GUITHREADINFO, IDC_IBEAM,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 
 use super::remote::Input;
 use crate::desk::Screen;
@@ -26,6 +34,8 @@ pub struct Hands {
     wheel: (f32, f32),
     /// The screen a phone shows.
     on: Option<Screen>,
+    uia: Option<IUIAutomation>,
+    uia_tried: bool,
 }
 
 impl Hands {
@@ -39,11 +49,84 @@ impl Hands {
         Ok(screens::all())
     }
 
-    /// From now on, pointing at something means on this screen. Returns it, to be captured.
+    /// From now on, pointing at something means on this screen. Warps the cursor to its centre if it sits elsewhere.
     pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
         self.on = Some(screen.clone());
+        let mut pt = POINT::default();
+        let on_screen = unsafe { GetCursorPos(&mut pt) }.is_ok() && inside_screen(screen, pt.x, pt.y);
+        if !on_screen {
+            let _ = self.point_at(0.5, 0.5);
+        }
         screens::item(&screen.id).map_err(|error| error.to_string())
     }
+
+    /// Whether the currently focused control accepts text input (for auto-opening the phone keyboard).
+    pub fn text_input_focused(&mut self) -> bool {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if !hwnd.0.is_null() {
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
+            if thread != 0 {
+                let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                if unsafe { GetGUIThreadInfo(thread, &mut gui) }.is_ok() && !gui.hwndCaret.0.is_null() {
+                    return true;
+                }
+            }
+        }
+        if !self.uia_tried {
+            self.uia_tried = true;
+            self.uia = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
+        }
+        if let Some(uia) = &self.uia {
+            if let Ok(elem) = unsafe { uia.GetFocusedElement() } {
+                let kind = unsafe { elem.CurrentControlType() }.ok();
+                let readonly = bool_prop(&elem, UIA_ValueIsReadOnlyPropertyId);
+                if kind == Some(UIA_EditControlTypeId) {
+                    return !readonly.unwrap_or(false);
+                }
+                if bool_prop(&elem, UIA_IsTextEditPatternAvailablePropertyId) == Some(true) {
+                    return !readonly.unwrap_or(false);
+                }
+                if kind == Some(UIA_DocumentControlTypeId)
+                    && bool_prop(&elem, UIA_IsValuePatternAvailablePropertyId) == Some(true)
+                    && readonly == Some(false)
+                {
+                    return true;
+                }
+                return false;
+            }
+        }
+        let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if unsafe { GetCursorInfo(&mut info) }.is_ok() {
+            if let Ok(ibeam) = unsafe { LoadCursorW(None, IDC_IBEAM) } {
+                return info.hCursor == ibeam;
+            }
+        }
+        false
+    }
+}
+
+fn inside_screen(screen: &Screen, x: i32, y: i32) -> bool {
+    x >= screen.left && x < screen.left + screen.width as i32 && y >= screen.top && y < screen.top + screen.height as i32
+}
+
+fn clamp_to_screen(screen: &Screen, x: i32, y: i32) -> (i32, i32) {
+    (
+        x.clamp(screen.left, screen.left + screen.width.max(1) as i32 - 1),
+        y.clamp(screen.top, screen.top + screen.height.max(1) as i32 - 1),
+    )
+}
+
+fn bool_prop(elem: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<bool> {
+    let val = unsafe { elem.GetCurrentPropertyValue(id) }.ok()?;
+    bool::try_from(&val).ok()
+}
+
+fn send_abs(x: i32, y: i32) -> Result<(), String> {
+    let size = |metric| unsafe { GetSystemMetrics(metric) };
+    let (left, top) = (size(SM_XVIRTUALSCREEN), size(SM_YVIRTUALSCREEN));
+    let (width, height) = (size(SM_CXVIRTUALSCREEN), size(SM_CYVIRTUALSCREEN));
+    let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    send(&[mouse(flags, of_65536(x - left, width), of_65536(y - top, height), 0)])
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
@@ -118,17 +201,24 @@ fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
 
 impl Input for Hands {
     fn move_by(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        if let Some(screen) = &self.on {
+            // Absolute virtual-desk moves bypass Windows pointer acceleration and keep the cursor on the viewed screen.
+            let mut pt = POINT::default();
+            let (sx, sy) = if unsafe { GetCursorPos(&mut pt) }.is_ok() && inside_screen(screen, pt.x, pt.y) {
+                (pt.x, pt.y)
+            } else {
+                screen.point(0.5, 0.5)
+            };
+            let (nx, ny) = clamp_to_screen(screen, sx.saturating_add(dx), sy.saturating_add(dy));
+            return send_abs(nx, ny);
+        }
         send(&[mouse(MOUSEEVENTF_MOVE, dx, dy, 0)])
     }
 
     fn point_at(&mut self, x: f32, y: f32) -> Result<(), String> {
         let Some(screen) = &self.on else { return Ok(()) };
         let (x, y) = screen.point(x, y);
-        let size = |metric| unsafe { GetSystemMetrics(metric) };
-        let (left, top) = (size(SM_XVIRTUALSCREEN), size(SM_YVIRTUALSCREEN));
-        let (width, height) = (size(SM_CXVIRTUALSCREEN), size(SM_CYVIRTUALSCREEN));
-        let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-        send(&[mouse(flags, of_65536(x - left, width), of_65536(y - top, height), 0)])
+        send_abs(x, y)
     }
 
     fn scroll(&mut self, dx: f32, dy: f32) -> Result<(), String> {
@@ -199,5 +289,16 @@ mod tests {
             assert!(virtual_key(name).is_some(), "{name}");
         }
         assert_eq!((virtual_key("a"), virtual_key("f12"), virtual_key("f13")), (Some(VIRTUAL_KEY(0x41)), Some(VIRTUAL_KEY(0x7b)), None));
+    }
+
+    #[test]
+    fn screen_bounds_and_clamping_stay_inside() {
+        let screen = Screen { id: "2".into(), left: -1920, top: 0, width: 1920, height: 1080, main: false };
+        assert!(inside_screen(&screen, -1920, 0));
+        assert!(inside_screen(&screen, -1, 1079));
+        assert!(!inside_screen(&screen, 0, 500));
+        assert!(!inside_screen(&screen, -100, -1));
+        assert_eq!(clamp_to_screen(&screen, 100, 2000), (-1, 1079));
+        assert_eq!(clamp_to_screen(&screen, -5000, -50), (-1920, 0));
     }
 }

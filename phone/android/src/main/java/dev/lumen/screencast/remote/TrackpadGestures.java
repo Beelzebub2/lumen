@@ -24,7 +24,7 @@ public final class TrackpadGestures {
     static final long TAP_MS = 250;
     public static final long HOLD_MS = 450;
     static final long AGAIN_MS = 250;
-    static final float NOTCH = 26;
+    static final float NOTCH = 20;
     private static final float APART = 20;
     private static final float ZOOM_SLOP = 16;
 
@@ -45,6 +45,7 @@ public final class TrackpadGestures {
     private TwoMode twoMode = TwoMode.UNDECIDED;
     private float travelled;
     private long since;
+    private long lastMoveAt;
     private long tappedAt = Long.MIN_VALUE / 2;
     private boolean moved;
     private boolean dragging;
@@ -62,6 +63,7 @@ public final class TrackpadGestures {
         travelled = 0;
         twoMode = TwoMode.UNDECIDED;
         since = now;
+        lastMoveAt = now;
         at(x, y);
         if (now - tappedAt < AGAIN_MS) drag();
     }
@@ -91,12 +93,15 @@ public final class TrackpadGestures {
                 travelled = Math.max(travelled, (float) Math.hypot(dx, dy));
                 if (travelled < slop) return;
                 moved = true;
+                lastMoveAt = now;
                 at(x, y);
                 return;
             }
+            float dtSec = Math.max(0.004f, Math.min(0.080f, (now - lastMoveAt) / 1000f));
+            lastMoveAt = now;
             at(x, y);
             if (most == 1 || dragging) {
-                float speed = speed(dx, dy);
+                float speed = speed(dx, dy, dtSec);
                 pad.move(dx * speed, dy * speed);
             }
             return;
@@ -184,9 +189,9 @@ public final class TrackpadGestures {
         this.y = y;
     }
 
-    /** Slow fingers aim, fast ones cross the screen. */
-    private static float speed(float dx, float dy) {
-        double step = Math.hypot(dx, dy);
-        return (float) Math.min(4.2, 1.2 + step * 0.16);
+    /** Time-normalized pointer acceleration so 60Hz, 120Hz, and 240Hz screens feel identical. */
+    private static float speed(float dx, float dy, float dtSec) {
+        double velocity = Math.hypot(dx, dy) / dtSec; // dp/s
+        return (float) Math.min(3.6, 1.0 + Math.max(0.0, velocity - 80.0) / 380.0);
     }
 }

@@ -272,7 +272,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="false"
             android:label="@string/desk_label"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustNothing" />
 
         <!-- "Send to PC" in the share sheet: shared text, links and files go to the linked PCs. -->
         <activity

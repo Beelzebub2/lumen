@@ -64,6 +64,8 @@ pub enum News {
     Live,
     /// A picture (H.264, Annex B), and whether none before it were lost.
     Picture(Arc<[u8]>, bool),
+    /// The PC reports whether a text input gained focus so the phone can show its keyboard.
+    Keyboard(bool),
 }
 
 /// Looks at a PC's screen until one side ends it, and returns why, in a word: the PC's, `lost`, or `bye` once the other
@@ -82,6 +84,8 @@ pub async fn look(
     let mut peer: Option<Peer> = None;
     let mut happenings = Vec::new();
     let mut by = Some(Instant::now() + ANSWERS_WITHIN);
+    let mut live = false;
+    let mut unlinked_since: Option<Instant> = None;
     let mut check = tokio::time::interval(Duration::from_millis(500));
     loop {
         let mut wake = Instant::now() + Duration::from_secs(1);
@@ -91,9 +95,17 @@ pub async fn look(
                 match happening {
                     Happening::Connected => {
                         by = None;
+                        live = true;
                         tell(News::Live);
                     }
                     Happening::Picture(data, whole) => tell(News::Picture(data, whole)),
+                    Happening::Control(text) => {
+                        if let Ok(message) = serde_json::from_str::<Value>(&text) {
+                            if message["type"] == "keyboard" {
+                                tell(News::Keyboard(message["show"].as_bool().unwrap_or(true)));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -164,7 +176,19 @@ pub async fn look(
                 _ => {}
             },
             _ = check.tick() => {
-                if !linked() || by.is_some_and(|by| Instant::now() > by) {
+                let link_ok = linked();
+                if link_ok {
+                    unlinked_since = None;
+                }
+                let link_lost = if link_ok {
+                    false
+                } else if live {
+                    // Grace period lets a live WebRTC session survive brief WebSocket reconnects.
+                    unlinked_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(8)
+                } else {
+                    true
+                };
+                if link_lost || by.is_some_and(|by| Instant::now() > by) {
                     say(json!({ "type": "bye" }));
                     return "lost".into();
                 }

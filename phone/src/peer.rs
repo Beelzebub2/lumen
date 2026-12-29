@@ -388,7 +388,11 @@ impl Peer {
                     if let (Some(way), Some(128..=191)) = (&self.way, contents.first()) {
                         self.relayed = transmit.destination == way.relay;
                     }
-                    self.pacer.push(contents.len(), (transmit.source, transmit.destination, contents));
+                    if self.video.is_some() && lumen_link::rate::should_pace(&contents) {
+                        self.pacer.push(contents.len(), (transmit.source, transmit.destination, contents));
+                    } else if let Some((_, socket)) = self.sockets.iter().find(|(local, _)| *local == transmit.source) {
+                        let _ = socket.try_send_to(&contents, transmit.destination);
+                    }
                 }
                 Output::Event(event) => self.on_event(event, happen),
             }
