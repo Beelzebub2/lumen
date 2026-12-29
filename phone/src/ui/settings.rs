@@ -501,9 +501,9 @@ fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     page.space(ui, APART);
     page.subheading(ui, "What your PCs can look through");
     let mut card = Card::begin(ui, page);
-    let detail = "Linked PCs show your photos and videos, and can save a copy.";
+    let detail = "Linked PCs show the photos and videos Android lets PhoneDeskSync access, and can save a copy.";
     guarded(ui, &mut card, view, action, Need::Photos, &icons::PICTURE, ("Photos and videos", detail), settings.photos, |settings, on| settings.photos = on);
-    let detail = "Linked PCs can open every folder you see in Android's Files app, copy from it and put files there. They can't delete or change any.";
+    let detail = "Linked PCs can browse accessible shared storage, copy files and add new ones. They can't delete or overwrite your existing files.";
     guarded(ui, &mut card, view, action, Need::Storage, &icons::FOLDER, ("All files", detail), settings.storage, |settings, on| settings.storage = on);
     if cfg!(feature = "play-distribution") && !view.allows(Need::Wallpaper) {
         card.icon(&icons::PHONE, false).text(ui, "Wallpaper unavailable", "Android limits access to the wallpaper. PhoneDeskSync won't ask for broad file access just to show it.");

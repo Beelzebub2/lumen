@@ -5,7 +5,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:node="remove" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+    <!-- Playback capture uses MediaProjection; no physical microphone foreground service in Play. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove" />
     <application>
+        <service android:name=".ShareService" android:foregroundServiceType="mediaProjection" tools:replace="android:foregroundServiceType" />
         <receiver android:name=".Updates$Receiver" tools:node="remove" />
     </application>
 </manifest>

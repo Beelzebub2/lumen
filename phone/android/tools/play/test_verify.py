@@ -8,7 +8,11 @@ from verify_bundle import check_upgrade_code, check_dex, check_elf, check_manife
 
 XML = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
 package="dev.lumen.screencast" android:versionCode="19"><uses-sdk android:targetSdkVersion="36"/>
-{permission}<application {debug}>{receiver}</application></manifest>'''
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+{permission}<application {debug}>{receiver}
+<service android:name=".ShareService" android:foregroundServiceType="{capture_type}"/>{services}
+</application></manifest>'''
 
 
 def elf(abi, alignment, offset=0):
@@ -23,7 +27,7 @@ def elf(abi, alignment, offset=0):
 
 class VerifyBundle(unittest.TestCase):
     def manifest(self, **args):
-        defaults = dict(permission='', debug='', receiver='')
+        defaults = dict(permission='', debug='', receiver='', capture_type='mediaProjection', services='')
         return XML.format(**(defaults | args))
 
     def test_cross_channel_codes_must_increase(self):
@@ -36,10 +40,27 @@ class VerifyBundle(unittest.TestCase):
         check_manifest(self.manifest(), 19)
 
     def test_rejects_each_forbidden_permission(self):
-        for p in ['REQUEST_INSTALL_PACKAGES', 'WRITE_SECURE_SETTINGS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']:
+        for p in ['REQUEST_INSTALL_PACKAGES', 'WRITE_SECURE_SETTINGS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+                  'FOREGROUND_SERVICE_MICROPHONE']:
             permission = f'<uses-permission android:name="android.permission.{p}"/>'
             with self.subTest(p), self.assertRaises(ValueError):
                 check_manifest(self.manifest(permission=permission), 19)
+
+    def test_projection_only_service_and_playback_permission(self):
+        for kind in ("mediaProjection", "32", "0x20", "0X00000020"):
+            with self.subTest(kind=kind):
+                check_manifest(self.manifest(capture_type=kind), 19)
+        for kind in ("", "microphone", "mediaProjection|microphone", "160", "0xa0", "mediaPlayback"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                check_manifest(self.manifest(capture_type=kind), 19)
+        for permission in ("FOREGROUND_SERVICE_MEDIA_PROJECTION", "RECORD_AUDIO"):
+            xml = self.manifest().replace(f'<uses-permission android:name="android.permission.{permission}"/>', "")
+            with self.subTest(permission=permission), self.assertRaises(ValueError):
+                check_manifest(xml, 19)
+        for types in ("microphone", "connectedDevice|microphone", "0x90"):
+            xml = self.manifest(services=f'<service android:name=".Other" android:foregroundServiceType="{types}"/>')
+            with self.subTest(types=types), self.assertRaises(ValueError):
+                check_manifest(xml, 19)
 
     def test_rejects_installer_receiver_and_debug(self):
         receiver = '<receiver android:name=".Updates$Receiver"/>'
@@ -67,6 +88,51 @@ class VerifyBundle(unittest.TestCase):
         for blob in [b"not dex", b"dex\n035\0Landroid/content/pm/PackageInstaller$Session;"]:
             with self.assertRaises(ValueError):
                 check_dex(blob)
+
+    def test_rejects_play_fixture_namespace_in_dex_and_manifest(self):
+        for marker in ("dev.phonedesksync.playfixture.tone", "Ldev/phonedesksync/playfixture/viewer/ViewerActivity;",
+                       "PdsPlaybackProbe", "__pdsFixtureMetrics"):
+            for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(marker=marker, encoding=encoding), self.assertRaises(ValueError):
+                    check_dex(b"dex\n035\0" + marker.encode(encoding))
+        for marker in ("dev.phonedesksync.playfixture.tone.ToneActivity", "dev.phonedesksync.playfixture.viewer.ViewerActivity"):
+            with self.assertRaises(ValueError):
+                check_manifest(self.manifest(services=f'<service android:name="{marker}"/>'), 19)
+
+    def test_rejects_fixture_file_names_and_contents_in_all_modules(self):
+        good = {"BundleConfig.pb": b"", "base/dex/classes.dex": b"dex\n035\0sample",
+                "base/lib/arm64-v8a/liblumen.so": elf(183, 16384),
+                "base/lib/x86_64/liblumen.so": elf(62, 16384),
+                "base/lib/armeabi-v7a/liblumen.so": bytearray(64)}
+        arm = good["base/lib/armeabi-v7a/liblumen.so"]
+        arm[:6] = b'\x7fELF\x01\x01'
+        struct.pack_into('<H', arm, 18, 40)
+        with TemporaryDirectory() as d:
+            z = Path(d, 'test.zip')
+            def write(extra):
+                with ZipFile(z, 'w') as archive:
+                    for name, blob in (good | extra).items():
+                        archive.writestr(name, blob)
+            write({"base/assets/licenses/geist-ofl.txt": b"harmless"})
+            check_files(z)
+            bad = [
+                {"base/assets/probe.js": b"anything"},
+                {"feature/assets/subdir/viewer-fixture.apk": b"anything"},
+                {"feature/res/raw/probe.js": b"anything"},
+                {"feature/root/app-fixture.apk": b"anything"},
+                {"feature/res/raw/hidden.bin": b"PdsPlaybackProbe"},
+                {"feature/assets/other.apk": b"anything"},
+                {"base/assets/dev/phonedesksync/playfixture/tone/data": b"anything"},
+                {"feature/manifest/AndroidManifest.xml": "dev.phonedesksync.playfixture.viewer".encode("utf-16-le")},
+                {"feature/manifest/AndroidManifest.xml": b"dev/phonedesksync/playfixture"},
+                {"feature/assets/hidden.bin": b" " * 65532 + b"__pdsFixtureMetrics"},
+                {"feature/dex/classes2.dex": b"dex\n035\0Ldev/phonedesksync/playfixture/tone/ToneSignal;"},
+                {"feature/dex/hidden.dex": b"dex\n035\0sample"},
+            ]
+            for extra in bad:
+                with self.subTest(name=next(iter(extra))), self.assertRaises(ValueError):
+                    write(extra)
+                    check_files(z)
 
     def test_rejects_plain_apk_or_missing_library(self):
         with TemporaryDirectory() as d:

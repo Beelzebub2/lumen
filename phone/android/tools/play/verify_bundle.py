@@ -13,8 +13,15 @@ from pathlib import Path
 
 ABI_MACHINE = {"arm64-v8a": 183, "armeabi-v7a": 40, "x86_64": 62}
 DENIED = {"android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.WRITE_SECURE_SETTINGS",
-          "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"}
+          "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+          "android.permission.FOREGROUND_SERVICE_MICROPHONE"}
 ANDROID = "{http://schemas.android.com/apk/res/android}"
+# These are private emulator fixtures, never distributable application code or assets.
+FIXTURE_TOKENS = ("dev.phonedesksync.playfixture", "dev/phonedesksync/playfixture",
+                  "PdsPlaybackProbe", "__pdsFixtureMetrics")
+FIXTURE_MARKERS = tuple(token.encode(encoding) for token in FIXTURE_TOKENS
+                        for encoding in ("utf-8", "utf-16-le", "utf-16-be"))
+FIXTURE_ASSET_NAMES = {"probe.js", "viewer-probe.js", "tone-fixture.apk", "viewer-fixture.apk"}
 
 
 def required(ok, reason):
@@ -22,8 +29,24 @@ def required(ok, reason):
         raise ValueError(reason)
 
 
+def check_fixture_markers(blob):
+    required(not any(marker in blob for marker in FIXTURE_MARKERS),
+             "private Play test fixture marker in bundle")
+
+
+def check_fixture_stream(stream):
+    # Bound memory for large assets and keep an overlap for split marker bytes.
+    overlap = max(map(len, FIXTURE_MARKERS)) - 1
+    tail = b""
+    while chunk := stream.read(65536):
+        data = tail + chunk
+        check_fixture_markers(data)
+        tail = data[-overlap:]
+
+
 def check_manifest(xml, code):
     root = ET.fromstring(xml)
+    check_fixture_markers(ET.tostring(root, encoding="utf-8"))
     required(root.get("package") == "dev.lumen.screencast", "incorrect applicationId")
     required(root.get(ANDROID + "versionCode") == str(code), "unexpected versionCode")
     uses = root.find("uses-sdk")
@@ -32,6 +55,21 @@ def check_manifest(xml, code):
     required(app is not None and app.get(ANDROID + "debuggable", "false") == "false", "debuggable")
     permissions = {x.get(ANDROID + "name") for x in root if x.tag.startswith("uses-permission")}
     required(not DENIED.intersection(permissions), "unexpected distribution permissions")
+    required({"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION", "android.permission.RECORD_AUDIO"}
+             <= permissions, "missing projection/playback capture permission")
+    capture_services = [i for i in app.findall("service")
+                        if i.get(ANDROID + "name") in (".ShareService", "dev.lumen.screencast.ShareService")]
+    required(len(capture_services) == 1, "missing or duplicate screen-sharing service")
+    kind = capture_services[0].get(ANDROID + "foregroundServiceType", "")
+    # The merged XML spells out the type; bundletool can render its bit mask.
+    required(kind == "mediaProjection" or bool(re.fullmatch(r"(?:32|0[xX]0*20)", kind)),
+             "screen-sharing service must use mediaProjection only")
+    for service in app.findall("service"):
+        types = service.get(ANDROID + "foregroundServiceType", "")
+        has_mic = "microphone" in types.split("|")
+        if re.fullmatch(r"(?:[0-9]+|0[xX][0-9a-fA-F]+)", types):
+            has_mic |= bool(int(types, 16 if types.startswith(("0x", "0X")) else 10) & 0x80)
+        required(not has_mic, "unexpected microphone service type")
     receivers = [i.get(ANDROID + "name", "") for i in app.findall("receiver")]
     required(not any(i.endswith("Updates$Receiver") for i in receivers), "found sideload receiver")
 
@@ -63,6 +101,7 @@ DEX_BLOCKLIST = (b"Landroid/content/pm/PackageInstaller;", b"Landroid/content/pm
 
 def check_dex(blob):
     required(blob.startswith(b"dex\n"), "invalid classes.dex")
+    check_fixture_markers(blob)
     for marker in DEX_BLOCKLIST:
         required(marker not in blob, f"unexpected GitHub-only installer/overlay marker: {marker!r}")
 
@@ -79,10 +118,27 @@ def check_files(bundle):
         for abi in ABI_MACHINE:
             required(f"base/lib/{abi}/liblumen.so" in names, f"missing {abi}")
         for name in names:
+            # Module package descriptors, file names and public assets are checked
+            # even if a fixture was accidentally packaged without a DEX entry.
+            check_fixture_markers(name.encode("utf-8"))
+            parts = name.split("/")
+            required(not {"tone-fixture", "viewer-fixture"}.intersection(parts),
+                     "private fixture source path in bundle")
+            if name.endswith(".dex"):
+                required(name in dex, "unexpected DEX member")
+            required(parts[-1] not in FIXTURE_ASSET_NAMES and not name.lower().endswith((".apk", ".aab")),
+                     "private fixture asset in bundle")
             if re.match(r"[^/]+/lib/[^/]+/[^/]+\.so$", name):
                 abi = name.split("/")[2]
                 required(abi in ABI_MACHINE, "unexpected packaged ABI")
-                check_elf(abi, z.read(name))
+                blob = z.read(name)
+                check_elf(abi, blob)
+                check_fixture_markers(blob)
+            elif name not in dex and not name.endswith("/"):
+                # Include raw resources, module manifests, asset packs and any
+                # root files, not just ordinary base/assets. DEX was checked above.
+                with z.open(name) as stream:
+                    check_fixture_stream(stream)
 
 
 def check_upgrade_code(code, previous):

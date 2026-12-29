@@ -22,6 +22,11 @@ on:
         description: Try synthetic Android screenshots on this same runner (requires a private delivery recipient)
         type: boolean
         default: false
+      playback:
+        description: Optional bounded synthetic playback proof (API35 first; other APIs only if selected)
+        type: choice
+        options: [none, api35, api35-34-36]
+        default: none
 
 permissions:
   contents: read
@@ -34,13 +39,14 @@ jobs:
   verify:
     if: github.repository_id == '1491809710' && github.event.repository.private == false && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.playback == 'api35-34-36' && 165 || inputs.playback == 'api35' && 125 || 90 }}
     env:
       REVIEWED_SHA: ${{ inputs.reviewed_sha }}
       PREVIOUS_CODE: ${{ inputs.previous_code }}
       VERSION_CODE: ${{ inputs.play_code }}
       BUNDLE_RECIPIENT: ${{ inputs.bundle_recipient }}
       CAPTURE: ${{ inputs.capture }}
+      PDS_PLAYBACK: ${{ inputs.playback }}
       RUSTUP_TOOLCHAIN: 1.101.0
       LC_ALL: C.UTF-8
       TZ: UTC
@@ -59,6 +65,7 @@ jobs:
           recipient = os.environ.get("BUNDLE_RECIPIENT", "")
           assert not recipient or re.fullmatch(r"age1[02-9ac-hj-np-z]{58}", recipient), "Expected public age recipient"
           assert os.environ["CAPTURE"] != "true" or recipient, "Captures require private delivery"
+          assert os.environ["PDS_PLAYBACK"] in ("none", "api35", "api35-34-36"), "Unexpected playback selection"
           PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,6 +158,7 @@ jobs:
             emulator platform-tools "system-images;android-35;default;x86_64" </dev/null
           sudo apt-get -qq update
           sudo apt-get install -q -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil
+          /usr/bin/python3 phone/android/tools/play/host-isolation-test.py
           bash phone/android/tools/play/capture-android.sh
       - name: Seal only a complete, verified two-image set and its private status
         id: seal-capture
@@ -190,6 +198,59 @@ jobs:
           path: ${{ env.PDS_REVIEW }}/captures.tar.gz.age
           if-no-files-found: error
           retention-days: 3
+      - name: Optional genuine synthetic playback qualification (same AAB, no external network)
+        id: playback
+        if: inputs.playback != 'none'
+        continue-on-error: true
+        timeout-minutes: ${{ inputs.playback == 'api35-34-36' && 55 || 23 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::KVM unavailable for playback fixture"; exit 1; }
+          cargo clean --target-dir "$GITHUB_WORKSPACE/target"
+          test -s "$ANDROID_HOME/licenses/android-sdk-license"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools </dev/null
+          sudo apt-get -qq update
+          sudo apt-get install -q -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-pil pulseaudio pulseaudio-utils
+          TOOLS="$GITHUB_WORKSPACE/phone/android/tools/play"
+          # Private software audio sink only; no physical audio input or host microphone.
+          umask 077
+          audio_dir="$(mktemp -d "$RUNNER_TEMP/pds-audio.XXXXXX")"
+          pulse_pid=""
+          cleanup_audio() {
+            if [[ -n "$pulse_pid" ]]; then kill "$pulse_pid" 2>/dev/null || true; wait "$pulse_pid" 2>/dev/null || true; fi
+            rm -rf -- "$audio_dir"
+          }
+          trap cleanup_audio EXIT
+          export PULSE_SERVER="unix:$audio_dir/native" PDS_PLAYBACK_REPORT="$PDS_REVIEW/public/playback-report.json" PYTHONDONTWRITEBYTECODE=1
+          XDG_RUNTIME_DIR="$audio_dir" pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
+            --load="module-native-protocol-unix socket=$audio_dir/native auth-anonymous=true" \
+            --load="module-null-sink sink_name=pds_fixture" >/dev/null 2>&1 &
+          pulse_pid=$!
+          for attempt in {1..20}; do [[ -S "$audio_dir/native" ]] && pactl info >/dev/null 2>&1 && break; sleep 1; done
+          pactl set-default-sink pds_fixture
+          # Offline gate tests, then actual install/consent/pair/receive experiment. No stdout/raw OCR/audio/PIN artifacts.
+          /usr/bin/python3 "$TOOLS/host-isolation-test.py"
+          /usr/bin/python3 "$TOOLS/playback-offline-test.py"
+          /usr/bin/python3 "$TOOLS/playback-report-test.py"
+          node "$TOOLS/playback-probe-test.js"
+          mkdir "$audio_dir/tone-tests"
+          javac -d "$audio_dir/tone-tests" "$TOOLS/tone-fixture/ToneSignal.java" "$TOOLS/tone-fixture/ToneSignalTest.java"
+          java -cp "$audio_dir/tone-tests" dev.phonedesksync.playfixture.tone.ToneSignalTest
+          /usr/bin/python3 "$TOOLS/playback-test.py" >/dev/null 2>&1
+      - name: Deliver only aggregate playback evidence
+        if: inputs.playback != 'none' && (steps.playback.outcome == 'success' || steps.playback.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: play-playback-report-${{ github.run_id }}
+          path: ${{ env.PDS_REVIEW }}/public/playback-report.json
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Report incomplete playback qualification
+        if: inputs.playback != 'none' && steps.playback.outcome != 'success'
+        run: |
+          echo "::error::Playback fixture incomplete; no API/device approval inferred. Review aggregate report if available."
+          exit 1
       - name: Report incomplete capture or consent check
         if: inputs.capture && (steps.capture.outcome != 'success' || steps.seal-capture.outputs.ready != 'true')
         run: |

@@ -154,6 +154,7 @@ def main():
                 summary.update(apk_sha256=digest(apk), version_name=version, image=guest.image)
                 summary["sdk_package_revisions"] = guest.package_revisions()
                 summary["locale"] = guest.boot()
+                summary["host_network"] = "fresh loopback-only namespace; privileges dropped"
                 open_app(guest, apk, version, code)
                 listing(guest, scratch, summary["screenshots"])
                 guest.offline()

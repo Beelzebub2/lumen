@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.phonedesksync.playfixture.viewer" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="37" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Disposable fixture only: the app's documented LAN browser viewer uses local HTTP. -->
+    <application android:label="Playback Viewer Fixture" android:debuggable="true"
+        android:allowBackup="false" android:usesCleartextTraffic="true"
+        android:allowAudioPlaybackCapture="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".ViewerActivity" android:exported="true" android:launchMode="singleTask">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -138,7 +138,10 @@ public class ShareService extends Service {
     /** False when Android does not let Lumen run in the foreground. */
     private boolean enterForeground() {
         int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        // The Play build captures only app playback through MediaProjection. RECORD_AUDIO is still
+        // needed for that API, but the Play manifest does not declare physical microphone service access.
+        // Keep the existing foreground-service fallback unchanged in the direct distribution.
+        if (!BuildConfig.PLAY_DISTRIBUTION && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             try {
                 startForeground(NOTIFICATION, notification(), type | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
                 return true;
