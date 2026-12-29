@@ -20,6 +20,7 @@ use lumen_link::data::Entry;
 use lumen_link::message::Look;
 use sha2::{Digest, Sha256};
 
+#[cfg_attr(not(windows), allow(unused_imports))]
 pub use sync::{available, is_packaged, Explorer};
 
 /// Action triggered from Windows 11 File Explorer's native status flyout.

@@ -93,7 +93,7 @@ impl Hands {
 
     /// From now on, pointing at something means on this screen. Returns it, to be captured.
     pub fn turn_to(&mut self, screen: &Screen) -> Result<Item, String> {
-        let item = match self {
+        let item: Item = match self {
             Hands::X11(x11) => {
                 x11.on = Some(screen.clone());
                 let from = (screen.left.max(0) as u32, screen.top.max(0) as u32);
