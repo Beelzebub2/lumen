@@ -32,3 +32,49 @@ powershell -NoProfile -File desktop/scripts/msix/publish-store-msix.ps1 -Changel
 ```
 
 The preview removes simple Markdown formatting and limits notes to 1,500 characters. Review the intended language and content before manually adding notes in Partner Center.
+
+## Offline direct API publisher contract (not activated)
+
+The `store_submission/` Python package is an offline, dependency-free planner
+and state machine for the future Microsoft Store submission API integration.
+It does not contain a real HTTP transport, credential handling, CLI entry
+point, or production workflow. The existing packaging workflow is unchanged.
+
+Run the synthetic tests from this directory:
+
+```sh
+python -m unittest discover -s tests -p 'test_store_*.py' -v
+```
+
+The planner reads bounded raw JSON without converting numbers to floating-point
+values, rejects ambiguous keys, keeps nested unknown metadata, and holds unknown
+or incomplete top-level submission schemas. It changes only one explicitly
+approved published x64 MSIX and the exact existing listing locale's release
+notes. It refuses pending drafts, variants, downgrades, incomplete pricing,
+category or device-family settings, unsettled assets, active rollout and
+unqualified trailer-bearing submissions. Unknown categories and unsupported
+package schema are held, not defaulted.
+
+The simulated state machine uses the exact ID returned by create, verifies that
+the newly created draft matches the approved published snapshot, updates that
+ID once, uploads one verified package ZIP, and compares exact response and
+readback metadata. It has no delete operation or fallback to an unrelated
+pending/published ID. Certification is a separate explicit approval against a
+registered, expiring draft receipt and the unchanged metadata/ZIP, and an
+ambiguous commit is never replayed.
+
+The [Microsoft submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)
+does not document a conditional update token for same-draft writes. Exact-ID
+checks prevent cross-draft replacement, not races with independent writers.
+A production implementation still needs reviewed restricted HTTP transport,
+authenticated private approvals and a durable atomic one-use receipt fence,
+exclusive publisher access with no concurrent Partner Center/API editing,
+verified build provenance, and controlled real service qualification. The tests
+use only synthetic metadata, a fake transport and an in-memory fence. Approval
+and receipt deadlines are rechecked after potentially blocking reads and fence
+claims and immediately before each subsequent operation; they cannot cancel an
+API call already initiated while valid. The upload URL accepts only blob scope,
+read/write permissions (or the documented Store sample's read/write/list form),
+and the required SAS fields plus documented optional start time and HTTPS
+protocol. Unknown fields or extra/repeated permissions are held. Passing the
+tests does not authorize or certify real Store publication.
