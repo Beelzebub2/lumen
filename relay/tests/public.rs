@@ -184,6 +184,21 @@ async fn one_sign_in_links_both_devices_and_leaves_no_trace_of_the_person() {
 }
 
 #[tokio::test]
+async fn forget_is_acknowledged_only_when_the_invitation_is_cancelled() {
+    let server = Server::start(&[]).await;
+    let key = random();
+    let (phone, partner_code) = server.sign_in(Role::Phone, &key).await.unwrap();
+    let db = rusqlite::Connection::open(server.dir.join("state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER stop_delete BEFORE DELETE ON tokens BEGIN SELECT RAISE(ABORT,'test rollback'); END;",
+    ).unwrap();
+    assert!(!phone.forget().await, "a rolled-back request must be retried by the phone");
+    db.execute_batch("DROP TRIGGER stop_delete").unwrap();
+    assert!(phone.forget().await);
+    assert!(Device::enroll(&server.url, &partner_code, Role::Pc, &key).await.is_err());
+}
+
+#[tokio::test]
 async fn refusals_reach_the_app() {
     let server = Server::start(&[("LUMEN_MIN_ACCOUNT_DAYS", "30")]).await;
     let key = random();
@@ -210,9 +225,17 @@ async fn a_full_server_says_so() {
     let first = server.pair().await;
     server.script.lock().unwrap().account = 2;
     let second = server.pair().await;
+    let db = rusqlite::Connection::open(server.dir.join("state.db")).unwrap();
+    // Distinguish enrollment from connection activity without waiting a day.
+    db.execute("UPDATE devices SET seen=1", []).unwrap();
     let (_pc, _phone) = first.connect().await;
     let (pc, phone) = tokio::join!(second.pc.connect(Role::Pc, &second.key), second.phone.connect(Role::Phone, &second.key));
     assert_eq!((pc.err(), phone.err()), (Some(Trouble::Full), Some(Trouble::Full)));
+    let mut statement = db.prepare("SELECT seen FROM devices ORDER BY id").unwrap();
+    let days: Vec<i64> = statement.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(days.len(), 4);
+    assert!(days[..2].iter().all(|day| *day > 1 && day % 86_400 == 0));
+    assert_eq!(days[2..], [1, 1], "the full relay refused both seats");
 }
 
 #[tokio::test]

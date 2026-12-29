@@ -322,6 +322,8 @@ pub struct Store {
     path: PathBuf,
     locked: bool,
     settings: Mutex<Settings>,
+    #[cfg(any(target_os = "android", test))]
+    sessions: Mutex<crate::pair_session::Sessions>,
 }
 
 impl Store {
@@ -347,7 +349,11 @@ impl Store {
             Settings { imported: true, ..Default::default() }
         });
         let changed = settings.complete() || legacy;
-        let store = Store { path, locked, settings: Mutex::new(settings) };
+        let store = Store {
+            path, locked, settings: Mutex::new(settings),
+            #[cfg(any(target_os = "android", test))]
+            sessions: Mutex::default(),
+        };
         if changed {
             store.save(&store.settings.lock().unwrap());
         }
@@ -370,8 +376,22 @@ impl Store {
         });
     }
 
+    /// Local discovery only needs the ID and Link flag, never PINs or pairing records.
+    #[cfg(target_os = "android")]
+    pub(crate) fn discovery_identity(&self, live: bool) -> Option<(String, bool)> {
+        let settings = self.settings.lock().unwrap();
+        (live || settings.link).then(|| (settings.id.clone(), settings.link))
+    }
+
     pub fn get(&self) -> Settings {
         self.settings.lock().unwrap().clone()
+    }
+
+    /// Bind to the exact entry used by authentication, under the same lock as changes to it.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn lease(&self, pc: &SavedPc, purpose: crate::pair_session::Purpose) -> Option<crate::pair_session::Lease> {
+        let settings = self.settings.lock().unwrap();
+        self.sessions.lock().unwrap().bind(&settings, pc, purpose)
     }
 
     /// Changes the settings and saves them if anything changed. Returns what `change` returned.
@@ -380,6 +400,10 @@ impl Store {
         let before = settings.clone();
         let result = change(&mut settings);
         settings.complete();
+        #[cfg(any(target_os = "android", test))]
+        if settings.link != before.link || settings.pcs != before.pcs {
+            self.sessions.lock().unwrap().changed(&before, &settings);
+        }
         if *settings != before {
             self.save(&settings);
         }

@@ -2,18 +2,27 @@
 //! WebSocket (`/signal`) and linked PCs' WebSocket (`/link`). Plain HTTP/1.1, one request per connection.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::WebSocketStream;
 
 use crate::core::Core;
 use crate::page;
 
 pub type Socket = lumen_link::remote::Socket;
+pub(crate) type PendingSocket = WebSocketStream<crate::lan_socket::ProofIo<tokio_tungstenite::MaybeTlsStream<TcpStream>>>;
+
+pub(crate) async fn established(socket: PendingSocket, channel: lumen_link::Channel) -> Socket {
+    let limit = match channel {
+        lumen_link::Channel::Screen => 256 * 1024,
+        lumen_link::Channel::Link | lumen_link::Channel::Data => lumen_link::MAX_MESSAGE + 1024,
+    };
+    crate::lan_socket::established(socket, limit).await
+}
 
 const PORTS: std::ops::RangeInclusive<u16> = 8080..=8090;
 const MAX_HEAD: usize = 8 * 1024;
@@ -37,10 +46,13 @@ pub async fn run(core: &'static Core) {
     core.change(|state| state.port = Some(port));
     core.sync_announcement(false);
     tokio::spawn(udp_discovery(core));
+    let admission = Arc::new(crate::admission::Admission::default());
     loop {
         match listener.accept().await {
             Ok((stream, remote)) => {
+                let Some(slot) = admission.try_enter(remote.ip()) else { continue };
                 tokio::spawn(async move {
+                    let _slot = slot;
                     if let Err(error) = connection(stream, remote, core).await {
                         log::debug!("{remote}: {error}");
                     }
@@ -66,14 +78,12 @@ async fn udp_discovery(core: &'static Core) {
     let mut buf = [0u8; 64];
     loop {
         let Ok((len, remote)) = socket.recv_from(&mut buf).await else { continue };
-        if !crate::net::is_discovery_query(&buf[..len]) || !crate::net::allows_discovery_peer(remote.ip()) {
+        if !crate::net::is_discovery_query(&buf[..len]) {
             continue;
         }
-        if !core.sharing() && !core.store.get().link {
-            continue;
+        if let Some(payload) = core.discovery_info(crate::net::Discovery::Udp, remote.ip()) {
+            let _ = socket.send_to(payload.as_bytes(), remote).await;
         }
-        let payload = core.info();
-        let _ = socket.send_to(payload.as_bytes(), remote).await;
     }
 }
 
@@ -110,10 +120,10 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
     }
     let path = request.path.split('?').next().unwrap_or("/").to_string();
     if request.wants_websocket() {
-        let (route, limit) = match path.as_str() {
-            lumen_link::SCREEN_PATH => (Route::Signal, 256 * 1024),
-            lumen_link::PATH => (Route::Link, lumen_link::MAX_MESSAGE + 1024),
-            lumen_link::data::PATH => (Route::Data, lumen_link::MAX_MESSAGE + 1024),
+        let route = match path.as_str() {
+            lumen_link::SCREEN_PATH => Route::Signal,
+            lumen_link::PATH => Route::Link,
+            lumen_link::data::PATH => Route::Data,
             _ => return respond(&mut stream, "404 Not Found", "text/plain", b"").await,
         };
         let key = request.header("sec-websocket-key").ok_or("no websocket key")?;
@@ -122,8 +132,7 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
         );
         stream.write_all(response.as_bytes()).await.map_err(|error| error.to_string())?;
-        let config = WebSocketConfig::default().max_message_size(Some(limit)).max_frame_size(Some(limit));
-        let socket = WebSocketStream::from_raw_socket(tokio_tungstenite::MaybeTlsStream::Plain(stream), Role::Server, Some(config)).await;
+        let socket = crate::lan_socket::pending(tokio_tungstenite::MaybeTlsStream::Plain(stream)).await;
         match route {
             Route::Signal => crate::signal::viewer(socket, remote, core).await,
             Route::Link => crate::link::serve(socket, remote, core).await,
@@ -132,7 +141,9 @@ async fn connection(mut stream: TcpStream, remote: SocketAddr, core: &'static Co
         return Ok(());
     }
     if path == "/info" {
-        let info = core.info();
+        let Some(info) = core.discovery_info(crate::net::Discovery::Http, remote.ip()) else {
+            return respond(&mut stream, "404 Not Found", "text/plain", b"").await;
+        };
         return respond(&mut stream, "200 OK", "application/json", info.as_bytes()).await;
     }
     match page::asset(&path) {
@@ -147,7 +158,8 @@ async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     let mut head = Vec::with_capacity(1024);
     let mut buffer = [0u8; 1024];
     loop {
-        let read = stream.read(&mut buffer).await.map_err(|error| error.to_string())?;
+        let take = buffer.len().min(MAX_HEAD - head.len());
+        let read = stream.read(&mut buffer[..take]).await.map_err(|error| error.to_string())?;
         if read == 0 {
             return Err("closed".into());
         }
@@ -156,7 +168,7 @@ async fn read_head(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
             head.truncate(end + 4);
             return Ok(head);
         }
-        if head.len() > MAX_HEAD {
+        if head.len() == MAX_HEAD {
             return Err("request head too long".into());
         }
     }
@@ -175,10 +187,11 @@ fn parse(head: &[u8]) -> Option<Request> {
 }
 
 async fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> Result<(), String> {
-    stream.write_all(page::head(status, kind, body.len()).as_bytes()).await.map_err(|error| error.to_string())?;
-    stream.write_all(body).await.map_err(|error| error.to_string())?;
-    let _ = stream.shutdown().await;
-    Ok(())
+    tokio::time::timeout(Duration::from_secs(10), async {
+        stream.write_all(page::head(status, kind, body.len()).as_bytes()).await?;
+        stream.write_all(body).await?;
+        stream.shutdown().await
+    }).await.map_err(|_| "response timed out".to_string())?.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

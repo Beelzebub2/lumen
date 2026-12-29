@@ -62,8 +62,6 @@ public class ControlService extends AccessibilityService {
 
     /** No viewer holds the finger. Viewers count from 1. */
     private static final long NOBODY = 0;
-    /** Stands in for the viewer while a wheel step runs, so a press from any viewer takes over. */
-    private static final long SCROLLER = -1;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile ControlService running;
@@ -98,22 +96,22 @@ public class ControlService extends AccessibilityService {
     }
 
     public static void touch(long viewer, int action, double x, double y) {
-        run(service -> service.onTouch(viewer, action, x, y));
+        input(viewer, service -> service.onTouch(viewer, action, x, y));
     }
 
-    public static void scroll(double x, double y, double dx, double dy) {
-        run(service -> service.onScroll(x, y, dx, dy));
+    public static void scroll(long viewer, double x, double y, double dx, double dy) {
+        input(viewer, service -> service.onScroll(viewer, x, y, dx, dy));
     }
 
     public static void key(long viewer, String key, boolean shift, boolean ctrl) {
-        run(service -> {
+        input(viewer, service -> {
             service.forgetNodesSoon();
             service.onKey(viewer, key, shift, ctrl);
         });
     }
 
     public static void type(long viewer, String text) {
-        run(service -> {
+        input(viewer, service -> {
             if (!service.reaches(viewer)) return;
             service.forgetNodesSoon();
             service.typing.type(viewer, text);
@@ -127,6 +125,12 @@ public class ControlService extends AccessibilityService {
 
     private interface Command {
         void on(ControlService service);
+    }
+
+    private static void input(long viewer, Command command) {
+        run(service -> {
+            if (Bridge.controlAllowed(viewer)) command.on(service);
+        });
     }
 
     private static void run(Command command) {
@@ -249,11 +253,11 @@ public class ControlService extends AccessibilityService {
         }
     }
 
-    private void onScroll(double x, double y, double dx, double dy) {
+    private void onScroll(long viewer, double x, double y, double dx, double dy) {
         Point size = displaySize();
         Spot at = ControlMath.toDisplay(x, y, size.x, size.y);
         if (at == null || !Double.isFinite(dx) || !Double.isFinite(dy) || outOfReach(size) != null) return;
-        touch.scroll((float) (dx * size.x), (float) (dy * size.y), at, size);
+        touch.scroll(viewer, (float) (dx * size.x), (float) (dy * size.y), at, size);
     }
 
     private void onKey(long viewer, String key, boolean shift, boolean ctrl) {
@@ -346,6 +350,7 @@ public class ControlService extends AccessibilityService {
         private int generation;
 
         // Scroll steps that arrived while another one ran, or that are too small to drag yet.
+        private long pendingOwner = NOBODY;
         private long pendingSince;
         private float pendingDx;
         private float pendingDy;
@@ -390,18 +395,23 @@ public class ControlService extends AccessibilityService {
         }
 
         void release(long viewer) {
-            up(viewer, null);
+            if (pendingOwner == viewer) clearPendingScroll();
+            if (owner == viewer) {
+                queue.clear();
+                up(viewer, null);
+            }
         }
 
         /**
          * A wheel step: a drag that pauses before lifting, so the list stops where the wheel put it instead of
          * flinging on.
          */
-        void scroll(float dx, float dy, Spot place, Point size) {
+        void scroll(long viewer, float dx, float dy, Spot place, Point size) {
             if (owner != NOBODY && !scrolling) return;
             long now = SystemClock.uptimeMillis();
             // A nudge too small to drag on its own waits for the next one, but not for ever.
-            if (now - pendingSince > PENDING_SCROLL_MS) clearPendingScroll();
+            if (pendingOwner != viewer || now - pendingSince > PENDING_SCROLL_MS) clearPendingScroll();
+            pendingOwner = viewer;
             if (pendingAt == null) pendingSince = now;
             pendingDx += dx;
             pendingDy += dy;
@@ -413,6 +423,8 @@ public class ControlService extends AccessibilityService {
         private void nextScroll() {
             scrolling = false;
             if (pendingAt == null) return;
+            long viewer = pendingOwner;
+            if (!Bridge.controlAllowed(viewer)) { clearPendingScroll(); return; }
             // Shorter than the touch slop, a drag would land as a tap on whatever is under the pointer.
             if (Math.hypot(pendingDx, pendingDy) < touchSlop) return;
             Drag drag = ControlMath.scrollDrag(pendingAt, pendingDx, pendingDy, pendingSize.x, pendingSize.y, touchSlop);
@@ -420,7 +432,7 @@ public class ControlService extends AccessibilityService {
             if (drag == null) return;
             reset();
             scrolling = true;
-            owner = SCROLLER;
+            owner = viewer;
             at = drag.from;
             queue.addLast(new Segment(drag.to, SCROLL_DRAG_MS, false));
             queue.addLast(new Segment(drag.to, SCROLL_HOLD_MS, true));
@@ -428,6 +440,7 @@ public class ControlService extends AccessibilityService {
         }
 
         private void clearPendingScroll() {
+            pendingOwner = NOBODY;
             pendingDx = 0;
             pendingDy = 0;
             pendingAt = null;
@@ -453,6 +466,11 @@ public class ControlService extends AccessibilityService {
 
         private void pump() {
             if (inFlight || owner == NOBODY) return;
+            if (!Bridge.controlAllowed(owner)) {
+                // A gesture already in Android can only be lifted. Never replay queued movement.
+                queue.clear();
+                queue.addLast(new Segment(at, SEGMENT_MIN_MS, true));
+            }
             Segment segment = queue.pollFirst();
             if (segment == null) return;
             if (stroke == null) {

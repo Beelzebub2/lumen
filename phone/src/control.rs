@@ -3,7 +3,7 @@
 //! and left control allowed in Lumen. The same service looks out for copies while clipboard sync is on.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use jni::objects::{JClass, JString, JValue};
 use jni::sys::{jboolean, jint, jlong};
@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::command::{self, Command};
 use crate::core::{self, Core, LinkedPc, ToViewer};
 use crate::jvm;
+use crate::pair_session::{Inputs, Lease};
 use crate::store::Settings;
 use crate::ui::{Access, Control};
 
@@ -123,6 +124,18 @@ pub fn set_hidden(core: &Core, hidden: bool) {
     }
 }
 
+static INPUTS: LazyLock<Mutex<Inputs>> = LazyLock::new(Mutex::default);
+
+pub fn attach(viewer: u64, lease: Lease) { INPUTS.lock().unwrap().attach(viewer, lease); }
+pub fn detach(viewer: u64) { INPUTS.lock().unwrap().detach(viewer); }
+
+/// Called on Android's handler thread, not just when Rust originally posted the command.
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_controlAllowed(_env: JNIEnv, _class: JClass, viewer: jlong) -> jboolean {
+    core::get().is_some_and(|core| core.sharing() && *core.control.borrow() == Control::On
+        && INPUTS.lock().unwrap().allows(viewer as u64)) as jboolean
+}
+
 /// Does what a viewer asks, while control is on.
 pub fn handle(core: &Core, viewer: u64, text: &str) {
     if *core.control.borrow() != Control::On {
@@ -134,7 +147,7 @@ pub fn handle(core: &Core, viewer: u64, text: &str) {
             jvm::call("controlTouch", "(JIDD)V", &[viewer, JValue::Int(action as i32), JValue::Double(x), JValue::Double(y)]);
         }
         Some(Command::Scroll { x, y, dx, dy }) => {
-            jvm::call("controlScroll", "(DDDD)V", &[JValue::Double(x), JValue::Double(y), JValue::Double(dx), JValue::Double(dy)]);
+            jvm::call("controlScroll", "(JDDDD)V", &[viewer, JValue::Double(x), JValue::Double(y), JValue::Double(dx), JValue::Double(dy)]);
         }
         Some(Command::Key { key, shift, ctrl }) => {
             let held = [JValue::Bool(shift as u8), JValue::Bool(ctrl as u8)];

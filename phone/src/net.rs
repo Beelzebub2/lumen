@@ -62,6 +62,29 @@ pub fn allows_discovery_peer(remote: IpAddr) -> bool {
     matches!(remote, IpAddr::V4(ip) if is_lan(ip))
 }
 
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+pub(crate) enum Discovery { Http, Udp }
+
+#[cfg(any(target_os = "android", test))]
+impl Discovery {
+    pub(crate) fn permits(self, peer: IpAddr) -> bool {
+        allows_discovery_peer(peer) || matches!((self, peer), (Self::Http, IpAddr::V4(ip)) if ip.is_loopback())
+    }
+}
+
+/// Build only the public discovery fields, and only while a feature is visible.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn discovery_payload(name: &str, id: &str, live: bool, link: bool, port: Option<u16>) -> Option<String> {
+    if !live && !link { return None; }
+    let mut info = serde_json::json!({
+        "app": "lumen", "version": 1, "name": name, "id": id, "live": live,
+        "link": if link { 1 } else { 0 }, "pair": link
+    });
+    if let Some(port) = port { info["port"] = serde_json::json!(port); }
+    Some(info.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +96,34 @@ mod tests {
         assert!(priority("eth0") < priority("tun0"));
         assert_eq!(priority("rmnet_data0"), EXCLUDED);
         assert_eq!(priority("lo"), EXCLUDED);
+    }
+
+    #[test]
+    fn http_keeps_explicit_usb_forwarding_but_both_exclude_public_sources() {
+        let local = "127.0.0.1".parse().unwrap();
+        assert!(Discovery::Http.permits(local));
+        assert!(!Discovery::Udp.permits(local));
+        for mode in [Discovery::Http, Discovery::Udp] {
+            assert!(mode.permits("192.168.1.3".parse().unwrap()));
+            assert!(mode.permits("100.64.0.8".parse().unwrap()));
+            assert!(!mode.permits("8.8.8.8".parse().unwrap()));
+            assert!(!mode.permits("0.0.0.0".parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn off_means_no_metadata_and_each_enabled_mode_keeps_the_wire_contract() {
+        let payload = |live, link| discovery_payload("fixture", "fixture-id", live, link, Some(8081));
+        assert!(payload(false, false).is_none());
+        for (live, link) in [(true, false), (false, true), (true, true)] {
+            let info: serde_json::Value = serde_json::from_str(&payload(live, link).unwrap()).unwrap();
+            assert_eq!(info, serde_json::json!({
+                "app":"lumen","version":1,"name":"fixture","id":"fixture-id",
+                "live":live,"link":if link {1} else {0},"pair":link,"port":8081
+            }));
+        }
+        let no_port = discovery_payload("fixture", "id", true, false, None).unwrap();
+        assert!(!no_port.contains("port"));
     }
 
     #[test]

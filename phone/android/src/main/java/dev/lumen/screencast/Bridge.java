@@ -360,12 +360,14 @@ public final class Bridge {
 
     // Control from a PC. ControlService does it; Rust reads the PC's messages and decides who may.
 
+    public static native boolean controlAllowed(long viewer);
+
     static void controlTouch(long viewer, int action, double x, double y) {
         ControlService.touch(viewer, action, x, y);
     }
 
-    static void controlScroll(double x, double y, double dx, double dy) {
-        ControlService.scroll(x, y, dx, dy);
+    static void controlScroll(long viewer, double x, double y, double dx, double dy) {
+        ControlService.scroll(viewer, x, y, dx, dy);
     }
 
     static void controlKey(long viewer, String key, boolean shift, boolean ctrl) {

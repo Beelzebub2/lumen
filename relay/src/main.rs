@@ -243,20 +243,22 @@ async fn admit(ws: &mut WebSocket, state: &Relay, ip: IpAddr) -> Option<(Auth, O
         return None;
     };
     if auth.forget {
-        if state.store.lock().unwrap().forget(&auth).unwrap_or(false) {
-            state.access.send_modify(|n| *n += 1);
-            let _ = ws.send(Message::text("forgotten")).await;
-        } else {
-            // The proof was good but the device is gone already, so there is nothing left to forget.
-            let _ = ws.send(goodbye(closed::REVOKED)).await;
+        let result = state.store.lock().unwrap().forget(&auth);
+        match result {
+            Ok(true) => {
+                state.access.send_modify(|n| *n += 1);
+                let _ = ws.send(Message::text("forgotten")).await;
+            }
+            Ok(false) => {
+                // The proof was good but there is no such phone.
+                let _ = ws.send(goodbye(closed::REVOKED)).await;
+            }
+            // Do not acknowledge an uncommitted Forget: the phone must keep its retry.
+            Err(_) => {}
         }
         return None;
     }
-    let device = {
-        let store = state.store.lock().unwrap();
-        let _ = store.seen(&auth);
-        store.device(&auth)
-    };
+    let device = state.store.lock().unwrap().device(&auth);
     match device {
         Ok(Some(account)) => Some((auth, account)),
         // Not logged as an attack: a revoked device that still tries must not get its whole home banned.
@@ -287,6 +289,17 @@ async fn route(ws: WebSocket, state: Shared, auth: Auth, account: Option<Account
         }
         None => None,
     };
+    // A refused seat or an unavailable meter is not activity. Recheck the admitted binding
+    // in the activity update, since Forget or re-enrollment may have won the race.
+    let recorded = state.store.lock().unwrap().record_admission(&auth, account);
+    match recorded {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = sink.send(goodbye(closed::REVOKED)).await;
+            return;
+        }
+        Err(_) => return,
+    }
     let spent = || state.usage.server.spent() || meter.as_ref().is_some_and(|meter| meter.spent());
     let (mut stop, ended) = (seat.stopped(), seat.stopped());
     let idle = Duration::from_secs(130);

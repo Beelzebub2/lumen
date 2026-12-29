@@ -19,7 +19,7 @@ use lumen_link::message::{base64, features, page, CallAction, Clip, Kind, Look, 
 use lumen_link::pulse::{time_for, Beat, Pulse, ANSWER_WITHIN};
 use lumen_link::secure::v2::Transport;
 use lumen_link::secure::{codes, Paired, Pairing};
-use lumen_link::{Action, Channel, Hand, Hello, LinkError, Message, Notification, Session, Status, Who};
+use lumen_link::{Action, Channel, Hand, Hello, LinkError, Message, Notification, Session, Status};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -114,7 +114,7 @@ fn take_pending_clip(state: &mut core::LinkState, now: Instant, takes_pictures: 
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
-pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
+pub async fn serve(mut ws: crate::server::PendingSocket, remote: SocketAddr, core: &'static Core) {
     let settings = core.store.get();
     if !settings.link {
         let _ = send_hand(&mut ws, &Hand::refusal(codes::OFF)).await;
@@ -125,9 +125,10 @@ pub async fn serve(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         let _ = ws.close(None).await;
         return;
     };
-    let Who::Saved(pc_id) = who else { return pair(ws, session, remote, core).await };
-    let Some(key) = settings.pcs.iter().find(|saved| saved.id == pc_id).and_then(|saved| saved.link_key()) else { return };
-    exchange(ws, core, pc_id, key, Transport::Lan(session), None).await;
+    let ws = crate::server::established(ws, Channel::Link).await;
+    let greet::Identity::Saved(pc) = who else { return pair(ws, session, remote, core).await };
+    let Some(key) = pc.link_key() else { return };
+    exchange(ws, core, pc.id, key, Transport::Lan(session), None).await;
 }
 
 pub(crate) async fn exchange(mut ws: Socket, core: &'static Core, pc_id: String, key: [u8;32], mut session: Transport, door: Option<(String, Door)>) {

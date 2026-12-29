@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lumen_link::door::Door;
 use lumen_link::greet::{send_hand, Private};
-use lumen_link::{Channel, Hand, Who};
+use lumen_link::{Channel, Hand};
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
@@ -30,6 +30,7 @@ use crate::core::{Core, Out, ToViewer, Viewer, MAX_VIEWERS};
 use crate::gate;
 use crate::greet;
 use crate::meter::Sent;
+use crate::pair_session::{Lease, Purpose};
 use crate::peer::{Happening, Peer, Place, Rates};
 use crate::present;
 use crate::server::Socket;
@@ -124,14 +125,12 @@ pub async fn away(core: &'static Core, pc: String, name: String, (relay, door): 
         "sound": crate::sound::on(),
         "saved": true,
     });
-    if line.send(welcome).await.is_ok() {
-        carry(&mut line, core, id, Some((&relay, &door))).await;
-    }
+    run_viewer(&mut line, core, id, Some((&relay, &door)), welcome, Lease::default()).await;
     core.remove_viewer(id);
     log::info!("{name} stopped watching from another network");
 }
 
-pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
+pub async fn viewer(mut ws: crate::server::PendingSocket, remote: SocketAddr, core: &'static Core) {
     if !core.sharing() {
         let _ = send_hand(&mut ws, &Hand::refusal(UNAVAILABLE)).await;
         let _ = ws.close(None).await;
@@ -141,16 +140,22 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         let _ = ws.close(None).await;
         return;
     };
+    let ws = crate::server::established(ws, Channel::Screen).await;
     let client = remote.ip();
     let mut line = Line::Socket(Box::new(Private::new(ws, session)));
-    let Ok(Ok(Some(hello))) = tokio::time::timeout(HELLO_TIMEOUT, line.next()).await else { return line.close().await };
-    let saved = match who {
-        Who::Saved(pc) => {
-            let Some(pc) = core.store.update(|settings| gate::seen(&mut settings.pcs, &pc, now_ms())) else { return line.close().await };
-            Some(pc)
+    let (saved, mut lease) = match who {
+        greet::Identity::Saved(pc) => {
+            let Some(lease) = core.store.lease(&pc, Purpose::Screen) else { return };
+            let saved = core.store.update(|settings| {
+                if !settings.pcs.iter().any(|entry| entry.id == pc.id && entry.key_hash == pc.key_hash) { return None; }
+                gate::seen(&mut settings.pcs, &pc.id, now_ms())
+            });
+            let Some(saved) = saved else { return };
+            (Some(saved), lease)
         }
-        Who::Guest => None,
+        greet::Identity::Guest => (None, Lease::default()),
     };
+    let Some(Ok(Ok(Some(hello)))) = lease.during(tokio::time::timeout(HELLO_TIMEOUT, line.next())).await else { return };
     let id = NEXT_VIEWER.fetch_add(1, Ordering::Relaxed);
     let mut viewer = Viewer { id, address: client, pc: saved.as_ref().map(|pc| pc.name.clone()), pc_id: saved.as_ref().map(|pc| pc.id.clone()), remote: false, live: false };
     if !core.add_viewer(viewer.clone(), MAX_VIEWERS) {
@@ -162,6 +167,11 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
         let text = |name: &str| hello[name].as_str().unwrap_or("");
         let (pc, key) = core.store.update(|settings| gate::add(&mut settings.pcs, text("name"), Some(text("pc")).filter(|id| !id.is_empty()), now_ms()));
         core.settings_updated();
+        let Some(bound) = core.store.lease(&pc, Purpose::Screen) else {
+            core.remove_viewer(id);
+            return;
+        };
+        lease = bound;
         viewer.pc = Some(pc.name);
         viewer.pc_id = Some(pc.id);
         core.change(|state| {
@@ -186,16 +196,29 @@ pub async fn viewer(mut ws: Socket, remote: SocketAddr, core: &'static Core) {
     if let Some(key) = new_key {
         welcome["key"] = json!(key);
     }
-    if line.send(welcome).await.is_ok() {
-        carry(&mut line, core, id, None).await;
-    }
+    run_viewer(&mut line, core, id, None, welcome, lease).await;
     core.remove_viewer(id);
     log::info!("Viewer from {client} left");
 }
 
+/// Cancellation drops the peer (including its pacer and sockets) before releasing held touches.
+async fn run_viewer(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&str, &Door)>, welcome: Value, lease: Lease) {
+    control::attach(id, lease.clone());
+    lease.during(async {
+        if line.send(welcome).await.is_ok() {
+            carry(line, core, id, relay, &lease).await;
+        }
+    }).await;
+    control::detach(id);
+    share::estimate(id, None);
+    control::release(id);
+    present::stop(core, id);
+    let _ = tokio::time::timeout(Duration::from_secs(2), line.close()).await;
+}
+
 /// The connection after the welcome: offers the stream, then carries pictures until the viewer leaves or
 /// sharing stops.
-async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&str, &Door)>) {
+async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&str, &Door)>, lease: &Lease) {
     let Some(plan) = share::plan() else { return };
     let addresses: Vec<IpAddr> = core.addresses().into_iter().map(IpAddr::V4).collect();
     let (place, rates) = match relay {
@@ -223,9 +246,10 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
     let (mut sent_frames, mut sent_bytes, mut measured) = (0u32, 0usize, Instant::now());
     let mut heard = Instant::now();
     let mut happenings = Vec::new();
-    loop {
+    while lease.active() {
         let wake = peer.drive(&mut |happening| happenings.push(happening));
         for happening in happenings.drain(..) {
+            if !lease.active() { return; }
             match happening {
                 Happening::Connected => {
                     log::info!("Viewer {id} connected");
@@ -289,6 +313,7 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
             }
             frame = frames.recv() => match frame {
                 Ok(frame) => {
+                    if !lease.active() { break; }
                     if peer.send_frame(&frame) {
                         sent_frames += 1;
                         sent_bytes += frame.data.len();
@@ -303,7 +328,8 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             packet = sound.recv() => match packet {
-                Ok(packet) => peer.send_sound(&packet.data, packet.time),
+                Ok(packet) if lease.active() => peer.send_sound(&packet.data, packet.time),
+                Ok(_) => break,
                 // Sound that came too late is better dropped than played late.
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -357,8 +383,4 @@ async fn carry(line: &mut Line, core: &'static Core, id: u64, relay: Option<(&st
             _ = tokio::time::sleep(wait) => peer.tick(),
         }
     }
-    share::estimate(id, None);
-    control::release(id);
-    present::stop(core, id);
-    line.close().await;
 }

@@ -5,6 +5,10 @@
 //! What runs only on the phone sits behind `cfg(target_os = "android")`; the rest is plain Rust and tested on the
 //! PC with `cargo test -p lumen-phone`.
 
+#[cfg(any(target_os = "android", test))]
+mod admission;
+#[cfg(any(target_os = "android", test))]
+mod lan_socket;
 pub mod command;
 pub mod data;
 pub mod desk;
@@ -14,6 +18,10 @@ pub mod glance;
 pub mod meter;
 pub mod net;
 pub mod page;
+#[cfg(any(target_os = "android", test))]
+mod pair_session;
+#[cfg(any(target_os = "android", test))]
+mod transfer_guard;
 pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;
