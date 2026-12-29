@@ -1,5 +1,5 @@
 param(
-    [string]$PackageName = "RRMTools.LumenDev",
+    [string]$PackageName = "RRMTools.PhoneDeskSyncDev",
     [string]$Publisher = "CN=RRMTools Dev"
 )
 

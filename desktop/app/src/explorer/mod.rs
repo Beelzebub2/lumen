@@ -20,7 +20,7 @@ use lumen_link::data::Entry;
 use lumen_link::message::Look;
 use sha2::{Digest, Sha256};
 
-pub use sync::{available, Explorer};
+pub use sync::{available, is_packaged, Explorer};
 
 /// Action triggered from Windows 11 File Explorer's native status flyout.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,13 +56,19 @@ pub struct PhoneSpec {
 /// Sync root ID stored by `StorageProviderSyncRootManager` for a packaged Explorer entry.
 #[allow(dead_code)]
 pub fn sync_root_id(user_sid: &str, phone_id: &str) -> String {
+    format!("PhoneDeskSync!{user_sid}!{phone_id}")
+}
+
+/// Legacy pre-rebrand sync root ID cleaned up on upgrade.
+#[allow(dead_code)]
+pub fn legacy_sync_root_id(user_sid: &str, phone_id: &str) -> String {
     format!("Lumen!{user_sid}!{phone_id}")
 }
 
-/// Extracts the phone ID from a Lumen sync root ID (`Lumen!<SID>!<phone_id>`).
+/// Extracts the phone ID from a PhoneDeskSync (or legacy Lumen) sync root ID.
 #[allow(dead_code)]
 pub fn parse_phone_id_from_sync_root_id(id: &str) -> Option<&str> {
-    let rest = id.strip_prefix("Lumen!")?;
+    let rest = id.strip_prefix("PhoneDeskSync!").or_else(|| id.strip_prefix("Lumen!"))?;
     let (_, phone_id) = rest.split_once('!')?;
     (!phone_id.is_empty()).then_some(phone_id)
 }
@@ -281,9 +287,11 @@ mod tests {
     #[test]
     fn sync_root_id_and_quota_label_round_trip() {
         let id = sync_root_id("S-1-5-21-1001", "phone!abc");
-        assert_eq!(id, "Lumen!S-1-5-21-1001!phone!abc");
+        assert_eq!(id, "PhoneDeskSync!S-1-5-21-1001!phone!abc");
         assert_eq!(parse_phone_id_from_sync_root_id(&id), Some("phone!abc"));
+        assert_eq!(parse_phone_id_from_sync_root_id("Lumen!S-1-5-21-1001!phone!abc"), Some("phone!abc"));
         assert_eq!(parse_phone_id_from_sync_root_id("Other!S-1!p"), None);
+        assert_eq!(parse_phone_id_from_sync_root_id("PhoneDeskSync!S-1!"), None);
         assert_eq!(parse_phone_id_from_sync_root_id("Lumen!S-1!"), None);
 
         let gib = 1024u64 * 1024 * 1024;

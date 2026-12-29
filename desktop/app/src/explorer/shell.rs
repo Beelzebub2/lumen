@@ -292,7 +292,7 @@ fn build_search_ms(def: &SearchDef, namespace_clsid: &str, vol_name: &str) -> St
     </scope>\n\
   </query>\n\
   <properties>\n\
-    <author Type=\"string\">Lumen</author>\n\
+    <author Type=\"string\">PhoneDeskSync</author>\n\
   </properties>\n\
 </persistedQuery>\n",
         xml_escape(&display_name),

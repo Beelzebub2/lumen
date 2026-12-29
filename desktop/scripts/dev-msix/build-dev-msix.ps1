@@ -1,10 +1,10 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$OutDir,
-    [string]$PackageName = "RRMTools.LumenDev",
+    [string]$PackageName = "RRMTools.PhoneDeskSyncDev",
     [string]$Publisher = "CN=RRMTools Dev",
-    [string]$Version = "1.14.0.0",
-    [string]$ExeName = "Lumen.exe",
+    [string]$Version = "1.15.0.0",
+    [string]$ExeName = "PhoneDeskSync.exe",
     [string]$DataDir = ""
 )
 
@@ -27,7 +27,7 @@ $StageAssets = Join-Path $Stage "Assets"
 $OutAssets = Join-Path $OutDir "Assets"
 New-Item -ItemType Directory -Force -Path $StageAssets, $OutAssets | Out-Null
 
-# Resize PNG logos from Lumen's 128x128 icon.
+# Resize PNG logos from PhoneDeskSync's 128x128 icon.
 Add-Type -AssemblyName System.Drawing
 function Save-ResizedPng([string]$Src, [string]$Dst, [int]$Size) {
     $img = [System.Drawing.Image]::FromFile($Src)
@@ -148,7 +148,7 @@ $Manifest = @"
   IgnorableNamespaces="uap uap10 rescap desktop6 cloudfiles2 com">
   <Identity Name="$PackageName" Publisher="$Publisher" Version="$Version" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Lumen (Dev)</DisplayName>
+    <DisplayName>PhoneDeskSync (Dev)</DisplayName>
     <PublisherDisplayName>RRMTools Dev</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
@@ -166,11 +166,11 @@ $Manifest = @"
     <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
   <Applications>
-    <Application Id="Lumen" Executable="$ExeName" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App"$AppParamsAttr>
+    <Application Id="PhoneDeskSync" Executable="$ExeName" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App"$AppParamsAttr>
       <uap:VisualElements
         AppListEntry="none"
-        DisplayName="Lumen (Dev)"
-        Description="Lumen local File Explorer status UI dev package"
+        DisplayName="PhoneDeskSync (Dev)"
+        Description="PhoneDeskSync local File Explorer status UI dev package"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
@@ -187,7 +187,7 @@ $Manifest = @"
         </desktop3:Extension>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
-            <com:ExeServer Executable="$ExeName" Arguments="$ServerArgs" DisplayName="Lumen Explorer Status UI">
+            <com:ExeServer Executable="$ExeName" Arguments="$ServerArgs" DisplayName="PhoneDeskSync Explorer Status UI">
               <com:Class Id="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E45" />
               <com:Class Id="7C9E4A21-8B3F-4D56-9E12-6A8F3C2D1E46" />
             </com:ExeServer>
@@ -200,7 +200,7 @@ $Manifest = @"
 "@
 [IO.File]::WriteAllText((Join-Path $Stage "AppxManifest.xml"), $Manifest, (New-Object Text.UTF8Encoding $false))
 
-$MsixPath = Join-Path $OutDir "LumenDev.msix"
+$MsixPath = Join-Path $OutDir "PhoneDeskSyncDev.msix"
 & $MakeAppx pack /d $Stage /p $MsixPath /o /nv
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed with exit code $LASTEXITCODE" }
 
@@ -210,7 +210,7 @@ $Cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
     Sort-Object NotAfter -Descending | Select-Object -First 1
 if (-not $Cert) {
     $Cert = New-SelfSignedCertificate -Type Custom -Subject $Publisher `
-        -KeyUsage DigitalSignature -FriendlyName "RRMTools Lumen Dev Sparse MSIX" `
+        -KeyUsage DigitalSignature -FriendlyName "RRMTools PhoneDeskSync Dev Sparse MSIX" `
         -CertStoreLocation "Cert:\CurrentUser\My" `
         -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}") `
         -NotAfter (Get-Date).AddYears(2)
@@ -219,7 +219,7 @@ if (-not $Cert) {
 & $SignTool sign /fd SHA256 /sha1 $Cert.Thumbprint $MsixPath
 if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
 
-$CerPath = Join-Path $OutDir "LumenDev.cer"
+$CerPath = Join-Path $OutDir "PhoneDeskSyncDev.cer"
 Export-Certificate -Cert $Cert -FilePath $CerPath -Force | Out-Null
 Remove-Item -Recurse -Force $Stage
 

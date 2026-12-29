@@ -93,6 +93,11 @@ pub fn available() -> bool {
     crate::system::windows_build().is_some_and(|build| build >= 16299)
 }
 
+/// True when this process runs with an MSIX Package Identity (Microsoft Store or sparse dev package).
+pub fn is_packaged() -> bool {
+    status_ui::has_package_identity()
+}
+
 pub struct Explorer {
     runtime: tokio::runtime::Handle,
     doors: Doors,
@@ -214,9 +219,20 @@ impl Explorer {
         action: Arc<dyn Fn(ExplorerAction) + Send + Sync>,
     ) -> Arc<Explorer> {
         let base_dir = default_base_dir();
-        let icons_dir = store::data_dir().unwrap_or_else(|| base_dir.clone()).join("explorer-icons");
         let packaged = status_ui::has_package_identity();
-        let status_registry = status_ui::StatusRegistry::new(action);
+        // Store MSIX virtualizes %LOCALAPPDATA%, so keep Explorer-readable .ico/.svg assets in an unvirtualized hidden folder.
+        let icons_dir = if packaged && store::configured_data_dir().is_none() {
+            let dir = base_dir.join(".icons");
+            if fs::create_dir_all(&dir).is_ok() {
+                use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+                let _ = unsafe { SetFileAttributesW(&HSTRING::from(dir.as_os_str()), FILE_ATTRIBUTE_HIDDEN) };
+            }
+            dir
+        } else {
+            store::data_dir().unwrap_or_else(|| base_dir.clone()).join("explorer-icons")
+        };
+        let assets_dir = status_ui::write_static_assets(&icons_dir).ok().map(|()| icons_dir.clone());
+        let status_registry = status_ui::StatusRegistry::new(action, assets_dir);
         let thumb_registry = thumb::ThumbRegistry::new();
         let status_server = if packaged {
             match status_ui::StatusUiServer::start(Arc::clone(&status_registry), Arc::clone(&thumb_registry)) {
@@ -259,7 +275,7 @@ impl Explorer {
             icons_dir,
             register_shell: false,
             packaged: false,
-            status_registry: status_ui::StatusRegistry::new(Arc::new(|_| {})),
+            status_registry: status_ui::StatusRegistry::new(Arc::new(|_| {}), None),
             thumb_registry: thumb::ThumbRegistry::new(),
             status_server: Mutex::new(None),
             state: Mutex::new(ExplorerState {
@@ -565,7 +581,7 @@ impl Explorer {
         });
     }
 
-    /// Disconnects active sync roots without unregistering them so Explorer keeps entries offline until Lumen runs again.
+    /// Disconnects active sync roots without unregistering them so Explorer keeps entries offline until PhoneDeskSync runs again.
     pub fn shutdown(&self) {
         self.thumb_registry.clear();
         let mut state = self.state.lock().unwrap();
@@ -587,6 +603,11 @@ impl Explorer {
         });
         if let Some(id) = packaged_id {
             status_ui::unregister_packaged_sync_root(&id);
+        }
+        if self.register_shell && self.packaged {
+            if let Ok(sid) = status_ui::current_user_sid() {
+                status_ui::unregister_packaged_sync_root(&super::legacy_sync_root_id(&sid, phone_id));
+            }
         }
         shell::unregister_and_remove_placeholders(root);
         if self.register_shell {
@@ -771,6 +792,8 @@ impl Explorer {
         if self.register_shell && self.packaged {
             shell::unpin_sidebar(&phone.id, &clsid);
             if let Ok(sid) = status_ui::current_user_sid() {
+                // Clean up any pre-rebrand Lumen sync root so upgrades never leave a duplicate sidebar item.
+                status_ui::unregister_packaged_sync_root(&super::legacy_sync_root_id(&sid, &phone.id));
                 let candidate_id = super::sync_root_id(&sid, &phone.id);
                 if is_registered(&root_h) && status_ui::namespace_clsid_for(&candidate_id).is_none() {
                     let _ = unsafe { CfUnregisterSyncRoot(&root_h) };
@@ -791,7 +814,7 @@ impl Explorer {
             let version = HSTRING::from(env!("CARGO_PKG_VERSION"));
             let registration = CF_SYNC_REGISTRATION {
                 StructSize: std::mem::size_of::<CF_SYNC_REGISTRATION>() as u32,
-                ProviderName: w!("Lumen"),
+                ProviderName: w!("PhoneDeskSync"),
                 ProviderVersion: PCWSTR(version.as_ptr()),
                 SyncRootIdentity: phone.id.as_ptr().cast(),
                 SyncRootIdentityLength: phone.id.len() as u32,
@@ -925,7 +948,7 @@ fn default_base_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(store::data_dir)
         .unwrap_or_else(std::env::temp_dir)
-        .join("Lumen")
+        .join("PhoneDeskSync")
 }
 
 fn exe_icon_location() -> String {

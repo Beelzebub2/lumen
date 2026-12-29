@@ -1,5 +1,5 @@
 //! Native Windows 11 File Explorer address-bar status UI (`IStorageProviderStatusUISource`).
-//! Active only when Lumen runs with MSIX Package Identity (for example via a signed sparse package).
+//! Active only when PhoneDeskSync runs with MSIX Package Identity (full Store package or signed sparse package).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -199,19 +199,93 @@ struct StatusSourceState {
     com_source: Mutex<windows::core::Weak<IStorageProviderStatusUISource>>,
 }
 
+const STATIC_SVGS: [(&str, &str); 10] = [
+    (
+        "status-linked.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" fill="#16A34A"/><path d="M4.8 8.2L7 10.4L11.4 5.8" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+    ),
+    (
+        "status-warning.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" fill="#D97706"/><path d="M8 4.4V8.6" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1" fill="#FFFFFF"/></svg>"##,
+    ),
+    (
+        "status-offline.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" fill="#DC2626"/><path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icon-open.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="4" y="1.5" width="8" height="13" rx="1.8" stroke="#F59E0B" stroke-width="1.5"/><circle cx="8" cy="12" r="0.8" fill="#F59E0B"/></svg>"##,
+    ),
+    (
+        "icon-photos-dark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="#F3F4F6" stroke-width="1.3"/><circle cx="5.5" cy="6" r="1.2" fill="#F3F4F6"/><path d="M2.5 11.5L6.2 8.2L9.1 10.7L11.1 9L13.5 11.5" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+    ),
+    (
+        "icon-photos-light.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="#1F2937" stroke-width="1.3"/><circle cx="5.5" cy="6" r="1.2" fill="#1F2937"/><path d="M2.5 11.5L6.2 8.2L9.1 10.7L11.1 9L13.5 11.5" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+    ),
+    (
+        "icon-ring-dark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 2C5.8 2 4.2 3.7 4.2 5.9V8.8L2.8 10.8H13.2L11.8 8.8V5.9C11.8 3.7 10.2 2 8 2Z" stroke="#F3F4F6" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.5 12.2C6.8 13.1 7.3 13.6 8 13.6C8.7 13.6 9.2 13.1 9.5 12.2" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icon-ring-light.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 2C5.8 2 4.2 3.7 4.2 5.9V8.8L2.8 10.8H13.2L11.8 8.8V5.9C11.8 3.7 10.2 2 8 2Z" stroke="#1F2937" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.5 12.2C6.8 13.1 7.3 13.6 8 13.6C8.7 13.6 9.2 13.1 9.5 12.2" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icon-settings-dark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="#F3F4F6" stroke-width="1.3"/><path d="M8 2.2V3.6M8 12.4V13.8M2.2 8H3.6M12.4 8H13.8M3.9 3.9L4.9 4.9M11.1 11.1L12.1 12.1M12.1 3.9L11.1 4.9M4.9 11.1L3.9 12.1" stroke="#F3F4F6" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="8" r="4.6" stroke="#F3F4F6" stroke-width="1.1"/></svg>"##,
+    ),
+    (
+        "icon-settings-light.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="#1F2937" stroke-width="1.3"/><path d="M8 2.2V3.6M8 12.4V13.8M2.2 8H3.6M12.4 8H13.8M3.9 3.9L4.9 4.9M11.1 11.1L12.1 12.1M12.1 3.9L11.1 4.9M4.9 11.1L3.9 12.1" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="8" r="4.6" stroke="#1F2937" stroke-width="1.1"/></svg>"##,
+    ),
+];
+
+/// Writes the small static Explorer status/command SVGs into `dir` when missing or stale.
+pub fn write_static_assets(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create static asset dir {}: {e}", dir.display()))?;
+    for (name, body) in STATIC_SVGS {
+        let target = dir.join(name);
+        let current = std::fs::read_to_string(&target).ok();
+        if current.as_deref() == Some(body) {
+            continue;
+        }
+        let tmp = dir.join(format!("{name}.tmp"));
+        std::fs::write(&tmp, body.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("rename {} -> {}: {err}", tmp.display(), target.display()));
+        }
+    }
+    Ok(())
+}
+
 pub struct StatusRegistry {
     on_action: Arc<dyn Fn(ExplorerAction) + Send + Sync>,
+    assets_dir: Option<std::path::PathBuf>,
     snapshots: Mutex<HashMap<String, StatusSnapshot>>,
     sources: Mutex<HashMap<String, Vec<Weak<StatusSourceState>>>>,
 }
 
 impl StatusRegistry {
-    pub fn new(on_action: Arc<dyn Fn(ExplorerAction) + Send + Sync>) -> Arc<Self> {
+    pub fn new(on_action: Arc<dyn Fn(ExplorerAction) + Send + Sync>, assets_dir: Option<std::path::PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             on_action,
+            assets_dir,
             snapshots: Mutex::new(HashMap::new()),
             sources: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn asset_uri(&self, file_name: &str) -> String {
+        if let Some(dir) = &self.assets_dir {
+            let path = dir.join(file_name);
+            if path.is_file() {
+                return path_to_file_uri(&path);
+            }
+        }
+        asset_uri(file_name)
     }
 
     pub fn update(&self, phone_id: &str, snapshot: StatusSnapshot) {
@@ -672,10 +746,10 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         let snap = self.state.registry.snapshot(phone_id);
         let ui = StorageProviderStatusUI::new()?;
 
-        let linked_flyout = asset_uri("status-linked.svg");
-        let warning_flyout = asset_uri("status-warning.svg");
-        let offline_flyout = asset_uri("status-offline.svg");
-        let open_icon = asset_uri("icon-open.svg");
+        let linked_flyout = self.state.registry.asset_uri("status-linked.svg");
+        let warning_flyout = self.state.registry.asset_uri("status-warning.svg");
+        let offline_flyout = self.state.registry.asset_uri("status-offline.svg");
+        let open_icon = self.state.registry.asset_uri("icon-open.svg");
         let theme = if is_light_theme() { "light" } else { "dark" };
 
         let (state, label, pill_icon, flyout_icon, status_cmd_label, status_cmd_desc, status_action) =
@@ -692,7 +766,7 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
                     pill,
                     linked_flyout.as_str(),
                     format!("{} · Linked", snap.name),
-                    "Open Lumen to manage this phone",
+                    "Open PhoneDeskSync to manage this phone",
                     ExplorerAction::OpenFiles(phone_id.clone()),
                 )
             } else if snap.online {
@@ -797,8 +871,8 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         ui.SetMoreInfoUI(&more)?;
 
         let primary = self.make_command(
-            "Open Lumen",
-            "Open Lumen on the Files page",
+            "Open PhoneDeskSync",
+            "Open PhoneDeskSync on the Files page",
             &open_icon,
             StorageProviderUICommandState::Enabled,
             ExplorerAction::OpenFiles(phone_id.clone()),
@@ -813,22 +887,22 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
         let secondary: IVector<IStorageProviderUICommand> = CommandVector(Mutex::new(vec![
             self.make_command(
                 "Photos",
-                "Open phone photos in Lumen",
-                &asset_uri(&format!("icon-photos-{theme}.svg")),
+                "Open phone photos in PhoneDeskSync",
+                &self.state.registry.asset_uri(&format!("icon-photos-{theme}.svg")),
                 online_state,
                 ExplorerAction::OpenPhotos(phone_id.clone()),
             ),
             self.make_command(
                 "Ring phone",
                 "Make your phone ring",
-                &asset_uri(&format!("icon-ring-{theme}.svg")),
+                &self.state.registry.asset_uri(&format!("icon-ring-{theme}.svg")),
                 online_state,
                 ExplorerAction::Ring(phone_id.clone()),
             ),
             self.make_command(
                 "Settings",
-                "Open Lumen settings",
-                &asset_uri(&format!("icon-settings-{theme}.svg")),
+                "Open PhoneDeskSync settings",
+                &self.state.registry.asset_uri(&format!("icon-settings-{theme}.svg")),
                 StorageProviderUICommandState::Enabled,
                 ExplorerAction::OpenSettings(phone_id.clone()),
             ),
@@ -900,7 +974,7 @@ impl IClassFactory_Impl for StatusUIClassFactory_Impl {
     }
 }
 
-/// Hosts `STATUS_UI_FACTORY_CLSID` and `THUMBNAIL_PROVIDER_CLSID` on a dedicated MTA thread while Lumen runs with Package Identity.
+/// Hosts `STATUS_UI_FACTORY_CLSID` and `THUMBNAIL_PROVIDER_CLSID` on a dedicated MTA thread while PhoneDeskSync runs with Package Identity.
 pub struct StatusUiServer {
     stop: HANDLE,
     thread: Option<JoinHandle<()>>,
@@ -1027,7 +1101,7 @@ mod tests {
 
             let recorded = Arc::new(Mutex::new(Vec::new()));
             let sink = Arc::clone(&recorded);
-            let registry = StatusRegistry::new(Arc::new(move |action| sink.lock().unwrap().push(action)));
+            let registry = StatusRegistry::new(Arc::new(move |action| sink.lock().unwrap().push(action)), Some(tmp.clone()));
             registry.update(
                 "phone-1",
                 StatusSnapshot {
@@ -1044,7 +1118,7 @@ mod tests {
             let factory: IStorageProviderStatusUISourceFactory =
                 StatusUISourceFactory { registry: Arc::clone(&registry) }.into();
             let source = factory
-                .GetStatusUISource(&HSTRING::from("Lumen!S-1-5-21-1001!phone-1"))
+                .GetStatusUISource(&HSTRING::from("PhoneDeskSync!S-1-5-21-1001!phone-1"))
                 .expect("status UI source");
             let ui = source.GetStatusUI().expect("status UI");
             assert_eq!(ui.ProviderState().unwrap(), StorageProviderState::InSync);

@@ -12,6 +12,10 @@ pub fn available() -> bool {
     false
 }
 
+pub fn is_packaged() -> bool {
+    false
+}
+
 pub struct Explorer;
 
 impl Explorer {
