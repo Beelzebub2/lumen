@@ -44,12 +44,12 @@ class Transport(Protocol):
 class Fence(Protocol):
     """Atomic one-use claim; real operation storage must be durable/private.
 
-    Unit tests use a purely in-memory mock; no production implementation exists.
+    Live authorization and exclusive-writer guarantees are external to this interface.
     """
 
-    def consume_draft(self, fingerprint: str) -> bool: ...
-    def register_receipt(self, fingerprint: str) -> bool: ...
-    def consume_certification(self, fingerprint: str) -> bool: ...
+    def consume_draft(self, approval: Approval) -> bool: ...
+    def register_receipt(self, receipt: Receipt) -> bool: ...
+    def consume_certification(self, approval: CertificationApproval) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def execute_draft(transport: Transport, fence: Fence, approved_plan: Plan, appro
     _approval(approval, plan.plan_sha256, clock)
     _anchor(transport, plan, None)
     _approval(approval, plan.plan_sha256, clock)
-    require(_safe_call(fence.consume_draft, plan.plan_sha256) is True, "draft operation already consumed")
+    require(_safe_call(fence.consume_draft, approval) is True, "draft operation already consumed")
     # Reads and a durable fence may block. Do not start a mutation under an
     # expired approval, even when the approval was valid before the call.
     _approval(approval, plan.plan_sha256, clock)
@@ -183,11 +183,12 @@ def execute_draft(transport: Transport, fence: Fence, approved_plan: Plan, appro
     fingerprint = _receipt_hash(plan, draft_id, snapshot_hash, archive_hash, len(archive), expiry, publish_mode)
     validate_sas(sas, _approval(approval, plan.plan_sha256, clock))
     _approval(approval, plan.plan_sha256, clock)
-    require(_safe_call(fence.register_receipt, fingerprint) is True, "draft receipt could not be registered")
+    receipt = Receipt(plan, draft_id, snapshot_hash, archive_hash, len(archive), expiry, publish_mode, fingerprint)
+    require(_safe_call(fence.register_receipt, receipt) is True, "draft receipt could not be registered")
     now = _approval(approval, plan.plan_sha256, clock)
     validate_sas(sas, now)
     require(now < expiry, "draft receipt expired during registration")
-    return Receipt(plan, draft_id, snapshot_hash, archive_hash, len(archive), expiry, publish_mode, fingerprint)
+    return receipt
 
 
 def _status(transport, plan, draft_id):
@@ -230,7 +231,7 @@ def certify(transport: Transport, fence: Fence, receipt: Receipt,
     _exact_draft(transport, plan, receipt.draft_id, draft)
     require(_status(transport, plan, receipt.draft_id) == "PendingCommit", "draft not ready for certification")
     _certification_deadline(receipt, approval, clock)
-    require(_safe_call(fence.consume_certification, receipt.fingerprint) is True, "unknown or consumed certification receipt")
+    require(_safe_call(fence.consume_certification, approval) is True, "unknown or consumed certification receipt")
     validate_sas(sas, _certification_deadline(receipt, approval, clock))
     _certification_deadline(receipt, approval, clock)
     try:

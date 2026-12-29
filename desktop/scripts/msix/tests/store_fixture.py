@@ -90,19 +90,22 @@ class MockFence:
         self.receipts = set()
         self.certifications = set()
 
-    def consume_draft(self, key):
+    def consume_draft(self, approval):
+        key = approval.fingerprint
         if key in self.drafts:
             return False
         self.drafts.add(key)
         return True
 
-    def register_receipt(self, key):
+    def register_receipt(self, receipt):
+        key = receipt.fingerprint
         if key in self.receipts:
             return False
         self.receipts.add(key)
         return True
 
-    def consume_certification(self, key):
+    def consume_certification(self, approval):
+        key = approval.fingerprint
         if key not in self.receipts or key in self.certifications:
             return False
         self.certifications.add(key)

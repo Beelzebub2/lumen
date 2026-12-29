@@ -14,7 +14,10 @@ from xml.etree import ElementTree
 
 from .json_contract import ContractError
 
-MAX_MSIX = 128 * 1024 * 1024
+# Single Put Blob is limited to 64 MiB with the older documented Store SAS
+# version. Enforce the complete ZIP limit before creating a draft.
+MAX_UPLOAD_ARCHIVE = 64 * 1024 * 1024
+MAX_MSIX = MAX_UPLOAD_ARCHIVE
 MAX_MANIFEST = 256 * 1024
 IDENTITY_NS = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -104,7 +107,10 @@ def upload_zip(package: Package) -> bytes:
         entry = zipfile.ZipInfo(package.filename, date_time=(1980, 1, 1, 0, 0, 0))
         entry.external_attr = 0o100600 << 16
         archive.writestr(entry, package.content)
-    return output.getvalue()
+    result = output.getvalue()
+    if len(result) > MAX_UPLOAD_ARCHIVE:
+        raise ContractError("upload archive exceeds qualified single-PUT limit")
+    return result
 
 
 def validate_sas(value: str, now: datetime):

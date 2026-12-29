@@ -35,10 +35,11 @@ The preview removes simple Markdown formatting and limits notes to 1,500 charact
 
 ## Offline direct API publisher contract (not activated)
 
-The `store_submission/` Python package is an offline, dependency-free planner
-and state machine for the future Microsoft Store submission API integration.
-It does not contain a real HTTP transport, credential handling, CLI entry
-point, or production workflow. The existing packaging workflow is unchanged.
+The `store_submission/` Python package contains the dependency-free planner,
+state machine, restricted REST adapter and private SQLite fence prototype for
+a future Microsoft Store submission API integration. No live connection
+factory, credential lookup, operator CLI, or production workflow is wired.
+The existing packaging workflow is unchanged.
 
 Run the synthetic tests from this directory:
 
@@ -66,11 +67,12 @@ ambiguous commit is never replayed.
 The [Microsoft submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)
 does not document a conditional update token for same-draft writes. Exact-ID
 checks prevent cross-draft replacement, not races with independent writers.
-A production implementation still needs reviewed restricted HTTP transport,
-authenticated private approvals and a durable atomic one-use receipt fence,
-exclusive publisher access with no concurrent Partner Center/API editing,
-verified build provenance, and controlled real service qualification. The tests
-use only synthetic metadata, a fake transport and an in-memory fence. Approval
+The prototype includes restricted request construction and a durable local
+one-use fence, but production still requires separately authenticated private
+approvals, exclusive publisher access with no concurrent Partner Center/API
+editing, verified build provenance, a qualified live transport and controlled
+real service qualification. Tests use synthetic metadata, fake HTTP and TLS
+connections, an in-memory fence and temporary owner-private SQLite state. Approval
 and receipt deadlines are rechecked after potentially blocking reads and fence
 claims and immediately before each subsequent operation; they cannot cancel an
 API call already initiated while valid. The upload URL accepts only blob scope,
@@ -78,3 +80,50 @@ read/write permissions (or the documented Store sample's read/write/list form),
 and the required SAS fields plus documented optional start time and HTTPS
 protocol. Unknown fields or extra/repeated permissions are held. Passing the
 tests does not authorize or certify real Store publication.
+
+
+### Transport and durable operation gate (unactivated)
+
+The adapter follows the [Store client-credentials authentication contract](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services)
+and only constructs HTTPS requests for the fixed Microsoft token and Store
+hosts, one configured application and exact submission IDs. Draft and
+certification transports have separate modes. No DELETE, listing/discovery,
+redirect, proxy, cookie forwarding or automatic retry is implemented. The
+caller-supplied credential is used only for the token exchange; the bearer is
+sent only to the Store host. Secrets and raw HTTP data are excluded from
+diagnostic representations and errors. The TLS adapter uses certificate and
+hostname verification and bounded I/O, but a future approved caller must use a
+trusted HTTPS connection factory and enforce a process deadline (DNS and an
+already initiated call can outlast a socket timeout).
+
+Azure upload is pinned to the documented Store ingestion blob host
+(`productingestionbin1.blob.core.windows.net`); a different service host needs
+review. It sends no Store bearer to the blob. The complete ZIP is limited to
+64 MiB **before draft creation**, compatible with the documented older
+[Put Blob](https://learn.microsoft.com/rest/api/storageservices/put-blob) limit.
+A single create-only conditional PUT with Content-MD5 is followed by exact
+[Get Blob](https://learn.microsoft.com/rest/api/storageservices/get-blob)
+length and SHA-256 readback. A pre-existing blob, unsupported service response,
+or ambiguous outcome is held rather than overwritten or retried.
+
+The SQLite fence records only sterile operation IDs, hashes, the publication
+mode, locale and deadline, never Store metadata, release-note text, package
+bytes, token, secret or SAS. The approved plan and certification receipt are
+separately preauthorized and atomically consumed. A crash or uncertain write
+leaves the product blocked; no automatic reconciliation or lease recycling is
+performed. Reopening requires the existing qualified database; explicit
+first initialization cannot overwrite it. Do not initialize a new ledger or
+restore a stale backup after an uncertain operation. The prototype verifies
+owner-private POSIX paths and permissions only. Windows ACL and local-volume
+qualification are intentionally held, and the ledger is not tamper-proof
+against another process with the same owner's privileges.
+
+A future first operational path should use one designated private persistent
+operator workspace, an independently verified configured MSIX and canonical
+source revision, and separately authenticated exact approval. Public workflow
+artifacts are not a private receipt store. Do not run an arbitrary build ref
+inside a credential-bearing publisher. Windows storage ACL, operator identity,
+single-writer access, real API response/schema and SAS behavior, and reviewed
+manual reconciliation of held/terminal submissions must all be qualified before
+enabling production. No live Store transport is invoked by this repository's
+workflow or tests.
