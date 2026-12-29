@@ -13,8 +13,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from PIL import Image, ImageStat
+from play_identity import PLAY_APPLICATION_ID as APP, MAIN_ACTIVITY, SHARE_SERVICE
 
-APP = "dev.lumen.screencast"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 WIDTH, HEIGHT = 1080, 1920
 SIZE = (WIDTH, HEIGHT)

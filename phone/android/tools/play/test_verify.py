@@ -1,17 +1,24 @@
 import struct
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from verify_bundle import check_upgrade_code, check_dex, check_elf, check_manifest, check_files
+from play_identity import DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID, PLAY_APPLICATION_ID, MAIN_ACTIVITY, SHARE_SERVICE
+from verify_bundle import check_application_identity, check_upgrade_code, check_dex, check_elf, check_manifest, check_files
 
 XML = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-package="dev.lumen.screencast" android:versionCode="19"><uses-sdk android:targetSdkVersion="36"/>
+package="{package}" android:versionCode="19"><uses-sdk android:targetSdkVersion="36"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
 <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-{permission}<application {debug}>{receiver}
-<service android:name=".ShareService" android:foregroundServiceType="{capture_type}"/>{services}
+{permission}<application android:name="dev.lumen.screencast.LumenApp" android:allowBackup="false" {debug}>{receiver}
+<activity android:name="dev.lumen.screencast.LumenActivity"/>
+<activity-alias android:name="dev.lumen.screencast.MainActivity" android:targetActivity="dev.lumen.screencast.LumenActivity"/>
+<service android:name="dev.lumen.screencast.control.ControlService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="false"/>
+<service android:name="dev.lumen.screencast.LumenNotifications" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true"/>
+<provider android:name="dev.lumen.screencast.ClipPictures" android:authorities="{package}.clip" android:exported="false" android:grantUriPermissions="true"/>
+<service android:name="dev.lumen.screencast.ShareService" android:foregroundServiceType="{capture_type}"/>{services}
 </application></manifest>'''
 
 
@@ -27,10 +34,38 @@ def elf(abi, alignment, offset=0):
 
 class VerifyBundle(unittest.TestCase):
     def manifest(self, **args):
-        defaults = dict(permission='', debug='', receiver='', capture_type='mediaProjection', services='')
+        defaults = dict(package="uk.rrmtools.phonedesksync", permission='', debug='', receiver='',
+                        capture_type='mediaProjection', services='')
         return XML.format(**(defaults | args))
 
-    def test_cross_channel_codes_must_increase(self):
+    def test_distinct_installed_identities_and_unchanged_components(self):
+        self.assertEqual((DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID, PLAY_APPLICATION_ID),
+                         ("dev.lumen.screencast", "dev.lumen.screencast.debug", "uk.rrmtools.phonedesksync"))
+        self.assertEqual((MAIN_ACTIVITY, SHARE_SERVICE),
+                         ("dev.lumen.screencast.MainActivity", "dev.lumen.screencast.ShareService"))
+        for package in (DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID, PLAY_APPLICATION_ID):
+            with self.subTest(package=package):
+                check_application_identity(ET.fromstring(self.manifest(package=package)), package)
+        for package in (DIRECT_APPLICATION_ID, DEBUG_APPLICATION_ID):
+            with self.subTest(package=package), self.assertRaises(ValueError):
+                check_manifest(self.manifest(package=package), 19)
+
+    def test_rejects_wrong_authority_namespace_alias_or_binding(self):
+        valid = self.manifest()
+        for bad in (
+            valid.replace('uk.rrmtools.phonedesksync.clip', 'dev.lumen.screencast.clip'),
+            valid.replace('dev.lumen.screencast.MainActivity', 'uk.rrmtools.phonedesksync.MainActivity'),
+            valid.replace('dev.lumen.screencast.ShareService', '.ShareService'),
+            valid.replace('android:targetActivity="dev.lumen.screencast.LumenActivity"',
+                          'android:targetActivity="dev.lumen.screencast.TapActivity"'),
+            valid.replace('android:allowBackup="false"', 'android:allowBackup="true"'),
+            valid.replace('android.permission.BIND_ACCESSIBILITY_SERVICE', 'android.permission.INTERNET'),
+            valid.replace('android.permission.BIND_NOTIFICATION_LISTENER_SERVICE', 'android.permission.INTERNET'),
+        ):
+            with self.assertRaises(ValueError):
+                check_manifest(bad, 19)
+
+    def test_coordinated_codes_must_increase(self):
         check_upgrade_code(20, 19)
         for previous in [None, -1, 19, 20]:
             with self.assertRaises(ValueError):
@@ -58,19 +93,19 @@ class VerifyBundle(unittest.TestCase):
             with self.subTest(permission=permission), self.assertRaises(ValueError):
                 check_manifest(xml, 19)
         for types in ("microphone", "connectedDevice|microphone", "0x90"):
-            xml = self.manifest(services=f'<service android:name=".Other" android:foregroundServiceType="{types}"/>')
+            xml = self.manifest(services=f'<service android:name="dev.lumen.screencast.Other" android:foregroundServiceType="{types}"/>')
             with self.subTest(types=types), self.assertRaises(ValueError):
                 check_manifest(xml, 19)
 
     def test_rejects_installer_receiver_and_debug(self):
-        receiver = '<receiver android:name=".Updates$Receiver"/>'
+        receiver = '<receiver android:name="dev.lumen.screencast.Updates$Receiver"/>'
         for args in [dict(receiver=receiver), dict(debug='android:debuggable="true"')]:
             with self.subTest(args), self.assertRaises(ValueError):
                 check_manifest(self.manifest(**args), 19)
 
     def test_rejects_wrong_identity_version_and_sdk(self):
         manifest = self.manifest()
-        for xml in [manifest.replace('dev.lumen.screencast','dev.other'), manifest.replace('"19"','"18"'), manifest.replace('"36"','"35"')]:
+        for xml in [manifest.replace('uk.rrmtools.phonedesksync','dev.other'), manifest.replace('"19"','"18"'), manifest.replace('"36"','"35"')]:
             with self.assertRaises(ValueError):
                 check_manifest(xml, 19)
 
