@@ -22,6 +22,9 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
     private final Zoom zoom = new Zoom();
     private final SurfaceView picture;
     private final Fingers fingers;
+    private String screenId = "";
+    private int deskWidth;
+    private int deskHeight;
     private int pictureWidth;
     private int pictureHeight;
     /** How much the keyboard covers from below. */
@@ -43,6 +46,22 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         pictureWidth = width;
         pictureHeight = height;
         fit();
+    }
+
+    /** The active PC screen and its native size; switching screens resets the tracked pointer to centre. */
+    void screen(String id, int width, int height) {
+        if (width > 0 && height > 0) {
+            deskWidth = width;
+            deskHeight = height;
+        }
+        if (id != null && !id.isEmpty() && !id.equals(screenId)) {
+            screenId = id;
+            fingers.resetPointer();
+        }
+    }
+
+    private float visibleHeight() {
+        return covered > 0 ? Math.max(1f, getHeight() - covered) : getHeight();
     }
 
     /** Draws from now on: a session begins only after the surface is there, or the other way round. */
@@ -158,6 +177,11 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             super(context, keys);
             this.keys = keys;
             setContentDescription(context.getString(R.string.desk_picture));
+        }
+
+        void resetPointer() {
+            lastX = 0.5f;
+            lastY = 0.5f;
         }
 
         void setTrackpad(boolean on) {
@@ -374,8 +398,26 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
 
         @Override
         public void move(float dx, float dy) {
-            moveX += dx;
-            moveY += dy;
+            int w = deskWidth > 0 ? deskWidth : pictureWidth;
+            int h = deskHeight > 0 ? deskHeight : pictureHeight;
+            if (!zoom.known() || w <= 0 || h <= 0) {
+                moveX += dx;
+                moveY += dy;
+                soon();
+                return;
+            }
+            float vh = visibleHeight();
+            if (!zoom.visible(lastX, lastY, vh)) {
+                lastX = zoom.viewCenterX();
+                lastY = zoom.viewCenterY(vh);
+            }
+            float oldX = lastX;
+            float oldY = lastY;
+            lastX = Math.max(0f, Math.min(1f, lastX + dx / w));
+            lastY = Math.max(0f, Math.min(1f, lastY + dy / h));
+            zoom.follow(oldX, oldY, lastX, lastY, vh);
+            lay();
+            moved = true;
             soon();
         }
 

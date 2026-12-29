@@ -61,6 +61,61 @@ public final class Zoom {
         keep();
     }
 
+    /** Whether a normalized point on the PC's screen lies inside the currently visible area. */
+    public boolean visible(float normX, float normY, float visibleHeight) {
+        if (!known()) return false;
+        float vh = visibleHeight > 0 ? Math.min(spaceHeight, visibleHeight) : spaceHeight;
+        float sx = left + normX * width * factor;
+        float sy = top + normY * height * factor;
+        return sx >= 0 && sx <= spaceWidth && sy >= 0 && sy <= vh;
+    }
+
+    public float viewCenterX() {
+        return known() ? clamp01(x(spaceWidth / 2)) : 0.5f;
+    }
+
+    public float viewCenterY(float visibleHeight) {
+        if (!known()) return 0.5f;
+        float vh = visibleHeight > 0 ? Math.min(spaceHeight, visibleHeight) : spaceHeight;
+        return clamp01(y(vh / 2));
+    }
+
+    /**
+     * Moves the viewport so the pointer glides toward the middle and stays framed when zoomed in, clamping at the
+     * picture's edges so the pointer can still reach every corner.
+     */
+    public void follow(float oldX, float oldY, float newX, float newY, float visibleHeight) {
+        if (!known()) return;
+        float vh = visibleHeight > 0 ? Math.min(spaceHeight, visibleHeight) : spaceHeight;
+        left = followAxis(left, spaceWidth, width * factor, oldX, newX, true);
+        boolean uncovered = vh >= spaceHeight;
+        if (height * factor <= vh && !uncovered) {
+            float at = top + newY * height * factor;
+            if (at > vh) top -= at - vh / 2;
+        } else {
+            top = followAxis(top, vh, height * factor, oldY, newY, uncovered);
+        }
+    }
+
+    private static float followAxis(float at, float space, float size, float oldNorm, float newNorm, boolean centerWhenFits) {
+        if (size <= space) return centerWhenFits ? (space - size) / 2 : at;
+        float before = at + oldNorm * size;
+        float after = at + newNorm * size;
+        float mid = space / 2;
+        if (newNorm > oldNorm && after > mid) {
+            float anchor = Math.max(mid, Math.min(space, before));
+            at += anchor - after;
+        } else if (newNorm < oldNorm && after < mid) {
+            float anchor = Math.min(mid, Math.max(0, before));
+            at += anchor - after;
+        }
+        return Math.max(space - size, Math.min(0, at));
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
+
     public boolean known() {
         return width > 0 && height > 0;
     }

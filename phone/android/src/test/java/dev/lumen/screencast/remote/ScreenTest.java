@@ -312,4 +312,74 @@ public class ScreenTest {
         pad.up(4_060);
         assertEquals(List.of("zoom 1.0 by 30 20"), events);
     }
+
+    @Test
+    public void trackpadFollowsPointerInPortraitAndClampsAtEdges() {
+        zoom.fit(1080, 1920, 1920, 1080);
+        zoom.change(3, 540, 960, 0, 0);
+        // Move right from the middle: viewport follows so pointer stays centered.
+        zoom.follow(0.5f, 0.5f, 0.6f, 0.5f, 1920);
+        assertEquals(0.6f, zoom.x(540), 0.001f);
+        // Keep moving to the right edge: viewport stops at edge, pointer reaches 1.0.
+        zoom.follow(0.6f, 0.5f, 1.0f, 0.5f, 1920);
+        assertEquals(1.0f, zoom.x(1080), 0.001f);
+        assertTrue(zoom.x(540) < 1.0f);
+        // Moving back left while right of center does not yank the camera immediately.
+        float clampedLeft = zoom.left();
+        zoom.follow(1.0f, 0.5f, 0.95f, 0.5f, 1920);
+        assertEquals(clampedLeft, zoom.left(), 0.001f);
+        // Crossing back past the left edge pans and clamps cleanly.
+        zoom.follow(0.95f, 0.5f, 0.0f, 0.5f, 1920);
+        assertEquals(0.0f, zoom.x(0), 0.001f);
+    }
+
+    @Test
+    public void trackpadFollowsPointerInLandscapeAndLeavesUnzoomedAlone() {
+        zoom.fit(1920, 1080, 1920, 1080);
+        zoom.follow(0.5f, 0.5f, 0.9f, 0.9f, 1080);
+        assertEquals(0f, zoom.left(), 0.001f);
+        assertEquals(0f, zoom.top(), 0.001f);
+
+        zoom.change(2, 960, 540, 0, 0);
+        zoom.follow(0.5f, 0.5f, 0.65f, 0.65f, 1080);
+        assertEquals(0.65f, zoom.x(960), 0.001f);
+        assertEquals(0.65f, zoom.y(540), 0.001f);
+        zoom.follow(0.65f, 0.65f, 1.0f, 1.0f, 1080);
+        assertEquals(1.0f, zoom.x(1920), 0.001f);
+        assertEquals(1.0f, zoom.y(1080), 0.001f);
+        zoom.follow(1.0f, 1.0f, 0.0f, 0.0f, 1080);
+        assertEquals(0.0f, zoom.x(0), 0.001f);
+        assertEquals(0.0f, zoom.y(0), 0.001f);
+    }
+
+    @Test
+    public void trackpadFollowRespectsKeyboardHeightAndReanchorsOffscreenPointer() {
+        zoom.fit(1920, 1080, 1920, 1080);
+        // Unzoomed with keyboard covering the bottom half: stays put while above the visible middle, then pans.
+        zoom.follow(0.5f, 0.1f, 0.5f, 0.2f, 540);
+        assertEquals(0f, zoom.top(), 0.001f);
+        zoom.follow(0.5f, 0.2f, 0.5f, 0.3f, 540);
+        assertEquals(0.3f, zoom.y(270), 0.001f);
+
+        // Zoomed in with keyboard covering the bottom half: vertical camera follows above keyboard.
+        zoom.fit(1920, 1080, 1920, 1080);
+        zoom.change(2, 960, 540, 0, 0);
+        zoom.follow(0.5f, 0.375f, 0.5f, 0.45f, 540);
+        assertEquals(0.45f, zoom.y(270), 0.001f);
+
+        // Off-center pinch followed by a small drag from the visible center does not jump.
+        Zoom pinched = new Zoom();
+        pinched.fit(1920, 1080, 1920, 1080);
+        pinched.change(3, 1920, 1080, 0, 0);
+        assertTrue(!pinched.visible(0.1f, 0.1f, 1080));
+        float cx = pinched.viewCenterX();
+        float cy = pinched.viewCenterY(1080);
+        float beforeLeft = pinched.left();
+        float beforeTop = pinched.top();
+        pinched.follow(cx, cy, cx - 0.01f, cy - 0.01f, 1080);
+        assertEquals(cx - 0.01f, pinched.x(960), 0.002f);
+        assertEquals(cy - 0.01f, pinched.y(540), 0.002f);
+        assertTrue(Math.abs(pinched.left() - beforeLeft) < 60f);
+        assertTrue(Math.abs(pinched.top() - beforeTop) < 40f);
+    }
 }
