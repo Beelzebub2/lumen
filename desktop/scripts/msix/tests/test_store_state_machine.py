@@ -70,7 +70,7 @@ class StateMachineTests(SimulationCaseHelpers, unittest.TestCase):
         self.assert_hold([])
 
     def test_consumed_draft_approval_never_replayed(self):
-        self.fence.consume_draft(self.plan.plan_sha256)
+        self.fence.consume_draft(self.approval)
         self.assert_hold([])
 
     def test_ambiguous_create_no_retry(self):
