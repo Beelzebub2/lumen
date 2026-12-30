@@ -39,6 +39,9 @@ struct State {
     screens: Vec<Screen>,
     /// The screen that shows.
     screen: String,
+    /// Normalized `[x, y]` cursor position reported when switching to a screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<[f32; 2]>,
 }
 
 static DESK: Mutex<Option<Desk>> = Mutex::new(None);
@@ -111,7 +114,7 @@ fn tell(session: u64, news: News) {
     match news {
         News::Waits => change(session, |state| state.state = "waiting"),
         News::Welcome(screens) => change(session, |state| (state.state, state.screens) = ("connecting", screens)),
-        News::Shows(screen) => change(session, |state| state.screen = screen),
+        News::Shows(screen, cursor) => change(session, |state| (state.screen, state.cursor) = (screen, cursor)),
         News::Live => change(session, |state| state.state = "live"),
         News::Picture(data, whole) => picture(session, data, whole),
         News::Keyboard(show) => {

@@ -56,7 +56,7 @@ async fn main() {
                     let _ = touches.send(Ask::Touch(Hand::At { x: point, y: point }));
                 }
             }
-            News::Waits | News::Shows(_) | News::Keyboard(_) => {}
+            News::Waits | News::Shows(_, _) | News::Keyboard(_) => {}
         };
         let say = move |mut data: serde_json::Value| {
             data["session"] = 1.into();

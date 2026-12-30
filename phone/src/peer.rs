@@ -333,7 +333,14 @@ impl Peer {
     }
 
     pub fn send_control(&mut self, message: &Value) {
+        self.send_control_droppable(message, false);
+    }
+
+    pub fn send_control_droppable(&mut self, message: &Value, droppable: bool) {
         if let Some(mut channel) = self.rtc.channel(self.control) {
+            if droppable && channel.buffered_amount() > 32 * 1024 {
+                return;
+            }
             if let Err(error) = channel.write(false, message.to_string().as_bytes()) {
                 log::debug!("Control message lost: {error}");
             }

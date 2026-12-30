@@ -267,7 +267,13 @@ impl Looking<'_> {
                 }
                 news = self.stage.news.recv() => match news {
                     Some(News::Open(screens)) => peer = Some(self.welcome(screens).await?),
-                    Some(News::Shows(screen)) => self.desk.say(self.phone, self.number, json!({ "type": "screen", "id": screen.id })),
+                    Some(News::Shows(screen, cursor)) => {
+                        let mut msg = json!({ "type": "screen", "id": screen.id });
+                        if let Some((x, y)) = cursor {
+                            msg["cursor"] = json!([x, y]);
+                        }
+                        self.desk.say(self.phone, self.number, msg);
+                    }
                     Some(News::Picture(data, time)) => peer.iter_mut().for_each(|peer| peer.send_present(Arc::clone(&data), time)),
                     Some(News::Keyboard(show)) => {
                         if let Some(peer) = &mut peer {

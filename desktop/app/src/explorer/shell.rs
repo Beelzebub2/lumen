@@ -17,8 +17,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::Search::{CSearchManager, ISearchManager, FF_INDEXCOMPLEXURLS};
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHChangeNotify, SHParseDisplayName, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED,
     SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW,
@@ -31,7 +32,7 @@ const NAMESPACE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer
 const HIDE_DESKTOP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
 const DELEGATE_CLSID: &str = "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}";
 const SHELL_FOLDER_ATTRIBUTES: u32 = 0xF080_004D;
-const FOLDER_VALUE_FLAGS: u32 = 0x28;
+const FOLDER_VALUE_FLAGS: u32 = 0x228;
 const INIT_ATTRIBUTES: u32 = 0x11;
 const SORT_ORDER: u32 = 0x42;
 
@@ -177,6 +178,23 @@ impl Drop for ComGuard {
     }
 }
 
+/// Scope the provider's default rule to one phone. User exclusions take precedence.
+/// Keep it while offline, and remove only the default rule when the phone is forgotten.
+pub fn set_search_scope(root: &Path, enabled: bool) -> windows::core::Result<()> {
+    let _com = ComGuard::init();
+    let url = HSTRING::from(format!(r"file:///{}\", root.display()));
+    unsafe {
+        let manager: ISearchManager = CoCreateInstance(&CSearchManager, None, CLSCTX_LOCAL_SERVER)?;
+        let scope = manager.GetCatalog(w!("SystemIndex"))?.GetCrawlScopeManager()?;
+        if enabled {
+            scope.AddDefaultScopeRule(&url, true, FF_INDEXCOMPLEXURLS.0 as u32)?;
+        } else {
+            scope.RemoveDefaultScopeRule(&url)?;
+        }
+        scope.SaveAll()
+    }
+}
+
 const SEARCHES_DIR: &str = "Saved Searches";
 const SEARCH_SCOPE_ATTRS: &str = "1887437183";
 
@@ -249,11 +267,10 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn build_search_ms(def: &SearchDef, namespace_clsid: &str, vol_name: &str) -> String {
-    let base_scope = format!("::{namespace_clsid}\\{vol_name}");
+fn build_search_ms(def: &SearchDef, base_scope: &str, vol_name: &str) -> String {
     let include_path = match def.subpath {
         Some(sub) => format!("{base_scope}\\{sub}"),
-        None => base_scope.clone(),
+        None => base_scope.to_string(),
     };
     let display_name = match def.subpath {
         Some(sub) => format!("Search Results in {vol_name}\\{sub}"),
@@ -302,7 +319,9 @@ fn build_search_ms(def: &SearchDef, namespace_clsid: &str, vol_name: &str) -> St
 
 /// Creates hidden `Saved Searches\*.search-ms` queries and root `.lnk` shortcuts pointing at them
 /// via namespace PIDLs so Back navigation returns cleanly to the phone root.
-pub fn sync_shortcuts(root_path: &Path, volume_local: &Path, namespace_clsid: &str) {
+/// Packaged sync roots scope queries via `::{clsid}\<volume>`; unpackaged delegate roots use the
+/// filesystem path so Windows Search queries `SystemIndex` instead of skipping reparse-point folders.
+pub fn sync_shortcuts(root_path: &Path, volume_local: &Path, namespace_clsid: &str, packaged_namespace: bool) {
     let imageres = std::env::var("SystemRoot")
         .map(|root| format!(r"{root}\System32\imageres.dll"))
         .unwrap_or_else(|_| r"C:\Windows\System32\imageres.dll".into());
@@ -311,6 +330,11 @@ pub fn sync_shortcuts(root_path: &Path, volume_local: &Path, namespace_clsid: &s
 
     let Some(vol_name) = volume_local.file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()) else {
         return;
+    };
+    let base_scope = if packaged_namespace {
+        format!("::{namespace_clsid}\\{vol_name}")
+    } else {
+        volume_local.display().to_string()
     };
     let searches_dir = root_path.join(SEARCHES_DIR);
     if fs::create_dir_all(&searches_dir).is_ok() {
@@ -331,7 +355,7 @@ pub fn sync_shortcuts(root_path: &Path, volume_local: &Path, namespace_clsid: &s
             let _ = fs::remove_file(&link_path);
             continue;
         }
-        let xml = build_search_ms(def, namespace_clsid, vol_name);
+        let xml = build_search_ms(def, &base_scope, vol_name);
         let unchanged = fs::read_to_string(&search_path).is_ok_and(|existing| existing == xml);
         if !unchanged {
             if let Err(error) = fs::write(&search_path, xml.as_bytes()) {
@@ -460,8 +484,9 @@ mod tests {
     #[test]
     fn generates_expected_search_ms_queries() {
         let clsid = "{BC6A83E2-73A1-4578-B584-BC6B78E5DA0A}";
+        let packaged_base = format!("::{clsid}\\Internal storage");
         let videos = SEARCH_DEFS.iter().find(|d| d.name == "Videos").unwrap();
-        let vxml = build_search_ms(videos, clsid, "Internal storage");
+        let vxml = build_search_ms(videos, &packaged_base, "Internal storage");
         assert!(vxml.contains("viewMode=\"icons\" iconSize=\"256\""));
         assert!(vxml.contains("viewField=\"System.DateModified\" direction=\"descending\""));
         assert!(vxml.contains("<kind name=\"video\" />"));
@@ -472,15 +497,23 @@ mod tests {
         assert!(!vxml.contains("Android\\media"));
 
         let camera = SEARCH_DEFS.iter().find(|d| d.name == "Camera").unwrap();
-        let cxml = build_search_ms(camera, clsid, "Internal storage");
+        let cxml = build_search_ms(camera, &packaged_base, "Internal storage");
         assert!(cxml.contains("<kind name=\"picture\" />"));
         assert!(cxml.contains("<kind name=\"video\" />"));
         assert!(cxml.contains(&format!("::{clsid}\\Internal storage\\DCIM")));
 
         let downloads = SEARCH_DEFS.iter().find(|d| d.name == "Downloads").unwrap();
-        let dxml = build_search_ms(downloads, clsid, "Internal storage");
+        let dxml = build_search_ms(downloads, &packaged_base, "Internal storage");
         assert!(dxml.contains("<kind name=\"item\" />"));
         assert!(dxml.contains(&format!("::{clsid}\\Internal storage\\Download")));
         assert!(dxml.contains("nonRecursive=\"true\""));
+
+        let fs_base = r"C:\Users\alice\PhoneDeskSync\Phone\Internal storage";
+        let ucxml = build_search_ms(camera, fs_base, "Internal storage");
+        assert!(ucxml.contains(r"C:\Users\alice\PhoneDeskSync\Phone\Internal storage\DCIM"));
+        assert!(ucxml.contains("displayName=\"Search Results in Internal storage\\DCIM\""));
+        let uvxml = build_search_ms(videos, fs_base, "Internal storage");
+        assert!(uvxml.contains(r"C:\Users\alice\PhoneDeskSync\Phone\Internal storage\Android\data"));
+        assert!(uvxml.contains(r"C:\Users\alice\PhoneDeskSync\Phone\Internal storage\Android\obb"));
     }
 }

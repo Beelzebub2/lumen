@@ -1,12 +1,16 @@
 //! Moves the pointer and presses keys for a phone, as Windows lets any program do. Windows keeps them away from its own
 //! questions and from programs that run as administrator.
 
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
 use lumen_link::message::Button;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_IsTextEditPatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId, UIA_PROPERTY_ID, UIA_ValueIsReadOnlyPropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_IsTextEditPatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_PaneControlTypeId, UIA_PROPERTY_ID, UIA_ValueIsReadOnlyPropertyId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -60,6 +64,20 @@ impl Hands {
         screens::item(&screen.id).map_err(|error| error.to_string())
     }
 
+    /// Normalized `(0..=1, 0..=1)` cursor coordinates on the active viewed screen, if inside it.
+    pub fn cursor_on_screen(&self) -> Option<(f32, f32)> {
+        let screen = self.on.as_ref()?;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() && inside_screen(screen, pt.x, pt.y) {
+            Some((
+                (pt.x - screen.left) as f32 / screen.width.max(1) as f32,
+                (pt.y - screen.top) as f32 / screen.height.max(1) as f32,
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Whether the currently focused control accepts text input (for auto-opening the phone keyboard).
     pub fn text_input_focused(&mut self) -> bool {
         let hwnd = unsafe { GetForegroundWindow() };
@@ -80,19 +98,27 @@ impl Hands {
             if let Ok(elem) = unsafe { uia.GetFocusedElement() } {
                 let kind = unsafe { elem.CurrentControlType() }.ok();
                 let readonly = bool_prop(&elem, UIA_ValueIsReadOnlyPropertyId);
-                if kind == Some(UIA_EditControlTypeId) {
-                    return !readonly.unwrap_or(false);
+                if readonly == Some(true) {
+                    return false;
                 }
-                if bool_prop(&elem, UIA_IsTextEditPatternAvailablePropertyId) == Some(true) {
-                    return !readonly.unwrap_or(false);
-                }
-                if kind == Some(UIA_DocumentControlTypeId)
-                    && bool_prop(&elem, UIA_IsValuePatternAvailablePropertyId) == Some(true)
-                    && readonly == Some(false)
-                {
+                if kind == Some(UIA_EditControlTypeId) || kind == Some(UIA_ComboBoxControlTypeId) {
                     return true;
                 }
-                return false;
+                if bool_prop(&elem, UIA_IsTextEditPatternAvailablePropertyId) == Some(true) {
+                    return true;
+                }
+                if bool_prop(&elem, UIA_IsValuePatternAvailablePropertyId) == Some(true) && readonly == Some(false) {
+                    return true;
+                }
+                // Ambiguous containers (browsers, Electron, custom widgets) fall through to the I-beam check.
+                let ambiguous = kind.is_none()
+                    || kind == Some(UIA_DocumentControlTypeId)
+                    || kind == Some(UIA_PaneControlTypeId)
+                    || kind == Some(UIA_GroupControlTypeId)
+                    || kind == Some(UIA_CustomControlTypeId);
+                if !ambiguous {
+                    return false;
+                }
             }
         }
         let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
@@ -102,6 +128,70 @@ impl Hands {
             }
         }
         false
+    }
+}
+
+struct ProbeState {
+    due: Option<Instant>,
+    stop: bool,
+}
+
+/// Runs UI Automation focus checks off the input thread so slow apps never stall pointer or key events.
+pub struct FocusProbe(Arc<(Mutex<ProbeState>, Condvar)>);
+
+impl FocusProbe {
+    pub fn new(on_focused: impl Fn() + Send + 'static) -> FocusProbe {
+        let shared = Arc::new((Mutex::new(ProbeState { due: None, stop: false }), Condvar::new()));
+        let worker = Arc::clone(&shared);
+        let _ = std::thread::Builder::new().name("lumen-focus-probe".into()).spawn(move || {
+            let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mut hands = Hands::default();
+            loop {
+                let mut state = worker.0.lock().unwrap();
+                let wait = loop {
+                    if state.stop {
+                        if com.is_ok() {
+                            unsafe { CoUninitialize() };
+                        }
+                        return;
+                    }
+                    match state.due {
+                        None => state = worker.1.wait(state).unwrap(),
+                        Some(at) => {
+                            let now = Instant::now();
+                            if now >= at {
+                                state.due = None;
+                                break None;
+                            }
+                            break Some(at - now);
+                        }
+                    }
+                };
+                if let Some(duration) = wait {
+                    let _ = worker.1.wait_timeout(state, duration);
+                    continue;
+                }
+                drop(state);
+                if hands.text_input_focused() {
+                    on_focused();
+                }
+            }
+        });
+        FocusProbe(shared)
+    }
+
+    pub fn schedule(&self, delay: Duration) {
+        let mut state = self.0 .0.lock().unwrap();
+        state.due = Some(Instant::now() + delay);
+        self.0 .1.notify_one();
+    }
+}
+
+impl Drop for FocusProbe {
+    fn drop(&mut self) {
+        let mut state = self.0 .0.lock().unwrap();
+        state.stop = true;
+        self.0 .1.notify_one();
     }
 }
 

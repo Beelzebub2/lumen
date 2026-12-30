@@ -44,6 +44,7 @@ public final class TrackpadGestures {
     private float twoStartApart;
     private TwoMode twoMode = TwoMode.UNDECIDED;
     private float travelled;
+    private double velEma;
     private long since;
     private long lastMoveAt;
     private long tappedAt = Long.MIN_VALUE / 2;
@@ -61,6 +62,7 @@ public final class TrackpadGestures {
         most = 1;
         moved = false;
         travelled = 0;
+        velEma = 0;
         twoMode = TwoMode.UNDECIDED;
         since = now;
         lastMoveAt = now;
@@ -90,18 +92,31 @@ public final class TrackpadGestures {
             float dx = x - this.x;
             float dy = y - this.y;
             if (!moved) {
-                travelled = Math.max(travelled, (float) Math.hypot(dx, dy));
+                float dist = (float) Math.hypot(dx, dy);
+                travelled = Math.max(travelled, dist);
                 if (travelled < slop) return;
                 moved = true;
+                long elapsedMs = now - lastMoveAt;
                 lastMoveAt = now;
                 at(x, y);
+                if (most == 1 || dragging) {
+                    // Emit only the residual motion past slop so the pointer starts moving without a dead frame.
+                    float residual = dist - slop;
+                    if (residual > 0.01f) {
+                        float frac = residual / dist;
+                        float rx = dx * frac;
+                        float ry = dy * frac;
+                        float speed = speed(rx, ry, elapsedMs);
+                        pad.move(rx * speed, ry * speed);
+                    }
+                }
                 return;
             }
-            float dtSec = Math.max(0.004f, Math.min(0.080f, (now - lastMoveAt) / 1000f));
+            long elapsedMs = now - lastMoveAt;
             lastMoveAt = now;
             at(x, y);
             if (most == 1 || dragging) {
-                float speed = speed(dx, dy, dtSec);
+                float speed = speed(dx, dy, elapsedMs);
                 pad.move(dx * speed, dy * speed);
             }
             return;
@@ -189,9 +204,18 @@ public final class TrackpadGestures {
         this.y = y;
     }
 
-    /** Time-normalized pointer acceleration so 60Hz, 120Hz, and 240Hz screens feel identical. */
-    private static float speed(float dx, float dy, float dtSec) {
-        double velocity = Math.hypot(dx, dy) / dtSec; // dp/s
-        return (float) Math.min(3.6, 1.0 + Math.max(0.0, velocity - 80.0) / 380.0);
+    /** EMA-smoothed precision-to-flick curve so 60Hz, 120Hz, and 240Hz touch jitter never spikes cursor speed. */
+    private float speed(float dx, float dy, long elapsedMs) {
+        double dtSec = Math.max(0.004, Math.min(0.080, elapsedMs / 1000.0));
+        double raw = Math.hypot(dx, dy) / dtSec; // dp/s
+        if (elapsedMs > 80 || velEma == 0) {
+            velEma = raw;
+        } else {
+            velEma = velEma * 0.6 + raw * 0.4;
+        }
+        if (velEma < 40.0) {
+            return 0.85f;
+        }
+        return (float) Math.min(3.5, 0.85 + (velEma - 40.0) / 360.0);
     }
 }

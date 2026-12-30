@@ -42,8 +42,10 @@ const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const REMOTE_SILENT_FOR: Duration = Duration::from_secs(115);
 /// Pings to a phone away from home that runs on its battery, while nothing else passes.
 const REMOTE_IDLE_PING: Duration = Duration::from_secs(50);
-/// Upper bound between supervisor passes even when no wake signal fires.
+/// Upper bound between supervisor passes while waiting on a phone or retry.
 const TICK: Duration = Duration::from_secs(2);
+/// Upper bound between supervisor passes when every wanted phone is already running.
+const IDLE_TICK: Duration = Duration::from_secs(30);
 /// Reconnect delays after a drop (`failures == 0`) or repeated failed attempts.
 const BACKOFF_MS: [u64; 7] = [250, 500, 1000, 2000, 5000, 10_000, 15_000];
 /// A phone that refused this PC is asked again this rarely, in case it saved the PC again with the same key.
@@ -309,8 +311,8 @@ impl Links {
         let supervisor = Arc::clone(&links);
         runtime.spawn(async move {
             loop {
-                let next_retry = supervisor.tick(&discovery);
-                let ceiling = tokio::time::Instant::now() + TICK;
+                let (next_retry, all_running) = supervisor.tick(&discovery);
+                let ceiling = tokio::time::Instant::now() + if all_running { IDLE_TICK } else { TICK };
                 let deadline = next_retry.map_or(ceiling, |at| tokio::time::Instant::from_std(at).min(ceiling));
                 tokio::select! {
                     _ = supervisor.wake.notified() => {}
@@ -362,8 +364,9 @@ impl Links {
         if returns { lumen_link::CALM_FOR } else { lumen_link::CALM_UNHEARD_FOR }
     }
 
-    /// Starts links that should be up and stops those that should not. Returns the earliest retry time, if any.
-    fn tick(self: &Arc<Self>, discovery: &Arc<Discovery>) -> Option<Instant> {
+    /// Starts links that should be up and stops those that should not. Returns the earliest retry time
+    /// and whether every wanted phone is already running (allowing a longer idle sleep).
+    fn tick(self: &Arc<Self>, discovery: &Arc<Discovery>) -> (Option<Instant>, bool) {
         let settings = self.store.get();
         let mut changed = false;
         let mut next_retry: Option<Instant> = None;
@@ -374,6 +377,7 @@ impl Links {
             .filter(|(_, saved)| settings.link && saved.link)
             .map(|(id, saved)| (id, &saved.key))
             .collect();
+        let mut all_running = true;
         let before = slots.len();
         slots.retain(|id, _| wanted.contains_key(id));
         changed |= slots.len() != before;
@@ -458,6 +462,7 @@ impl Links {
                     slot.check();
                 }
                 if relay.is_none() {
+                    all_running = false;
                     if !slot.running && !matches!(slot.link.state, State::Waiting | State::Refused) {
                         slot.link.state = State::Waiting;
                         changed = true;
@@ -468,6 +473,7 @@ impl Links {
             if slot.running {
                 continue;
             }
+            all_running = false;
             if now < slot.retry_at {
                 next_retry = Some(next_retry.map_or(slot.retry_at, |earliest| earliest.min(slot.retry_at)));
                 continue;
@@ -497,7 +503,7 @@ impl Links {
         if changed {
             (self.events)(LinkEvent::Changed);
         }
-        next_retry
+        (next_retry, all_running)
     }
 
     fn finished(&self, phone: &str, attempt: u64, result: Result<(), String>) {
@@ -570,6 +576,9 @@ impl Links {
             self.store.is_fresh(phone, key);
         }
 
+        if let Some(slot) = self.slots.lock().unwrap().get_mut(phone) {
+            slot.address = Some(address.to_string());
+        }
         self.store.remember_address(phone, address);
         log::info!("Phone {phone} answered at {address}");
         Ok((ws, Transport::Lan(session)))
