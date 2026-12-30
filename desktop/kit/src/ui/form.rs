@@ -311,6 +311,15 @@ impl Card {
         self.paint_texts(ui, rect, title, detail, height);
     }
 
+    /// Read-only text with an accessibility label, not a selectable field or copy action.
+    pub fn labeled_text(&mut self, ui: &mut Ui, id: &str, title: &str, detail: &str) {
+        let (heading, body, height) = self.texts(ui, title, detail, 0.0, true);
+        let rect = self.row(ui, height + self.sizes.above_below);
+        self.paint_texts(ui, rect, heading, body, height);
+        let response = ui.interact(rect, Id::unique(id), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}: {detail}")));
+    }
+
     /// A row with a small button on the right. Returns true when it was pressed.
     pub fn button(&mut self, ui: &mut Ui, id: &str, title: &str, detail: &str, label: &str, enabled: bool) -> bool {
         let look = self.sizes.small(Kind::Ghost);

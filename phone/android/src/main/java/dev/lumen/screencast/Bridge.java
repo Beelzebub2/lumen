@@ -113,6 +113,26 @@ public final class Bridge {
         }
     }
 
+    /** Register a displayed Google code before the UI can offer it; no copy or persistent raw code. */
+    static String rememberGoogleSignIn(String code) {
+        return PhoneLink.rememberGoogleSignIn(code) ? "ok" : null;
+    }
+
+    /** No untrusted page or code in a URL; only the official relay's browser entry point. */
+    static void openGoogleSignIn(String code) {
+        if (!LocalSignInClipboard.valid(code)) return;
+        main.post(() -> {
+            boolean copied = PhoneLink.copyGoogleSignIn(code);
+            if (!copied) Toast.makeText(context, R.string.copy_private_sign_in_manual, Toast.LENGTH_LONG).show();
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(LocalSignInClipboard.PAGE))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ignored) {
+                Toast.makeText(context, LocalSignInClipboard.PAGE, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     static byte[] protect(byte[] input, boolean encrypt) throws java.security.GeneralSecurityException, java.io.IOException {
         return SecretStore.transform(input, encrypt);
     }
@@ -945,8 +965,16 @@ public final class Bridge {
     /** How it goes, as JSON: see `State` in `desk/android.rs`. Null when none is open. */
     public static native String deskState();
 
-    /** Text the person sends on purpose: how many PCs it went to, 0 when none is linked yet, -1 when Link is off. */
-    static native int textShared(String text, boolean sensitive);
+    /** An app-owned private code cannot be sent even through an external ACTION_SEND intent. */
+    static final int PRIVATE_SIGN_IN_NOT_SHARED = -2;
+
+    /** Text the person sends on purpose; centralized guard before any native forwarding. */
+    static int textShared(Context source, String text, boolean sensitive) {
+        if (PhoneLink.privateSignInText(source, text, false)) return PRIVATE_SIGN_IN_NOT_SHARED;
+        return textSharedRaw(text, sensitive);
+    }
+
+    private static native int textSharedRaw(String text, boolean sensitive);
 
     /** The same for a picture's file. It doesn't wait for a PC: at 0 it went nowhere. */
     static native int pictureShared(byte[] picture, boolean sensitive);

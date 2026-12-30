@@ -3465,6 +3465,7 @@ dependencies = [
  "lumen-link",
  "qrcode",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

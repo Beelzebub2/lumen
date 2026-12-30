@@ -1,0 +1,15 @@
+{
+  "keys": {
+    "keys": [
+      {
+        "kty": "RSA",
+        "kid": "synthetic-delete-kid",
+        "alg": "RS256",
+        "use": "sig",
+        "n": "yOYTVXI8q0GK_PI9NAjfu1CRsYxf5lM8r8A5qVQ5OTvTlh4yY9OZCpjhhqtJkpmgqFEUi8-l_cxQZDRefz4LiAk8ZX_y9-MUnhgRxs3YX5wiu7q64Z3lFmD2-IX9rfiXQLnEy-LgEktqdZLgnvLr2LKNrzohXRuXGjexOGHthnOUq88dZeGndkicR-DAU1LW18AtnE9vxxqVDIkmF6Voa1WMt-f3--JRmCa9y6xXajWsMSQuMAOggA8vTbyBSqkf0ZdrNOYk7YSPi7hwD2RBWvCQN6vNOUopNZb8MD8nS5a4z7vx2qrJK0yc-xYrMr15vygG7z45EK9BUCigZfjSsQ",
+        "e": "AQAB"
+      }
+    ]
+  },
+  "id_token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InN5bnRoZXRpYy1kZWxldGUta2lkIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJkZWxldGUtZml4dHVyZS5hcHBzLmdvb2dsZXVzZXJjb250ZW50LmNvbSIsInN1YiI6IjEyMyIsIm5vbmNlIjoiZGVsZXRlLWZpeHR1cmUtbm9uY2UiLCJleHAiOjExMDAsImlhdCI6OTUwfQ.Fji_y_0OWvBhx6eCPtymHGs9BWa4Qb6slI-TsWs5B83d7aZhYo1SmM4WSN5SiPPj1sw2s2uIG46wjs8cRYZTLSyEvNWtH72kLQ01gBpy1W2ESvE3KC648DQJ8Hyb9lZV1McgWU8qf7fNKkJ_6rTfFmleZl0Frclkxgh1N14z-omLBuk--8hNjjRDYG_c28lfcV5IB_TeLRTNJPMRkn4G8C1-EOYgrpZNo2feMnRchjGnv_DY8yVo4vlJc1WpK5DrHbkCwXI9CH8Ftk4M4zxhge-FGCDd5ZIFJZBa2Lk_ziN7_Sq5QcSFyY73TbXYICV1QzU_szFSSlTdPFh7P5WMDQ"
+}

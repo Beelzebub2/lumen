@@ -4,6 +4,10 @@ mod calendar;
 mod db;
 mod delete_account;
 mod github;
+mod google;
+mod google_flow;
+mod google_http;
+mod google_signin;
 mod hub;
 mod limits;
 mod video;
@@ -47,6 +51,21 @@ struct Relay {
     usage: Usage,
     video: Option<Arc<Video>>,
     github: Option<Github>,
+    google_flow: google_flow::Flow,
+    google_attempts: Visits,
+    google_global: Visits,
+    google_invalid_browser_attempts: Visits,
+    google_invalid_browser_global: Visits,
+    google_login_browser_attempts: Visits,
+    google_login_browser_global: Visits,
+    google_delete_browser_attempts: Visits,
+    google_delete_browser_global: Visits,
+    google_login_proofs: Semaphore,
+    google_delete_proofs: Semaphore,
+    google_sign_ins: Semaphore,
+    google_strangers: Arc<Semaphore>,
+    google_preflight: Visits,
+    google_preflight_global: Visits,
     limits: Limits,
     /// Connections that haven't proven who they are yet.
     strangers: Arc<Semaphore>,
@@ -111,6 +130,8 @@ const LEAST_FRAME: usize = 256;
 enum Door {
     Enroll,
     SignIn,
+    GoogleSignIn,
+    GoogleCapability,
     Connect,
 }
 
@@ -123,22 +144,35 @@ fn upgrade(ws: WebSocketUpgrade, state: Shared, headers: HeaderMap, door: Door) 
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok()?.parse::<IpAddr>().ok())
         .unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    if !state.attempts.allow(visitor(ip)) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    let Ok(stranger) = state.strangers.clone().try_acquire_owned() else {
+    let google = matches!(door, Door::GoogleSignIn | Door::GoogleCapability);
+    let allowed = if google {
+        state.google_preflight.allow(visitor(ip))
+            && state.google_preflight_global.allow(IpAddr::from([0,0,0,0]))
+    } else { state.attempts.allow(visitor(ip)) };
+    if !allowed { return StatusCode::TOO_MANY_REQUESTS.into_response(); }
+    let strangers = if google { &state.google_strangers } else { &state.strangers };
+    let Ok(stranger) = strangers.clone().try_acquire_owned() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    ws.max_frame_size(MAX_FRAME)
-        .max_message_size(MAX_FRAME)
+    // Small isolated Google pre-auth messages cannot consume the existing
+    // GitHub/connection permits or their visit budget, including when disabled.
+    let max_frame = if google { 1024 } else { MAX_FRAME };
+    ws.max_frame_size(max_frame)
+        .max_message_size(max_frame)
         .on_upgrade(move |mut ws| async move {
             match door {
                 Door::Enroll => enroll(ws, &state, ip).await,
-                Door::SignIn => {
+                Door::GoogleCapability => {
+                    let _ = say(&mut ws, &serde_json::json!({"available":state.google_flow.available()})).await;
+                }
+                Door::SignIn | Door::GoogleSignIn => {
                     let step = match read_request::<SignIn>(&mut ws).await.filter(SignIn::valid) {
                         Some(request) => {
                             drop(stranger);
-                            sign_in(&mut ws, &state, ip, &request).await
+                            match door {
+                                Door::GoogleSignIn => google_signin::sign_in(&mut ws, &state, ip, &request).await,
+                                _ => sign_in(&mut ws, &state, ip, &request).await,
+                            }
                         }
                         None => return failure(ip, "invalid_token"),
                     };
@@ -421,6 +455,7 @@ async fn housekeeping(state: Shared) {
         turn += 1;
         if turn % 30 == 0 {
             state.deletion_flow.purge_expired();
+            state.google_flow.purge();
         }
         let store = state.store.lock().unwrap();
         if let Ok(now) = store.version() {
@@ -508,6 +543,21 @@ async fn serve(store: Store) -> Result<(), Box<dyn std::error::Error>> {
         store: Mutex::new(store),
         hub: Hub::new(&limits),
         github: Github::new(var)?,
+        google_flow: google_flow::Flow::configured(var),
+        google_attempts: Visits::new(10, 2),
+        google_global: Visits::new(60, 10),
+        google_invalid_browser_attempts: Visits::new(10, 4),
+        google_invalid_browser_global: Visits::new(60, 40),
+        google_login_browser_attempts: Visits::new(10, 4),
+        google_login_browser_global: Visits::new(60, 10),
+        google_delete_browser_attempts: Visits::new(10, 4),
+        google_delete_browser_global: Visits::new(60, 30),
+        google_login_proofs: Semaphore::new(4),
+        google_delete_proofs: Semaphore::new(2),
+        google_sign_ins: Semaphore::new(4),
+        google_strangers: Arc::new(Semaphore::new(4)),
+        google_preflight: Visits::new(1, 12),
+        google_preflight_global: Visits::new(1, 120),
         limits,
         strangers: Arc::new(Semaphore::new(STRANGERS)),
         sign_ins: Arc::new(Semaphore::new(SIGN_INS)),
@@ -528,8 +578,11 @@ async fn serve(store: Store) -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/v1/enroll", door(Door::Enroll))
         .route("/v1/signin", door(Door::SignIn))
+        .route("/v1/signin-google", door(Door::GoogleSignIn))
+        .route("/v1/google/capability", door(Door::GoogleCapability))
         .route("/v1/connect", door(Door::Connect))
         .merge(delete_account::routes())
+        .merge(google_http::routes())
         .with_state(state.clone());
     let watched = state.clone();
     let metrics = Router::new().route("/health", get(|| async { "ok" })).route(

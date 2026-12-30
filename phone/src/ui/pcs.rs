@@ -178,7 +178,7 @@ fn one(ui: &mut Ui, page: &Page, nav: &mut Nav, view: &View, pc: &Pc, action: &m
     if let Some(player) = pc.player {
         playing(ui, &mut card, "pcs", pc.id, player, action);
     }
-    let waits = matches!(view.remote.get(pc.id), Some(Remote::Code(_)));
+    let waits = matches!(view.remote.get(pc.id), Some(Remote::Code(_) | Remote::GoogleCode(_)));
     if waits {
         // Never behind the options: it has to be typed somewhere else.
         far(ui, &mut card, view, pc.id, action);
@@ -218,6 +218,17 @@ fn far(ui: &mut Ui, card: &mut Card, view: &View, pc: &str, action: &mut Option<
         }
         return;
     }
+    if let Some(Remote::GoogleCode(code)) = state {
+        card.icon(&icons::GLOBE, true).labeled_text(ui, &format!("{id}-private-code"), "Google sign-in code", code);
+        let detail = "At the official page, enter this private code, sign in, then confirm the pairing. It expires within five minutes. If private copying is unavailable, type it manually.";
+        if card.button(ui, &id, "Google sign-in", detail, "Open sign-in", true) {
+            *action = Some(Action::RemoteGoogleCode(code.clone()));
+        }
+        if card.icon(&icons::INFO, false).button(ui, &format!("{id}-cancel"), "Waiting for Google", "This goes on by itself once you confirm.", "Cancel", true) {
+            *action = Some(Action::RemoteCancel(pc.into()));
+        }
+        return;
+    }
     let link = view.settings.link;
     if let Some(device) = view.settings.relays.get(pc) {
         let detail = match state {
@@ -245,10 +256,19 @@ fn far(ui: &mut Ui, card: &mut Card, view: &View, pc: &str, action: &mut Option<
     let detail = match state {
         Some(Remote::Starting) => "One moment…",
         Some(Remote::Failed(why)) => why,
-        _ => "Reach this PC away from home. Needs a GitHub account.",
+        _ => "Reach this PC away from home. GitHub sign-in is available.",
     };
     if card.icon(&icons::GLOBE, false).button(ui, &id, "Remote Link", detail, "Turn on", link && !starting) {
         *action = Some(Action::RemoteOn(pc.into()));
+    }
+    let availability = view.google_sign_in;
+    if availability.can_offer(true, !view.settings.relays.contains_key(pc), link && !starting) {
+        if card.button(ui, &format!("{id}-google"), "Google sign-in", "For a new Remote Link pairing. Accounts are not linked or switched.", "Sign in with Google", link && !starting) {
+            *action = Some(Action::RemoteGoogle(pc.into()));
+        }
+    } else if card.button(ui, &format!("{id}-providers"), "Sign-in options", availability.detail(), "Check",
+        link && !starting && availability != lumen_link::remote::GoogleAvailability::Checking) {
+        *action = Some(Action::CheckRemoteProviders);
     }
     if card.icon(&icons::SHIELD, false).button(ui, &format!("{id}-own"), "Another server", "Your own, or one a friend runs.", "Choose", link && !starting) {
         *action = Some(Action::RemoteElsewhere(pc.into()));

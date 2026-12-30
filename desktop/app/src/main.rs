@@ -577,6 +577,12 @@ impl App {
                         hub.open_page(&phone, &url);
                     }
                 }
+                #[cfg(windows)]
+                Request::CopyGoogleCode(code) => {
+                    if let Some(hub) = &self.hub {
+                        hub.copy_google_code(&code);
+                    }
+                }
                 Request::CopyPhoto(phone, id) => {
                     let (shelf, proxy) = (Arc::clone(&self.shared.shelf), self.shared.proxy.clone());
                     self.shared.runtime.spawn(async move {

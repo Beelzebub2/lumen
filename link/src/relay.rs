@@ -107,6 +107,8 @@ pub enum SignInFailure {
     /// The operator blocked the account.
     Blocked,
     GithubUnavailable,
+    GoogleUnavailable,
+    GoogleDenied,
     #[serde(other)]
     Unknown,
 }
@@ -122,11 +124,14 @@ impl SignInFailure {
             Self::TooManyPairs => "This GitHub account has too many paired devices. Forget one first.",
             Self::Blocked => "This GitHub account can't use this server.",
             Self::GithubUnavailable => "GitHub didn't answer. Try again later.",
+            Self::GoogleUnavailable => "Google sign-in is unavailable. Try again later.",
+            Self::GoogleDenied => "Google sign-in was cancelled or refused.",
             Self::Unknown => "The server refused. Update PhoneDeskSync and try again.",
         }
     }
 }
 /// The only page a sign-in code may be typed on. The apps open this address and never one the relay sent.
+pub const GOOGLE_SIGN_IN_PAGE: &str = "https://relay.lumen.rrmtools.uk/v1/google/start";
 pub const SIGN_IN_PAGE: &str = "https://github.com/login/device";
 
 /// Sent to both sides once the pair is complete.

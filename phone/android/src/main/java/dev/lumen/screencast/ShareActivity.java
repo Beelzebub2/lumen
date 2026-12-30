@@ -36,13 +36,15 @@ public class ShareActivity extends Activity {
             sendFiles(files);
         } else if (text == null || text.toString().trim().isEmpty()) {
             done(getString(R.string.share_nothing));
+        } else if (PhoneLink.privateSignInText(this, text.toString(), false)) {
+            done(getString(R.string.copy_private_sign_in));
         } else if (Bridge.isPage(text.toString()) && Bridge.pcsFor(true).length > 0) {
             choose(Bridge.pcsFor(true), pc -> {
                 Bridge.pageShared(pc[0], text.toString());
                 done(getString(R.string.share_opened, pc[1]));
             });
         } else {
-            done(PhoneLink.describeShared(Bridge.textShared(text.toString(), false), R.string.share_waiting));
+            done(PhoneLink.describeShared(this, Bridge.textShared(this, text.toString(), false), R.string.share_waiting));
         }
     }
 

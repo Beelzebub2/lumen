@@ -1045,6 +1045,12 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipWanted(_env: JNIEnv, _cl
     if has_target { 2 - settings.clipboard_skip_sensitive as jint } else { 0 }
 }
 
+/// The native boundary also excludes a currently displayed Google code, including manual-only sign-in.
+fn active_google_code(core: &Core, text: &str) -> bool {
+    lumen_link::remote::valid_google_code(text)
+        && core.state().remote.values().any(|state| state.holds_google_code(text))
+}
+
 /// Sends what was copied on this phone: a text, or a picture's file. Returns the names of the PCs it went to, or
 /// null when it went nowhere (or was queued for reconnect).
 #[no_mangle]
@@ -1063,7 +1069,7 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
         }
         let clip = if picture.is_null() {
             let text = string(&mut env, &text);
-            if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 {
+            if text.is_empty() || text.len() > lumen_link::MAX_MESSAGE / 2 || active_google_code(core, &text) {
                 return None;
             }
             Clip::text(text, sensitive)
@@ -1091,11 +1097,12 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_clipCopied<'a>(
 }
 
 /// Text the person sends on purpose, from the share sheet's "Send to PC" or a widget. Returns how many PCs it went to:
-/// -1 when Link is off, 0 when no PC is linked (the next one to link within 30 seconds gets it).
+/// -2 for an active private sign-in code, -1 when Link is off, 0 when no PC is linked (the next one to link within 30 seconds gets it).
 #[no_mangle]
-extern "system" fn Java_dev_lumen_screencast_Bridge_textShared(mut env: JNIEnv, _class: JClass, text: JString, sensitive: jboolean) -> jint {
+extern "system" fn Java_dev_lumen_screencast_Bridge_textSharedRaw(mut env: JNIEnv, _class: JClass, text: JString, sensitive: jboolean) -> jint {
     let Some(core) = core::get() else { return -1 };
     let text = string(&mut env, &text);
+    if active_google_code(core, &text) { return -2; }
     if !core.store.get().link {
         return -1;
     }

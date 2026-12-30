@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path, time::Duration};
 
-/// A GitHub account as the relay knows it: a keyed hash of its number.
+/// An account as the relay knows it: a provider-separated keyed identifier.
 pub type Account = [u8; 32];
 
 /// A pair that nobody used for this long gives way when its account signs in with a new one.
@@ -105,6 +105,13 @@ impl Store {
         hash.finalize().into_bytes().into()
     }
 
+    pub fn google_account(&self, subject: &str) -> Account {
+        let mut hash = Hmac::<Sha256>::new_from_slice(&self.key).unwrap();
+        hash.update(b"google:");
+        hash.update(subject.as_bytes());
+        hash.finalize().into_bytes().into()
+    }
+
     /// A single-use code from the operator, for any device.
     pub fn issue(&self, label: &str) -> rusqlite::Result<String> {
         self.db.execute("DELETE FROM tokens WHERE expires<=?1", [now()])?;
@@ -150,9 +157,12 @@ impl Store {
 
     /// Enrolls a device for someone who signed in, and returns the code for the other half of the pair.
     pub fn sign_in(&mut self, req: &SignIn, account: &Account, pairs: u32) -> Result<String, SignInFailure> {
-        self.try_sign_in(req, account, pairs).unwrap_or(Err(SignInFailure::Busy))
+        self.try_sign_in(req, account, pairs, "github").unwrap_or(Err(SignInFailure::Busy))
     }
-    fn try_sign_in(&mut self, req: &SignIn, account: &Account, pairs: u32) -> rusqlite::Result<Result<String, SignInFailure>> {
+    pub fn sign_in_google(&mut self, req: &SignIn, account: &Account, pairs: u32) -> Result<String, SignInFailure> {
+        self.try_sign_in(req, account, pairs, "google").unwrap_or(Err(SignInFailure::Busy))
+    }
+    fn try_sign_in(&mut self, req: &SignIn, account: &Account, pairs: u32, label: &str) -> rusqlite::Result<Result<String, SignInFailure>> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.query_row("SELECT 1 FROM blocked WHERE account=?", [account], |_| Ok(())).optional()?.is_some() {
             return Ok(Err(SignInFailure::Blocked));
@@ -177,14 +187,14 @@ impl Store {
             tx.execute(&format!("{FORGET} WHERE mailbox=? AND account=?"), params![unused, account])?;
             tx.execute("DELETE FROM tokens WHERE mailbox=? AND account=?", params![unused, account])?;
         }
-        if !add(&tx, &req.public, "github", req.role, &req.mailbox, Some(account))? {
+        if !add(&tx, &req.public, label, req.role, &req.mailbox, Some(account))? {
             return Ok(Err(SignInFailure::Denied));
         }
         tx.execute("DELETE FROM tokens WHERE expires<=? OR (account=? AND mailbox=?)", params![now(), account, req.mailbox])?;
         let token = lumen_link::to_hex(&random());
         tx.execute(
-            "INSERT INTO tokens(hash,label,expires,mailbox,role,account) VALUES(?,'github',?,?,?,?)",
-            params![token_hash(&token), now() + 600, req.mailbox, req.role.peer().name(), account],
+            "INSERT INTO tokens(hash,label,expires,mailbox,role,account) VALUES(?,?,?,?,?,?)",
+            params![token_hash(&token), label, now() + 600, req.mailbox, req.role.peer().name(), account],
         )?;
         tx.commit()?;
         Ok(Ok(token))
@@ -378,6 +388,34 @@ mod tests {
     }
     fn allowed(db: &Store, a: &Auth) -> bool {
         db.device(a).unwrap().is_some()
+    }
+
+    #[test]
+    fn google_identity_is_separate_and_deletion_revokes_only_its_owner() {
+        let mut db = Store::open(":memory:").unwrap();
+        let github = db.account(123);
+        let google = db.google_account("123");
+        assert_ne!(github, google);
+        assert_eq!(google, db.google_account("123"));
+        assert_ne!(google, db.google_account("124"));
+        let g = auth(Role::Pc, &mailbox(&random()), false);
+        let gh = auth(Role::Pc, &mailbox(&random()), false);
+        let invite = db.sign_in_google(&sign_in(&g), &google, 1).unwrap();
+        let gh_invite = db.sign_in(&sign_in(&gh), &github, 4).unwrap();
+        let thief = auth(Role::Pc, &gh.mailbox, false);
+        assert_eq!(db.sign_in_google(&sign_in(&thief), &google, 4), Err(SignInFailure::Denied));
+        let other = auth(Role::Pc, &mailbox(&random()), false);
+        assert_eq!(db.sign_in_google(&sign_in(&other), &google, 1), Err(SignInFailure::TooManyPairs));
+        db.delete_associated_data(&google, crate::calendar::month(now()), 0, 1000).unwrap();
+        assert!(!allowed(&db,&g));
+        assert!(allowed(&db,&gh));
+        let g_phone = auth(Role::Phone,&g.mailbox,false);
+        assert!(!db.enroll(&enrollment(&g_phone,invite)).unwrap());
+        let gh_phone = auth(Role::Phone,&gh.mailbox,false);
+        assert!(db.enroll(&enrollment(&gh_phone,gh_invite)).unwrap());
+        assert_eq!(db.device(&gh_phone).unwrap(),Some(Some(github)));
+        let db_text: i64 = db.db.query_row("SELECT COUNT(*) FROM devices WHERE label='google'", [], |row| row.get(0)).unwrap();
+        assert_eq!(db_text,0);
     }
 
     #[test]

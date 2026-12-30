@@ -135,8 +135,20 @@ async fn confirm(State(relay): State<Shared>, headers: HeaderMap, Form(form): Fo
     if form.decision == "cancel" {
         return set_cookie(page(StatusCode::OK, "Request cancelled", "<p>Your account data was not deleted.</p>"), "", 0);
     }
+    let ok = erase(&relay, owner);
+    let response = if ok { page(StatusCode::OK, "Account data deleted", "<p>The official Remote Link relay no longer holds this account’s enrolled devices, invitations or linked individual usage history. Only the month-specific consumed-quota marker remains until the UTC monthly reset to prevent quota abuse, along with the security exceptions described on the request page.</p>") }
+        else { error(StatusCode::INTERNAL_SERVER_ERROR) };
+    set_cookie(response, "", 0)
+}
+
+/// Erase a verified provider-separated owner through the same quota and revocation path.
+pub(crate) fn erase(relay: &super::Relay, owner: Account) -> bool {
+    erase_at_epoch(relay, owner, None)
+}
+pub(crate) fn erase_at_epoch(relay: &super::Relay, owner: Account, epoch: Option<u64>) -> bool {
     let result = {
         let mut store = relay.store.lock().unwrap();
+        if epoch.is_some_and(|expected| relay.deletion_epoch.load(SeqCst) != expected) { return false; }
         let result = relay.usage.delete_account(&mut store, &owner, relay::now());
         if result.is_ok() {
             relay.deletion_epoch.fetch_add(1, SeqCst);
@@ -145,9 +157,7 @@ async fn confirm(State(relay): State<Shared>, headers: HeaderMap, Form(form): Fo
         }
         result
     };
-    let response = if result.is_ok() { page(StatusCode::OK, "Account data deleted", "<p>The official Remote Link relay no longer holds this account’s enrolled devices, invitations or linked individual usage history. Only the month-specific consumed-quota marker remains until the UTC monthly reset to prevent quota abuse, along with the security exceptions described on the request page.</p>") }
-        else { error(StatusCode::INTERNAL_SERVER_ERROR) };
-    set_cookie(response, "", 0)
+    result.is_ok()
 }
 
 #[cfg(test)]

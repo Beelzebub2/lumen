@@ -217,16 +217,35 @@ impl Nav {
 }
 
 /// Where Remote Link stands for one PC.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Remote {
     /// Turning it on.
     Starting,
     /// Waits for the person to type this code on GitHub's page.
     Code(String),
+    /// A one-time code for the official relay's Google sign-in.
+    GoogleCode(String),
     /// It could not be turned on.
     Failed(&'static str),
     /// It is on, but the server can't be used now.
     Trouble(&'static str),
+}
+
+impl Remote {
+    pub(crate) fn holds_google_code(&self, text: &str) -> bool {
+        matches!(self, Self::GoogleCode(code) if code == text)
+    }
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Starting => "Starting",
+            Self::Code(_) | Self::GoogleCode(_) => "Code(<private>)",
+            Self::Failed(_) => "Failed",
+            Self::Trouble(_) => "Trouble",
+        })
+    }
 }
 
 /// How playing a PC's sound on this phone goes.
@@ -409,6 +428,7 @@ pub struct View {
     pub apps: Option<Arc<Vec<App>>>,
     /// Where Remote Link stands, by the saved PC's ID.
     pub remote: std::collections::HashMap<String, Remote>,
+    pub google_sign_in: lumen_link::remote::GoogleAvailability,
     /// The screen's highest refresh rate, 0 when unknown.
     pub max_fps: u32,
     /// Milliseconds since the epoch.
@@ -448,9 +468,12 @@ pub enum Action {
     NotificationAccess,
     /// Turn on Remote Link for a saved PC, by its ID: on Lumen's server, or on another one the person names.
     RemoteOn(String),
+    CheckRemoteProviders,
+    RemoteGoogle(String),
     RemoteElsewhere(String),
     /// Copy the sign-in code and open GitHub's page for it.
     RemoteCode(String),
+    RemoteGoogleCode(String),
     RemoteCancel(String),
     ChooseScreenshots,
     ForgetScreenshots,
@@ -690,6 +713,16 @@ pub fn decode_rgba(bytes: &[u8]) -> Option<ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_google_code_is_private_even_without_clipboard_copy() {
+        let code = "ab".repeat(32);
+        let state = Remote::GoogleCode(code.clone());
+        assert!(state.holds_google_code(&code));
+        assert!(!state.holds_google_code("ordinary text"));
+        assert!(!Remote::Code(code.clone()).holds_google_code(&code));
+        assert!(!format!("{state:?}").contains(&code));
+    }
 
     #[test]
     fn decodes_wallpaper_rgba_and_rejects_bad_headers() {

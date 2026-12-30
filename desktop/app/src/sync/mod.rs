@@ -247,6 +247,8 @@ fn clip_hash(clip: &Clip) -> u64 {
 struct ClipState {
     /// Hash of the last copy sent from this PC or received from a phone, to avoid echo loops.
     last_hash: Option<u64>,
+    /// Short-lived hashes of private sign-in copies, independent of the ordinary skip-sensitive setting.
+    private_codes: HashMap<u64, Instant>,
     /// Most recent outgoing PC copy kept in memory so phones that reconnect receive it.
     pending: Option<(Instant, Clip, u64)>,
     /// Phone IDs that already received `pending` (mapped to the clip hash sent).
@@ -254,6 +256,20 @@ struct ClipState {
 }
 
 impl ClipState {
+    #[cfg(any(windows, test))]
+    fn record_private(&mut self, now: Instant, copy_hash: u64) -> bool {
+        self.private_codes.retain(|_, at| now.saturating_duration_since(*at) < PENDING_CLIP_TTL);
+        if self.private_codes.len() >= 64 && !self.private_codes.contains_key(&copy_hash) { return false; }
+        self.private_codes.insert(copy_hash, now);
+        self.record_incoming(copy_hash);
+        true
+    }
+
+    fn is_private(&mut self, now: Instant, copy_hash: u64) -> bool {
+        self.private_codes.retain(|_, at| now.saturating_duration_since(*at) < PENDING_CLIP_TTL);
+        self.private_codes.contains_key(&copy_hash)
+    }
+
     fn record_outgoing(&mut self, now: Instant, clip: Clip, copy_hash: u64) {
         self.last_hash = Some(copy_hash);
         self.pending = Some((now, clip, copy_hash));
@@ -296,6 +312,8 @@ impl ClipState {
 enum ClipJob {
     Read { generation: u64, skip_secret: bool, pictures: bool },
     Write { generation: u64, clip: Clip },
+    #[cfg(windows)]
+    WritePrivateSignIn { generation: u64, text: String },
 }
 
 /// What this PC wants phones to send, from the settings.
@@ -1067,6 +1085,16 @@ impl Hub {
         let _ = self.clip_tx.send(ClipJob::Read { generation, skip_secret: settings.clipboard_skip_secret, pictures: true });
     }
 
+    /// Records a private sign-in copy synchronously before an asynchronous clipboard write.
+    #[cfg(windows)]
+    pub fn copy_google_code(&self, code: &str) {
+        if !lumen_link::remote::valid_google_code(code) { return; }
+        let hash = clip_hash(&Clip::text(code.to_owned(), false));
+        if !self.clip_state.lock().unwrap().record_private(Instant::now(), hash) { return; }
+        let generation = self.next_copy();
+        let _ = self.clip_tx.send(ClipJob::WritePrivateSignIn { generation, text: code.to_owned() });
+    }
+
     /// Puts what was copied on a phone on this PC's clipboard.
     fn take_copy(&mut self, clip: Clip) {
         let valid = clip.picture.is_some() || (!clip.text.is_empty() && clip.text.len() <= clipboard::MAX_TEXT);
@@ -1370,10 +1398,7 @@ fn clipboard_worker(
                 let content = match clipboard::read_checked(skip_secret, pictures) {
                     ReadResult::Content(content) => content,
                     ReadResult::Secret => {
-                        let read_seq = clipboard::sequence_number();
-                        if read_seq != 0 {
-                            last_read_seq = read_seq;
-                        }
+                        if seq != 0 { last_read_seq = seq; }
                         continue;
                     }
                     ReadResult::Empty => {
@@ -1391,10 +1416,7 @@ fn clipboard_worker(
                         match clipboard::read_checked(skip_secret, pictures) {
                             ReadResult::Content(content) => content,
                             ReadResult::Secret | ReadResult::Empty => {
-                                let read_seq = clipboard::sequence_number();
-                                if read_seq != 0 {
-                                    last_read_seq = read_seq;
-                                }
+                                if seq != 0 { last_read_seq = seq; }
                                 continue;
                             }
                         }
@@ -1421,7 +1443,7 @@ fn clipboard_worker(
                 let copy_hash = clip_hash(&clip);
                 {
                     let mut state = clip_state.lock().unwrap();
-                    if state.last_hash == Some(copy_hash) {
+                    if state.is_private(Instant::now(), copy_hash) || state.last_hash == Some(copy_hash) {
                         continue;
                     }
                     state.record_outgoing(Instant::now(), clip.clone(), copy_hash);
@@ -1435,6 +1457,13 @@ fn clipboard_worker(
                         clip_state.lock().unwrap().mark_sent(&id, copy_hash);
                     }
                 }
+            }
+            #[cfg(windows)]
+            ClipJob::WritePrivateSignIn { generation, text } => {
+                if generation != copies.load(Ordering::Relaxed) { continue; }
+                // Owner, required marker and the synchronous hash guard protect this write.
+                // Do not remember a sequence after releasing the clipboard: another app may have replaced it.
+                let _ = clipboard::write_private_text(window, &text);
             }
             ClipJob::Write { generation, clip } => {
                 if generation != copies.load(Ordering::Relaxed) {
@@ -1486,6 +1515,26 @@ impl Drop for Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_sign_in_copy_never_becomes_pending_on_reconnect() {
+        let now = Instant::now();
+        let private = clip_hash(&Clip::text("ab".repeat(32), false));
+        let ordinary = Clip::text("next copy", false);
+        let ordinary_hash = clip_hash(&ordinary);
+        let ready = [("pc".to_owned(), true)];
+        let mut state = ClipState::default();
+        state.record_outgoing(now, ordinary.clone(), ordinary_hash);
+        assert!(state.record_private(now, private));
+        assert!(state.targets_for_pending(now, &ready).is_none());
+        assert!(state.is_private(now, private));
+        assert!(!state.is_private(now, ordinary_hash));
+        state.record_outgoing(now, ordinary, ordinary_hash);
+        assert!(state.targets_for_pending(now, &ready).is_some());
+        // A delayed callback after another copy cannot publish the private code.
+        assert!(state.is_private(now, private));
+        assert_ne!(state.last_hash, Some(private));
+    }
 
     fn notification() -> Notification {
         Notification { key: "k".into(), app: "com.chat".into(), app_name: "Chat".into(), title: "Ana".into(), text: "Lunch?".into(), ..Default::default() }
