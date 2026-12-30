@@ -570,6 +570,9 @@ impl Links {
             self.store.is_fresh(phone, key);
         }
 
+        if let Some(slot) = self.slots.lock().unwrap().get_mut(phone) {
+            slot.address = Some(address.to_string());
+        }
         self.store.remember_address(phone, address);
         log::info!("Phone {phone} answered at {address}");
         Ok((ws, Transport::Lan(session)))
