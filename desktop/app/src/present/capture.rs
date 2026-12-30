@@ -78,7 +78,8 @@ impl Capture {
         let device: IDXGIDevice = gpu.device.cast()?;
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device)? }.cast()?;
         let size = item.Size()?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+        const CAPTURE_BUFFERS: i32 = 2;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, CAPTURE_BUFFERS, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsCursorCaptureEnabled(true);
         // Windows 11 can leave out the yellow border; it is the user's choice on Windows 10.
@@ -87,14 +88,24 @@ impl Capture {
         let state = Mutex::new((picture, size, Agile(device)));
         let frame_token = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pool, _| {
             let Some(pool) = pool.as_ref() else { return Ok(()) };
-            let frame = pool.TryGetNextFrame()?;
-            let content = frame.ContentSize()?;
+            // Serialize acquisition and conversion. Drain at most the pool
+            // capacity so a continuously replenished queue cannot starve the
+            // actual conversion on a high-refresh display.
             let mut state = state.lock().unwrap();
+            let mut latest = None;
+            for _ in 0..CAPTURE_BUFFERS {
+                let Ok(next) = pool.TryGetNextFrame() else { break };
+                if let Some(stale) = latest.replace(next) {
+                    let _ = stale.Close();
+                }
+            }
+            let Some(frame) = latest else { return Ok(()) };
+            let content = frame.ContentSize()?;
             let (picture, size, device) = &mut *state;
             if content.Width != size.Width || content.Height != size.Height {
                 // The window changed size: the next pictures come at the new size.
                 *size = content;
-                pool.Recreate(&device.0, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content)?;
+                pool.Recreate(&device.0, DirectXPixelFormat::B8G8R8A8UIntNormalized, CAPTURE_BUFFERS, content)?;
             }
             let texture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
             let time = Duration::from_nanos(frame.SystemRelativeTime()?.Duration.max(0) as u64 * 100);

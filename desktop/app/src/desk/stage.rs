@@ -1,9 +1,9 @@
 //! What a phone sees of this PC and does to it: the screen it looks at, captured and encoded, and the hands that touch it.
 //! All on a thread of its own, as the desktop may ask the person first, and an encoder takes a moment to start.
 
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lumen_link::message::{Button, Remote as Asked};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -13,7 +13,7 @@ use crate::gfx::Gpu;
 use crate::present::limits::Quality;
 use crate::present::Presenter;
 use crate::store::Store;
-use crate::sync::remote::{open_hands, Hold};
+use crate::sync::remote::{open_hands, FocusProbe, Hold};
 
 enum Job {
     Show(Screen),
@@ -25,8 +25,8 @@ enum Job {
 pub enum News {
     /// The person allows it, now or before: these are the screens, the main one first.
     Open(Vec<Screen>),
-    /// This one is captured from now on.
-    Shows(Screen),
+    /// This one is captured from now on, with the cursor position on it if known.
+    Shows(Screen, Option<(f32, f32)>),
     /// One encoded picture (H.264, Annex B) and its time on a 90 kHz clock.
     Picture(Arc<[u8]>, u64),
     /// Focus landed in an editable text control on the PC; asks the phone to show or hide its keyboard.
@@ -97,33 +97,12 @@ fn work(store: &Store, gpu: &Arc<Gpu>, mut quality: Quality, queue: &Receiver<Jo
     let mut presenter: Option<Presenter> = None;
     let mut result = Ok(());
     let mut waiting: Option<Job> = None;
-    let mut keyboard_check: Option<Instant> = None;
+    let probe_tell = tell.clone();
+    let focus_probe = FocusProbe::new(move || {
+        let _ = probe_tell.send(News::Keyboard(true));
+    });
     loop {
-        let next_job = if let Some(job) = waiting.take() {
-            Some(job)
-        } else if let Some(deadline) = keyboard_check {
-            let now = Instant::now();
-            if now >= deadline {
-                keyboard_check = None;
-                if hands.text_input_focused() {
-                    let _ = tell.send(News::Keyboard(true));
-                }
-                continue;
-            }
-            match queue.recv_timeout(deadline - now) {
-                Ok(job) => Some(job),
-                Err(RecvTimeoutError::Timeout) => {
-                    keyboard_check = None;
-                    if hands.text_input_focused() {
-                        let _ = tell.send(News::Keyboard(true));
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => None,
-            }
-        } else {
-            queue.recv().ok()
-        };
+        let next_job = waiting.take().or_else(|| queue.recv().ok());
         let Some(mut job) = next_job else { break };
         // Coalesce queued pointer updates: keep only the newest absolute position and sum relative moves and scrolls.
         while matches!(job, Job::Touch(Asked::At { .. } | Asked::Move { .. } | Asked::Scroll { .. })) {
@@ -139,7 +118,7 @@ fn work(store: &Store, gpu: &Arc<Gpu>, mut quality: Quality, queue: &Receiver<Jo
             }
         }
         if matches!(job, Job::Touch(Asked::Button { button: Button::Left, down: false })) {
-            keyboard_check = Some(Instant::now() + Duration::from_millis(75));
+            focus_probe.schedule(Duration::from_millis(75));
         }
         result = match job {
             Job::Touch(asked) => hold.act(&mut hands, "", asked),
@@ -148,7 +127,7 @@ fn work(store: &Store, gpu: &Arc<Gpu>, mut quality: Quality, queue: &Receiver<Jo
                 presenter = None;
                 hands.turn_to(&screen).and_then(|item| begin(gpu, item, quality, tell)).map(|started| {
                     presenter = Some(started);
-                    let _ = tell.send(News::Shows(screen));
+                    let _ = tell.send(News::Shows(screen, hands.cursor_on_screen()));
                 })
             }
             Job::Keyframe => {

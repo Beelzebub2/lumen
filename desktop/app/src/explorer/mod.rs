@@ -33,7 +33,7 @@ pub enum ExplorerAction {
     OpenFiles(String),
     OpenPhotos(String),
     OpenSettings(String),
-    Ring(String),
+    Ring(String, bool),
     Refresh(String),
     Reconnect(String),
 }
@@ -55,6 +55,8 @@ pub struct PhoneSpec {
     /// External storage bytes used and total reported by the phone.
     pub storage_used: Option<u64>,
     pub storage_total: Option<u64>,
+    /// Whether the phone is currently ringing to be found.
+    pub ringing: bool,
 }
 
 /// Sync root ID stored by `StorageProviderSyncRootManager` for a packaged Explorer entry.

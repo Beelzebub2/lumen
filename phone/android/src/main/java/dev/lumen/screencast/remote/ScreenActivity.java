@@ -47,8 +47,9 @@ public final class ScreenActivity extends Activity {
     private final Look look = new Look(this);
     private final PcKeys keys = new PcKeys(look, Bridge::deskDo);
     private final Runnable hideBar = () -> showBar(false);
+    private static final long[] RETRY_DELAYS_MS = { 1_000, 2_000, 4_000 };
     private final Runnable retry = this::begin;
-    private boolean retried;
+    private int retryCount;
     private String pc;
     private FrameLayout root;
     private ScreenView screen;
@@ -69,6 +70,7 @@ public final class ScreenActivity extends Activity {
     private View again;
     private JSONArray list = new JSONArray();
     private String current = "";
+    private final CursorReport cursorReports = new CursorReport();
     private String state = "";
     private boolean trackpad;
     /** The person turned the picture, which the PC's shape no longer decides then. */
@@ -186,10 +188,15 @@ public final class ScreenActivity extends Activity {
             list = about.getJSONArray("screens");
             if (!about.getString("screen").isEmpty()) current = about.getString("screen");
             JSONObject active = list.optJSONObject(which());
-            screen.screen(current, active != null ? active.optInt("width") : 0, active != null ? active.optInt("height") : 0);
+            // A generic live/over/update notification can return the same cursor snapshot.
+            // Only a new actual screen report may reset the tracked pointer and pending motion.
+            JSONArray cursor = cursorReports.take(about.optLong("cursorReport", 0)) ? about.optJSONArray("cursor") : null;
+            float cursorX = cursor != null && cursor.length() >= 2 ? (float) cursor.optDouble(0, Double.NaN) : Float.NaN;
+            float cursorY = cursor != null && cursor.length() >= 2 ? (float) cursor.optDouble(1, Double.NaN) : Float.NaN;
+            screen.screen(current, active != null ? active.optInt("width") : 0, active != null ? active.optInt("height") : 0, cursorX, cursorY);
             boolean live = state.equals("live");
             boolean over = state.equals("over");
-            if (live) retried = false;
+            if (live) retryCount = 0;
             message.setVisibility(live ? View.GONE : View.VISIBLE);
             again.setVisibility(over ? View.VISIBLE : View.GONE);
             String whyWord = about.getString("why");
@@ -198,10 +205,10 @@ public final class ScreenActivity extends Activity {
             updateStatus();
             if (over) {
                 screen.hideKeyboard();
-                if ("lost".equals(whyWord) && !retried && shown == this) {
-                    retried = true;
+                if ("lost".equals(whyWord) && retryCount < RETRY_DELAYS_MS.length && shown == this) {
+                    long delay = RETRY_DELAYS_MS[retryCount++];
                     root.removeCallbacks(retry);
-                    root.postDelayed(retry, 1_500);
+                    root.postDelayed(retry, delay);
                 }
             }
             // It goes a while after the picture came, and comes back with bad news.
@@ -239,6 +246,7 @@ public final class ScreenActivity extends Activity {
 
     private void nextScreen() {
         if (list.length() < 2) return;
+        screen.clearPendingMotion();
         Bridge.deskShow(list.optJSONObject((which() + 1) % list.length()).optString("id"));
         showBar(true);
     }
@@ -260,7 +268,7 @@ public final class ScreenActivity extends Activity {
         words.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         column.addView(words, new LinearLayout.LayoutParams(-2, -2));
         TextView button = look.button(getString(R.string.desk_again), null, view -> {
-            retried = false;
+            retryCount = 0;
             begin();
         });
         look.light(button, true);

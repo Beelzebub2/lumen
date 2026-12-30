@@ -1,6 +1,6 @@
 //! What Lumen and its panel in Start tell each other: one JSON object per line. Lumen's app compiles this same file.
 //! Lumen sends the whole [`State`] each time something in it changes, and the panel answers with an [`Act`] when the
-//! person presses something. Both sides come from the same build, so there is no version to agree on.
+//! person presses something. Both sides normally come from the same build; preserve existing JSON shapes for a helper that is still loaded.
 
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +38,11 @@ pub struct Phone {
     pub charging: bool,
     pub picture: Picture,
     pub screen: Screen,
-    /// It can be made to ring.
+    /// Whether it can be made to ring. Keep this bool compatible with older Start helpers.
     pub ring: bool,
+    /// Optional state understood by newer helpers; absent on older PCs.
+    #[serde(default)]
+    pub ringing: bool,
     pub speaker: Speaker,
     /// Its notifications, newest first and at most [`RECENT`], with what the privacy settings let them say.
     pub recent: Vec<Recent>,
@@ -101,7 +104,10 @@ pub struct Picture {
 pub enum Act {
     /// Show the phone's screen.
     Screen(String),
+    /// Legacy start action, retained for already-loaded older helpers.
     Ring(String),
+    /// Ring the phone at full volume to find it, or stop.
+    SetRing(String, bool),
     /// Play the PC's sound on the phone, or stop.
     Speaker(String, bool),
     /// Open what a notification is about, on the phone.

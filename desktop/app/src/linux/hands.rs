@@ -112,6 +112,10 @@ impl Hands {
         Ok(item)
     }
 
+    pub fn cursor_on_screen(&self) -> Option<(f32, f32)> {
+        None
+    }
+
     pub fn text_input_focused(&mut self) -> bool {
         false
     }
@@ -123,6 +127,17 @@ impl Hands {
             Hands::Portal(portal) => portal.press(sym, &with).map_err(text_of),
         }
     }
+}
+
+/// No-op focus probe stub on Linux.
+pub struct FocusProbe;
+
+impl FocusProbe {
+    pub fn new(_on_focused: impl Fn() + Send + 'static) -> FocusProbe {
+        FocusProbe
+    }
+
+    pub fn schedule(&self, _delay: Duration) {}
 }
 
 fn text_of(error: impl std::fmt::Display) -> String {

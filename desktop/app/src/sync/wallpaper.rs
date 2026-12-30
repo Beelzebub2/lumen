@@ -21,7 +21,14 @@ const MAX_SIDE: u32 = 640;
 /// JPEG quality for wallpaper previews.
 const JPEG_QUALITY: u8 = 82;
 /// How often to check for wallpaper changes while a phone wants it.
-const POLL_EVERY: Duration = Duration::from_secs(5);
+const POLL_EVERY: Duration = Duration::from_secs(15);
+/// How often to refresh the Wallpaper Engine process/config path, including a cached one.
+const WE_RESCAN: Duration = Duration::from_secs(60);
+
+#[cfg(any(windows, test))]
+fn we_scan_due(last_scan: Option<Instant>, now: Instant, force: bool, cache_lost: bool) -> bool {
+    force || cache_lost || last_scan.is_none_or(|at| now.saturating_duration_since(at) >= WE_RESCAN)
+}
 /// Wait briefly after Wallpaper Engine config changes so transitions finish before capture.
 const SETTLE_LIVE: Duration = Duration::from_millis(1500);
 /// Minimum overlap (in pixels) for a window to count as a wallpaper on the primary monitor.
@@ -81,7 +88,7 @@ impl FileSig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 enum SourceKey {
-    LiveWindow { hwnd: isize, pid: u32, config_sig: Option<FileSig> },
+    LiveWindow { hwnd: isize, pid: u32, crop: [i32; 4], config_sig: Option<FileSig> },
     File(FileSig),
     Solid(u32),
     None,
@@ -253,12 +260,22 @@ mod win {
         last_key: Option<SourceKey>,
         last_sent: Option<Option<String>>,
         pending_since: Option<Instant>,
+        cached_we_config: Option<PathBuf>,
+        last_we_scan: Option<Instant>,
         events: Events,
     }
 
     pub fn run(queue: std::sync::mpsc::Receiver<Job>, events: Events) {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let mut state = State { on: false, last_key: None, last_sent: None, pending_since: None, events };
+        let mut state = State {
+            on: false,
+            last_key: None,
+            last_sent: None,
+            pending_since: None,
+            cached_we_config: None,
+            last_we_scan: None,
+            events,
+        };
         let mut next_poll: Option<Instant> = None;
         loop {
             let wait = match (state.on, state.pending_since, next_poll) {
@@ -283,6 +300,7 @@ mod win {
                     if state.on {
                         state.last_key = None;
                         state.pending_since = None;
+                        state.last_we_scan = None;
                         next_poll = Some(Instant::now());
                     }
                 }
@@ -302,15 +320,36 @@ mod win {
     }
 
     impl State {
+        fn we_config(&mut self, force_scan: bool) -> Option<PathBuf> {
+            let cache_lost = self.cached_we_config.as_ref().is_some_and(|path| !path.is_file());
+            if cache_lost {
+                self.cached_we_config = None;
+            }
+            if we_scan_due(self.last_we_scan, Instant::now(), force_scan, cache_lost) {
+                self.cached_we_config = find_wallpaper_engine_config();
+                self.last_we_scan = Some(Instant::now());
+            }
+            self.cached_we_config.clone()
+        }
+
         /// Returns `Some(delay)` when a live wallpaper config change needs a settle pause before re-capture.
         fn check(&mut self, settled: bool) -> Option<Duration> {
+            // Revalidate the primary-monitor candidate/owner every poll. A
+            // visible cached HWND and unchanged file are not proof it is still
+            // the wallpaper for the current monitor.
             let primary = primary_monitor_rect();
-            let we_config = find_wallpaper_engine_config();
+            let we_config = self.we_config(settled);
             let config_sig = we_config.as_deref().and_then(FileSig::of);
 
             // Layer 1: Live wallpaper child window under Progman / WorkerW.
             if let Some(candidate) = find_live_wallpaper(primary) {
-                let key = SourceKey::LiveWindow { hwnd: candidate.hwnd.0 as isize, pid: candidate.pid, config_sig: config_sig.clone() };
+                let crop = [
+                    candidate.crop.left - candidate.win_rect.left,
+                    candidate.crop.top - candidate.win_rect.top,
+                    candidate.crop.right - candidate.win_rect.left,
+                    candidate.crop.bottom - candidate.win_rect.top,
+                ];
+                let key = SourceKey::LiveWindow { hwnd: candidate.hwnd.0 as isize, pid: candidate.pid, crop, config_sig: config_sig.clone() };
                 if self.last_key.as_ref() == Some(&key) {
                     return None;
                 }
@@ -666,6 +705,24 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallpaper_engine_cache_refreshes_even_while_path_is_valid() {
+        let now = Instant::now();
+        assert!(we_scan_due(None, now, false, false));
+        assert!(!we_scan_due(Some(now), now, false, false));
+        assert!(!we_scan_due(Some(now), now + WE_RESCAN - Duration::from_millis(1), false, false));
+        assert!(we_scan_due(Some(now), now + WE_RESCAN, false, false));
+        assert!(we_scan_due(Some(now), now, true, false));
+        assert!(we_scan_due(Some(now), now, false, true));
+    }
+
+    #[test]
+    fn live_wallpaper_crop_change_invalidates_cached_key() {
+        let key = |crop| SourceKey::LiveWindow { hwnd: 1, pid: 2, crop, config_sig: None };
+        assert_eq!(key([0, 0, 640, 360]), key([0, 0, 640, 360]));
+        assert_ne!(key([0, 0, 640, 360]), key([0, 0, 800, 450]));
+    }
 
     #[test]
     fn parses_wallpaper_engine_config_and_project_preview() {

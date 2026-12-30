@@ -56,7 +56,7 @@ pub struct Contents {
 pub enum Pick {
     Screen(String),
     Speaker(String, bool),
-    Ring(String),
+    Ring(String, bool),
     Note(ToastEvent),
     Clear,
     Quiet(bool),
@@ -385,12 +385,19 @@ impl Drawing<'_> {
                 "Play this PC's sound on it",
                 Pick::Speaker(phone.id.clone(), phone.speaker != Speaker::Playing),
             ),
-            (&icons::RING, "Ring", false, phone.ring, "Make it ring, to find it", Pick::Ring(phone.id.clone())),
+            (
+                &icons::RING,
+                if phone.ringing { "Ringing" } else { "Ring" },
+                phone.ringing,
+                phone.ring || phone.ringing,
+                if phone.ringing { "Click to stop ringing" } else { "Make it ring, to find it" },
+                Pick::Ring(phone.id.clone(), !phone.ringing),
+            ),
         ];
         let width = (row.width() - 32.0 - 2.0 * 8.0) / 3.0;
         for (index, (icon, label, on, enabled, hint, pick)) in tiles.into_iter().enumerate() {
             let place = Rect::from_min_size(pos2(row.min.x + 16.0 + (width + 8.0) * index as f32, row.min.y), vec2(width, TILE));
-            if tile(ui, Id::unique(("tile", &phone.id, label)), place, icon, label, on, enabled, hint) {
+            if tile(ui, Id::unique(("tile", &phone.id, index)), place, icon, label, on, enabled, hint) {
                 self.pick = Some(pick);
             }
         }
@@ -514,7 +521,7 @@ mod tests {
     fn the_menu_stays_open_for_what_it_shows_itself() {
         let dismissed = ToastEvent::Dismissed { phone: "p".into(), key: "k".into() };
         let opened = ToastEvent::Open { phone: "p".into(), key: "k".into() };
-        for stays in [Pick::Ring("p".into()), Pick::Speaker("p".into(), true), Pick::Quiet(true), Pick::Clear, Pick::Note(dismissed)] {
+        for stays in [Pick::Ring("p".into(), true), Pick::Ring("p".into(), false), Pick::Speaker("p".into(), true), Pick::Quiet(true), Pick::Clear, Pick::Note(dismissed)] {
             assert!(!stays.closes(), "{stays:?}");
         }
         for closes in [Pick::Screen("p".into()), Pick::Lumen, Pick::Quit, Pick::Note(opened)] {

@@ -2,7 +2,6 @@
 //! thread.
 
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
 
 use windows_core::{EventRevoker, Interface, Result};
 use windows_time::TimeSpan;
@@ -18,8 +17,6 @@ use crate::{guard, picture, pipe};
 const PICTURE: (f32, f32) = (76.0, 128.0);
 /// How often Start is looked at while it is open: it can build Phone Link's content anew at any time.
 const LOOK: TimeSpan = TimeSpan { duration: 5_000_000 };
-/// How long the panel says that it had the phone ring.
-const RANG: Duration = Duration::from_secs(4);
 
 thread_local! {
     static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
@@ -105,8 +102,6 @@ struct View {
     state: State,
     /// The phone the person switched to.
     chosen: Option<String>,
-    /// When the person had the phone ring.
-    rang: Option<Instant>,
     drawn: Option<Picture>,
     /// The icon file of each notification listed, and whether it could be opened.
     icons: [(Option<String>, bool); RECENT],
@@ -156,7 +151,6 @@ impl View {
             root,
             state: State::default(),
             chosen: None,
-            rang: None,
             drawn: None,
             icons: Default::default(),
             place: None,
@@ -248,7 +242,9 @@ impl View {
         };
         self.action("Screen", screen, hint, phone.screen != Screen::Off)?;
         self.part::<Control>("Phone")?.SetIsEnabled(phone.screen != Screen::Off)?;
-        self.action("Ring", if self.rang.is_some() { "Ringing…" } else { "Ring" }, "", phone.ring)?;
+        let ringing = phone.ringing;
+        self.action("Ring", if ringing { "Stop ringing" } else { "Ring" }, if ringing { "Ringing at full volume" } else { "" }, phone.ring || phone.ringing)?;
+        self.shown("RingOn", ringing)?;
         let speaker = if phone.speaker == Speaker::Playing { "Stop speaker" } else { "Use as speaker" };
         self.action("Speaker", speaker, "", phone.speaker != Speaker::Unable)?;
         self.shown("SpeakerOn", phone.speaker == Speaker::Playing)
@@ -292,7 +288,6 @@ impl View {
         if count > 0 && matches!(press, Press::Before | Press::After) {
             let step = if matches!(press, Press::After) { 1 } else { count - 1 };
             self.chosen = Some(self.state.phones[(self.index() + step) % count].id.clone());
-            self.rang = None;
             return self.draw();
         }
         let phone = self.state.phones.get(self.index());
@@ -301,7 +296,7 @@ impl View {
             (Press::Lumen, _) => Act::Lumen,
             (Press::Settings, _) => Act::Settings,
             (Press::Screen, Some(id)) => Act::Screen(id),
-            (Press::Ring, Some(id)) => Act::Ring(id),
+            (Press::Ring, Some(id)) => if phone.is_some_and(|phone| phone.ringing) { Act::SetRing(id, false) } else { Act::Ring(id) },
             (Press::Speaker, Some(id)) => Act::Speaker(id, phone.is_some_and(|phone| phone.speaker != Speaker::Playing)),
             (Press::Recent(index), Some(id)) => match phone.and_then(|phone| phone.recent.get(index)) {
                 Some(entry) => Act::Notification { phone: id, key: entry.key.clone() },
@@ -310,18 +305,10 @@ impl View {
             _ => return Ok(()),
         };
         pipe::send(&act);
-        if matches!(act, Act::Ring(_)) {
-            self.rang = Some(Instant::now());
-            self.draw()?;
-        }
         Ok(())
     }
 
     fn tick(&mut self) -> Result<()> {
-        if self.rang.is_some_and(|rang| rang.elapsed() > RANG) {
-            self.rang = None;
-            self.draw()?;
-        }
         self.settle()
     }
 
@@ -513,7 +500,7 @@ mod tests {
         assert!(!markup.contains('%'), "a placeholder is left");
         for name in ["LumenPanel", "Phone", "Picture", "Name", "Before", "After", "Status", "Here", "Away", "Doing", "Battery", "BatteryIcon", "BatteryText"]
             .into_iter()
-            .chain(["Actions", "Empty", "Screen", "ScreenHint", "Ring", "Speaker", "SpeakerOn", "RecentTitle", "RecentNone", "Recent7", "Lumen", "Settings"])
+            .chain(["Actions", "Empty", "Screen", "ScreenHint", "Ring", "RingOn", "Speaker", "SpeakerOn", "RecentTitle", "RecentNone", "Recent7", "Lumen", "Settings"])
         {
             assert_eq!(markup.matches(&format!(r#"x:Name="{name}""#)).count(), 1, "{name}");
         }

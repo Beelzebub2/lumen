@@ -304,7 +304,12 @@ impl Store {
         self.update(|settings| match (settings.phones.get_mut(phone), key) {
             (Some(saved), key) => {
                 if let Some(key) = key.filter(|key| is_hex(key, 64)) {
-                    if key != saved.key { saved.relay = None; }
+                    if key != saved.key {
+                        saved.relay = None;
+                        // Addresses learned with the previous pairing are not
+                        // evidence for this replacement key.
+                        saved.addresses.clear();
+                    }
                     saved.key = key.to_string();
                     // Only phones that can agree on new keys give out keys.
                     saved.fresh = true;
@@ -321,7 +326,17 @@ impl Store {
     /// What proves this PC to a saved phone.
     pub fn pair(&self, phone: &str) -> Option<lumen_link::Saved> {
         let settings = self.settings.lock().unwrap();
-        let saved = settings.phones.get(phone)?;
+        Self::saved_pair(&settings, settings.phones.get(phone)?)
+    }
+
+    /// The current saved proof, only while both link switches are enabled.
+    pub fn active_pair(&self, phone: &str) -> Option<lumen_link::Saved> {
+        let settings = self.settings.lock().unwrap();
+        let saved = settings.phones.get(phone).filter(|saved| settings.link && saved.link)?;
+        Self::saved_pair(&settings, saved)
+    }
+
+    fn saved_pair(settings: &Settings, saved: &SavedPhone) -> Option<lumen_link::Saved> {
         Some(lumen_link::Saved { pc: settings.pc_id.clone(), key: lumen_link::link_key(&saved.key)?, fresh: saved.fresh })
     }
 
@@ -376,26 +391,41 @@ impl Store {
         });
     }
 
-    /// Remembers a working `ip:port` address for a saved phone, avoiding disk writes when unchanged.
+    /// A discovery hint, not an authenticated connection. The link still proves the saved key.
     pub fn remember_address(&self, phone: &str, address: &str) {
-        if address.is_empty() {
-            return;
-        }
+        if address.is_empty() { return; }
         let changed = {
             let mut settings = self.settings.lock().unwrap();
             let Some(saved) = settings.phones.get_mut(phone) else { return };
-            if saved.addresses.first().map(String::as_str) == Some(address) {
-                false
-            } else {
-                saved.addresses.retain(|item| item != address);
-                saved.addresses.insert(0, address.to_string());
-                saved.addresses.truncate(MAX_PHONE_ADDRESSES);
-                true
-            }
+            Self::remember(saved, address)
         };
-        if changed {
-            self.save();
-        }
+        if changed { self.save(); }
+    }
+
+    /// Records a newly authenticated LAN address and fresh handshake only if
+    /// this exact key is still saved and Link remains enabled. Check and write
+    /// under one settings lock, not a check followed by an ID-only update.
+    pub fn remember_authenticated_address(&self, phone: &str, key: [u8; 32], address: &str, fresh: bool) -> bool {
+        if address.is_empty() { return false; }
+        let changed = {
+            let mut settings = self.settings.lock().unwrap();
+            if !settings.link { return false; }
+            let Some(saved) = settings.phones.get_mut(phone).filter(|saved| saved.link && lumen_link::link_key(&saved.key) == Some(key))
+                else { return false };
+            let upgraded = fresh && !saved.fresh;
+            saved.fresh |= fresh;
+            Self::remember(saved, address) || upgraded
+        };
+        if changed { self.save(); }
+        true
+    }
+
+    fn remember(saved: &mut SavedPhone, address: &str) -> bool {
+        if saved.addresses.first().map(String::as_str) == Some(address) { return false; }
+        saved.addresses.retain(|item| item != address);
+        saved.addresses.insert(0, address.to_string());
+        saved.addresses.truncate(MAX_PHONE_ADDRESSES);
+        true
     }
 
     /// Deduplicated candidate addresses to probe first: saved link-enabled phones' recent addresses, then typed ones.
@@ -646,6 +676,35 @@ mod tests {
         assert_eq!(known.last().map(String::as_str), Some("192.168.1.99:8080"));
         let old_saved: SavedPhone = serde_json::from_str(r#"{"key":"abc","name":"Old"}"#).unwrap();
         assert!(old_saved.addresses.is_empty());
+    }
+
+    #[test]
+    fn authenticated_address_requires_the_current_enabled_pair() {
+        let store = Store::open_memory_for_test();
+        let old = "ab".repeat(32);
+        let new = "bc".repeat(32);
+        let old_key = lumen_link::link_key(&old).unwrap();
+        let new_key = lumen_link::link_key(&new).unwrap();
+        let address = "127.0.0.1:8081";
+        store.save_phone("phone", Some(&old), "Phone");
+        assert!(store.remember_authenticated_address("phone", old_key, address, true));
+        store.save_phone("phone", Some(&new), "Repaired");
+        store.update(|settings| settings.phones.get_mut("phone").unwrap().fresh = false);
+        assert!(!store.remember_authenticated_address("phone", old_key, address, true));
+        assert!(store.get().phones["phone"].addresses.is_empty());
+        assert!(!store.get().phones["phone"].fresh);
+        store.update(|settings| settings.link = false);
+        assert!(!store.remember_authenticated_address("phone", new_key, address, true));
+        store.update(|settings| {
+            settings.link = true;
+            settings.phones.get_mut("phone").unwrap().link = false;
+        });
+        assert!(!store.remember_authenticated_address("phone", new_key, address, true));
+        store.update(|settings| settings.phones.get_mut("phone").unwrap().link = true);
+        assert!(store.remember_authenticated_address("phone", new_key, address, true));
+        assert!(store.remember_authenticated_address("phone", new_key, address, true));
+        assert_eq!(store.get().phones["phone"].addresses, [address]);
+        assert!(store.get().phones["phone"].fresh);
     }
 
     #[test]

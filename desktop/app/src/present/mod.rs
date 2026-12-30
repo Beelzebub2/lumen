@@ -78,7 +78,7 @@ impl Presenter {
                     || rate.load(Ordering::Relaxed),
                     |output| {
                         let rtp_time = (output.time.as_secs_f64() * 90_000.0) as u64;
-                        let _ = picture(output.data.into(), rtp_time);
+                        let _ = picture(output.data, rtp_time);
                     },
                 );
                 log::info!("Stopped encoding this PC");

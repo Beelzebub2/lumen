@@ -421,7 +421,7 @@ async fn serve(
                         continue;
                     }
                     (Message::Remote(what), Some(looking)) => {
-                        let _ = looking.asks.send(Ask::Touch(what.clone()));
+                        looking.asks.try_send(Ask::Touch(what.clone())).map_err(|_| "screen control queue closed or full".to_owned())?;
                         continue;
                     }
                     _ => println!("to PC: {message:?}"),
@@ -449,14 +449,14 @@ async fn serve(
 struct Looking {
     session: u64,
     pc: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
-    asks: tokio::sync::mpsc::UnboundedSender<Ask>,
+    asks: tokio::sync::mpsc::Sender<Ask>,
 }
 
 impl Looking {
     fn open(screen: Option<String>, say: tokio::sync::mpsc::UnboundedSender<Message>) -> Looking {
         static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let session = SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let ((pc, said), (asks, asked)) = (tokio::sync::mpsc::unbounded_channel(), tokio::sync::mpsc::unbounded_channel());
+        let ((pc, said), (asks, asked)) = (tokio::sync::mpsc::unbounded_channel(), tokio::sync::mpsc::channel(desk::ASK_QUEUE_CAPACITY));
         // Not one that keeps the session going.
         let keyframe = asks.downgrade();
         tokio::spawn(async move {
@@ -469,12 +469,12 @@ impl Looking {
             let tell = |news| match news {
                 News::Waits => println!("screen: the PC asks its person"),
                 News::Welcome(screens) => println!("screen: {screens:?}"),
-                News::Shows(id) => println!("screen: shows {id}"),
+                News::Shows(id, _) => println!("screen: shows {id}"),
                 News::Live => println!("screen: live"),
                 News::Picture(data, whole) => {
                     (pictures, bytes) = (pictures + 1, bytes + data.len());
                     if let Some(asks) = keyframe.upgrade().filter(|_| !whole) {
-                        let _ = asks.send(Ask::Keyframe);
+                        let _ = asks.try_send(Ask::Keyframe);
                     }
                     if let Some(file) = &mut file {
                         let _ = std::io::Write::write_all(file, &data);

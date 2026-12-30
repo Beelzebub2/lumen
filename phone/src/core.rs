@@ -44,6 +44,8 @@ pub struct Core {
     pub to_viewer: broadcast::Sender<(u64, ToViewer)>,
     /// What goes to linked PCs.
     pub link_out: broadcast::Sender<Out>,
+    /// Process-local authority and actual Android find-phone playback state.
+    pub(crate) ring: crate::ring::RingState,
     pub link_cancels: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
     link_state: Mutex<LinkState>,
     /// Counts changes the person made to the settings, so running links and viewers can react.
@@ -225,6 +227,7 @@ pub fn start(files: PathBuf, name: String) {
         control: watch::channel(Control::Setup).0,
         to_viewer: broadcast::channel(32).0,
         link_out: broadcast::channel(256).0,
+        ring: crate::ring::RingState::default(),
         link_cancels: Mutex::new(HashMap::new()),
         link_state: Mutex::new(LinkState::default()),
         settings_changed: watch::channel(0).0,
@@ -325,6 +328,7 @@ impl Core {
 
     /// The settings changed: running links, the notification and the announcement follow.
     pub fn settings_updated(&self) {
+        crate::ring::settings_changed(self);
         let settings = self.store.get();
         self.link_state_mut(|state| {
             if state.pending_clip.as_ref().is_some_and(|(_, clip, _)| !settings.sends_copy(clip.sensitive) || settings.pcs.is_empty()) {

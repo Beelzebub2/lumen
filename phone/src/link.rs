@@ -320,6 +320,7 @@ impl Link<'_> {
         key: [u8; 32],
         mut changes: watch::Receiver<u64>,
     ) -> Result<(), String> {
+        let mut ring = core.ring.watch();
         self.hello(core).await?;
         let remote = self.session.remote();
         let lets_live = |settings: &Settings| settings.notifications && settings.notification_live;
@@ -348,7 +349,11 @@ impl Link<'_> {
                         Some(Ok(_)) => continue,
                     };
                     let message = self.session.open(&bytes).map_err(|error| error.to_string())?;
-                    self.take(message, core).await?;
+                    self.take(message, core, key).await?;
+                }
+                Ok(()) = ring.changed(), if self.can.contains(features::RING_STATE) => {
+                    let _ = *ring.borrow_and_update();
+                    self.report_ring(core, key).await?;
                 }
                 message = out.recv() => match message {
                     Ok(message) => self.pass(message, core).await?,
@@ -474,8 +479,22 @@ impl Link<'_> {
         Ok(())
     }
 
+    fn ring_owner(&self, key: [u8; 32]) -> crate::ring::Owner {
+        crate::ring::Owner { pc: self.pc.clone(), key, link: self.id, remote: self.session.remote() }
+    }
+
+    /// Check the current saved generation and active attempt again before disclosing the ring state.
+    async fn report_ring(&mut self, core: &Core, key: [u8; 32]) -> Result<(), String> {
+        if self.can.contains(features::RING_STATE) {
+            if let Some(on) = crate::ring::report_to(core, &self.ring_owner(key)) {
+                self.send(&Message::Ring { on }).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// What the PC sent.
-    async fn take(&mut self, message: Message, core: &'static Core) -> Result<(), String> {
+    async fn take(&mut self, message: Message, core: &'static Core, key: [u8; 32]) -> Result<(), String> {
         let settings = core.store.get();
         match message {
             Message::Wants(wants) => {
@@ -528,8 +547,10 @@ impl Link<'_> {
             Message::Open { key } if settings.notifications => {
                 with_strings("open", &[&key], &[]);
             }
-            Message::Ring { on } if settings.ring || !on => {
-                jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
+            Message::Ring { on } => {
+                if !crate::ring::command(core, self.ring_owner(key), on) {
+                    self.report_ring(core, key).await?;
+                }
             }
             Message::Hello(hello) => {
                 let pictures = hello.can(features::PICTURES);
@@ -557,6 +578,7 @@ impl Link<'_> {
                     self.send(&Message::Live { on: core.sharing() }).await?;
                 }
                 self.catch_up(core, |feature| !before.contains(feature)).await?;
+                self.report_ring(core, key).await?;
                 if self.wants.clipboard && pictures {
                     let pending = core.link_state_mut(|state| take_pending_clip(state, Instant::now(), true, &settings));
                     if let Some(clip) = pending {

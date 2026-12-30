@@ -36,6 +36,24 @@ pub struct Playing {
     jobs: Sender<Job>,
 }
 
+const MAX_COVER_RETRIES: u8 = 3;
+
+fn look_wait(on: bool, scheduled: Option<Instant>, cover_retry: bool, now: Instant) -> Option<Duration> {
+    if !on {
+        None
+    } else if let Some(at) = scheduled {
+        Some(at.saturating_duration_since(now))
+    } else if cover_retry {
+        Some(LOOK_AGAIN)
+    } else {
+        None
+    }
+}
+
+fn retry_failed_look(failed: bool, now: Instant) -> Option<Instant> {
+    failed.then_some(now + LOOK_AGAIN)
+}
+
 impl Playing {
     pub fn new(_runtime: tokio::runtime::Handle, events: Events) -> Playing {
         let (jobs, queue) = channel();
@@ -44,16 +62,31 @@ impl Playing {
         let _ = std::thread::Builder::new().name("lumen-playing".into()).spawn(move || {
             use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let mut listener = Listener { sessions: None, on: false, said: None, watched: Vec::new(), covers: Vec::new(), look, events };
+            let mut listener = Listener {
+                sessions: None,
+                on: false,
+                said: None,
+                watched: Vec::new(),
+                covers: Vec::new(),
+                cover_retries: 0,
+                track_sig: Vec::new(),
+                look,
+                events,
+            };
             let mut look_at: Option<Instant> = None;
             loop {
-                let wait = look_at.map_or(LOOK_AGAIN, |at| at.saturating_duration_since(Instant::now()));
-                match queue.recv_timeout(wait) {
+                let wait = look_wait(listener.on, look_at, listener.wants_cover_retry(), Instant::now());
+                let got = match wait {
+                    Some(duration) => queue.recv_timeout(duration),
+                    None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match got {
                     Ok(Job::Look) => look_at = look_at.or(Some(Instant::now() + SETTLE)),
                     Ok(Job::Listen(on)) => {
                         listener.on = on;
                         listener.said = None;
-                        look_at = Some(Instant::now());
+                        listener.cover_retries = 0;
+                        look_at = on.then(Instant::now);
                     }
                     Ok(job) => {
                         if let Err(error) = listener.work(job) {
@@ -61,9 +94,18 @@ impl Playing {
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {
+                        let was_retry = look_at.is_none();
                         look_at = None;
                         if listener.on {
-                            if let Err(error) = listener.look() {
+                            if was_retry {
+                                listener.cover_retries = listener.cover_retries.saturating_add(1);
+                            }
+                            let result = listener.look();
+                            // A failed initial session request has no callback
+                            // and no media cover to trigger another look.
+                            // Retry at the bounded interval while listening.
+                            look_at = retry_failed_look(result.is_err(), Instant::now());
+                            if let Err(error) = result {
                                 log::debug!("PhoneDeskSync does not see what plays here: {error}");
                                 listener.sessions = None;
                             }
@@ -105,11 +147,17 @@ struct Listener {
     watched: Vec<(String, Session)>,
     /// The last covers: whose, of what, and the small one.
     covers: Vec<(String, String, Option<String>)>,
+    cover_retries: u8,
+    track_sig: Vec<(String, String, String)>,
     look: Sender<Job>,
     events: Events,
 }
 
 impl Listener {
+    fn wants_cover_retry(&self) -> bool {
+        self.cover_retries < MAX_COVER_RETRIES
+            && self.said.as_ref().is_some_and(|media| media.players.iter().any(|p| p.cover.is_none()))
+    }
     fn sessions(&mut self) -> windows::core::Result<Sessions> {
         if let Some(sessions) = &self.sessions {
             return Ok(sessions.clone());
@@ -157,6 +205,12 @@ impl Listener {
         let mut players: Vec<Player> = all.iter().filter_map(|(id, session)| self.player(id, session).ok().flatten()).collect();
         // Windows puts the current one first already; one that plays comes before one that does not.
         players.sort_by_key(|player| !player.playing);
+        let sig: Vec<(String, String, String)> =
+            players.iter().map(|p| (p.id.clone(), p.title.clone(), p.artist.clone())).collect();
+        if sig != self.track_sig {
+            self.track_sig = sig;
+            self.cover_retries = 0;
+        }
         let media = Media { players };
         if self.said.as_ref().is_none_or(|said| differs(said, &media)) {
             (self.events)(media.clone());
@@ -292,6 +346,17 @@ fn app_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_initial_look_retries_without_a_cover_or_subscription() {
+        let now = Instant::now();
+        let scheduled = retry_failed_look(true, now);
+        assert_eq!(look_wait(true, scheduled, false, now), Some(LOOK_AGAIN));
+        assert_eq!(look_wait(true, scheduled, false, now + LOOK_AGAIN), Some(Duration::ZERO));
+        assert_eq!(look_wait(false, scheduled, true, now), None);
+        assert_eq!(look_wait(true, retry_failed_look(false, now), false, now), None);
+        assert_eq!(look_wait(true, None, true, now), Some(LOOK_AGAIN));
+    }
 
     #[test]
     fn programs_have_names_people_know() {

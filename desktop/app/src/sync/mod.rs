@@ -1219,10 +1219,6 @@ impl Hub {
         self.on_toast(ToastEvent::Dismissed { phone, key });
     }
 
-    pub fn ring(&self, phone: &str) -> bool {
-        self.links.send(phone, Message::Ring { on: true })
-    }
-
     /// Takes away what came from phones that are no longer saved, or no longer linked.
     fn prune(&mut self) {
         let settings = self.shared.store.get();
