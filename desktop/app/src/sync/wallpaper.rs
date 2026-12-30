@@ -21,7 +21,9 @@ const MAX_SIDE: u32 = 640;
 /// JPEG quality for wallpaper previews.
 const JPEG_QUALITY: u8 = 82;
 /// How often to check for wallpaper changes while a phone wants it.
-const POLL_EVERY: Duration = Duration::from_secs(5);
+const POLL_EVERY: Duration = Duration::from_secs(15);
+/// How often to rescan processes for Wallpaper Engine when no config path is cached.
+const WE_RESCAN: Duration = Duration::from_secs(60);
 /// Wait briefly after Wallpaper Engine config changes so transitions finish before capture.
 const SETTLE_LIVE: Duration = Duration::from_millis(1500);
 /// Minimum overlap (in pixels) for a window to count as a wallpaper on the primary monitor.
@@ -253,12 +255,22 @@ mod win {
         last_key: Option<SourceKey>,
         last_sent: Option<Option<String>>,
         pending_since: Option<Instant>,
+        cached_we_config: Option<PathBuf>,
+        last_we_scan: Option<Instant>,
         events: Events,
     }
 
     pub fn run(queue: std::sync::mpsc::Receiver<Job>, events: Events) {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let mut state = State { on: false, last_key: None, last_sent: None, pending_since: None, events };
+        let mut state = State {
+            on: false,
+            last_key: None,
+            last_sent: None,
+            pending_since: None,
+            cached_we_config: None,
+            last_we_scan: None,
+            events,
+        };
         let mut next_poll: Option<Instant> = None;
         loop {
             let wait = match (state.on, state.pending_since, next_poll) {
@@ -283,6 +295,7 @@ mod win {
                     if state.on {
                         state.last_key = None;
                         state.pending_since = None;
+                        state.last_we_scan = None;
                         next_poll = Some(Instant::now());
                     }
                 }
@@ -302,10 +315,48 @@ mod win {
     }
 
     impl State {
+        fn we_config(&mut self, force_scan: bool) -> Option<PathBuf> {
+            if let Some(path) = &self.cached_we_config {
+                if path.is_file() {
+                    return Some(path.clone());
+                }
+                self.cached_we_config = None;
+            }
+            let due = force_scan || self.last_we_scan.is_none_or(|at| at.elapsed() >= WE_RESCAN);
+            if due {
+                self.cached_we_config = find_wallpaper_engine_config();
+                self.last_we_scan = Some(Instant::now());
+            }
+            self.cached_we_config.clone()
+        }
+
+        fn live_window_unchanged(&self, hwnd: isize, pid: u32, config_sig: &Option<FileSig>) -> bool {
+            let win = HWND(hwnd as *mut c_void);
+            if !unsafe { IsWindowVisible(win) }.as_bool() {
+                return false;
+            }
+            let mut actual_pid = 0u32;
+            unsafe { GetWindowThreadProcessId(win, Some(&mut actual_pid)) };
+            if actual_pid != pid {
+                return false;
+            }
+            match &self.cached_we_config {
+                Some(path) => path.is_file() && &FileSig::of(path) == config_sig,
+                None => config_sig.is_none() && self.last_we_scan.is_some_and(|at| at.elapsed() < WE_RESCAN),
+            }
+        }
+
         /// Returns `Some(delay)` when a live wallpaper config change needs a settle pause before re-capture.
         fn check(&mut self, settled: bool) -> Option<Duration> {
+            if !settled {
+                if let Some(SourceKey::LiveWindow { hwnd, pid, config_sig }) = &self.last_key {
+                    if self.live_window_unchanged(*hwnd, *pid, config_sig) {
+                        return None;
+                    }
+                }
+            }
             let primary = primary_monitor_rect();
-            let we_config = find_wallpaper_engine_config();
+            let we_config = self.we_config(settled);
             let config_sig = we_config.as_deref().and_then(FileSig::of);
 
             // Layer 1: Live wallpaper child window under Progman / WorkerW.

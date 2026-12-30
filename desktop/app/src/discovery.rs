@@ -277,7 +277,18 @@ impl Discovery {
     }
 
     pub fn phone(&self, id: &str) -> Option<Phone> {
-        self.phones().into_iter().find(|phone| phone.id == id)
+        let phones = self.phones.lock().unwrap();
+        let entry = phones.get(id)?;
+        Some(Phone {
+            id: id.to_string(),
+            name: entry.name.clone(),
+            address: entry.address.to_string(),
+            via: entry.via,
+            live: entry.live,
+            link: entry.link,
+            pair: entry.pair,
+            announced: entry.announced.clone(),
+        })
     }
 
     pub fn is_searching(&self) -> bool {

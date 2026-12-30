@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use lumen_link::message::{Button, Command, Remote as Asked, KEYS};
 
 use super::hands::Hands;
+pub use super::hands::FocusProbe;
 use crate::store::{SavedCommand, Settings, Store};
 
 /// The desktop's permission is given back once no phone used it for this long.

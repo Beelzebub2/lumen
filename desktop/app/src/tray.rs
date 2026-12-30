@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, LoadImageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, HICON,
-    IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON, WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, SM_CXSMICON, SM_CYSMICON, WINDOW_EX_STYLE, WM_APP, WM_CLIPBOARDUPDATE, WM_CONTEXTMENU, WM_WTSSESSION_CHANGE, WNDCLASSW,
     WS_OVERLAPPED,
 };
 
@@ -42,6 +42,7 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 pub struct Tray {
     window: HWND,
+    hicon: HICON,
     tip: String,
 }
 
@@ -56,7 +57,7 @@ impl Tray {
             RegisterClassW(&class);
             let title = HSTRING::from(crate::instance::name());
             let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("LumenTray"), &title, WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
-            let tray = Tray { window, tip: "PhoneDeskSync".into() };
+            let tray = Tray { window, hicon: icon(), tip: "PhoneDeskSync".into() };
             tray.add_icon();
             if let Err(error) = AddClipboardFormatListener(window) {
                 log::warn!("PhoneDeskSync will not see clipboard changes: {error}");
@@ -76,7 +77,8 @@ impl Tray {
     pub fn set_tip(&mut self, tip: &str) {
         if tip != self.tip {
             self.tip = tip.to_string();
-            let data = self.data();
+            let mut data = self.data();
+            data.uFlags = NIF_TIP | NIF_SHOWTIP;
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
             }
@@ -90,7 +92,7 @@ impl Tray {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: CALLBACK,
-            hIcon: icon(),
+            hIcon: self.hicon,
             ..Default::default()
         };
         for (slot, unit) in data.szTip.iter_mut().zip(self.tip.encode_utf16().take(127)) {
@@ -130,7 +132,7 @@ fn icon() -> HICON {
         let instance: Option<HINSTANCE> = GetModuleHandleW(None).ok().map(Into::into);
         let size = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
         // Resource 1: the application icon build.rs embeds.
-        match LoadImageW(instance, PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, size.0, size.1, LR_DEFAULTCOLOR) {
+        match LoadImageW(instance, PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, size.0, size.1, LR_DEFAULTCOLOR | LR_SHARED) {
             Ok(handle) => HICON(handle.0),
             Err(_) => HICON::default(),
         }

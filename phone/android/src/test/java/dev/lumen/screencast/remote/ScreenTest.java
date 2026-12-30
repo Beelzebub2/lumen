@@ -382,4 +382,32 @@ public class ScreenTest {
         assertTrue(Math.abs(pinched.left() - beforeLeft) < 60f);
         assertTrue(Math.abs(pinched.top() - beforeTop) < 40f);
     }
+
+    @Test
+    public void trackpadSmoothsJitterAndUsesPrecisionAtLowSpeed() {
+        List<String> events = new ArrayList<>();
+        float[] slowMoved = new float[2];
+        TrackpadGestures slow = newTrackpad(events, slowMoved, new float[2]);
+        slow.down(0, 0, 0);
+        slow.move(10, 0, 0, 100);
+        slow.move(11, 0, 0, 150);
+        slow.up(200);
+        // 1 dp in 50 ms = 20 dp/s -> 0.85x precision curve (less than 1.0 + residual past slop).
+        float expectedSlow = (10f - 8f) * 0.85f + 1f * 0.85f;
+        assertEquals(expectedSlow, slowMoved[0], 0.05f);
+
+        events.clear();
+        float[] smoothMoved = new float[2];
+        TrackpadGestures smooth = newTrackpad(events, smoothMoved, new float[2]);
+        smooth.down(0, 0, 0);
+        smooth.move(12, 0, 0, 16);
+        smooth.move(14, 0, 0, 32);
+        float beforeSpike = smoothMoved[0];
+        // A single short-dt quantization burst (1 ms -> clamped to 4 ms) should be damped by EMA instead of jumping to max 3.5x.
+        smooth.move(18, 0, 0, 33);
+        float spikeDelta = smoothMoved[0] - beforeSpike;
+        assertTrue("expected EMA-smoothed delta < 12, got " + spikeDelta, spikeDelta < 12f);
+        assertTrue("expected smooth delta > 4, got " + spikeDelta, spikeDelta > 4f);
+        smooth.up(60);
+    }
 }

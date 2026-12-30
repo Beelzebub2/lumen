@@ -469,7 +469,7 @@ impl Looking {
             let tell = |news| match news {
                 News::Waits => println!("screen: the PC asks its person"),
                 News::Welcome(screens) => println!("screen: {screens:?}"),
-                News::Shows(id) => println!("screen: shows {id}"),
+                News::Shows(id, _) => println!("screen: shows {id}"),
                 News::Live => println!("screen: live"),
                 News::Picture(data, whole) => {
                     (pictures, bytes) = (pictures + 1, bytes + data.len());

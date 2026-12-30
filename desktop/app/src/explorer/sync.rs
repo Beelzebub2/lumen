@@ -1711,11 +1711,11 @@ async fn upload_one(context: &PhoneContext, path: PathBuf) {
     let Some(parent) = path.parent() else { return };
     let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
     let Some(door) = (context.doors)(&context.phone_id) else {
-        log::debug!("Explorer reconcile skipped: phone data door unavailable");
+        log::debug!("Explorer upload skipped: phone data door unavailable");
         return;
     };
     if !context.spec.lock().unwrap().storage {
-        log::debug!("Explorer reconcile skipped: storage permission off");
+        log::debug!("Explorer upload skipped: storage permission off");
         return;
     }
 

@@ -27,6 +27,10 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 const CONNECTS_WITHIN: Duration = Duration::from_secs(20);
 /// More screens than anybody has.
 const MOST_SCREENS: usize = 16;
+/// Minimum interval between PLI keyframe requests so packet bursts do not storm the encoder.
+const KEYFRAME_MIN_GAP: Duration = Duration::from_millis(350);
+/// Grace period keeping a live WebRTC session alive across transient `/link` reconnects.
+const LIVE_LINK_GRACE: Duration = Duration::from_secs(30);
 
 /// Where the PC is.
 pub enum Where {
@@ -58,8 +62,8 @@ pub enum News {
     Waits,
     /// It has these screens.
     Welcome(Vec<Screen>),
-    /// It shows this one from now on.
-    Shows(String),
+    /// It shows this one from now on, with an optional normalized cursor position from the PC.
+    Shows(String, Option<[f32; 2]>),
     /// Pictures come, and touches arrive.
     Live,
     /// A picture (H.264, Annex B), and whether none before it were lost.
@@ -86,6 +90,8 @@ pub async fn look(
     let mut by = Some(Instant::now() + ANSWERS_WITHIN);
     let mut live = false;
     let mut unlinked_since: Option<Instant> = None;
+    let mut last_keyframe: Option<Instant> = None;
+    let mut pending_ask: Option<Ask> = None;
     let mut check = tokio::time::interval(Duration::from_millis(500));
     loop {
         let mut wake = Instant::now() + Duration::from_secs(1);
@@ -133,7 +139,7 @@ pub async fn look(
                     (Some("welcome"), None) => {
                         tell(News::Welcome(screens(&message["screens"])));
                         if let Some(screen) = message["screen"].as_str() {
-                            tell(News::Shows(screen.into()));
+                            tell(News::Shows(screen.into(), None));
                         }
                         let place = match &place {
                             Where::Here(addresses) => Place::Here(addresses),
@@ -160,19 +166,36 @@ pub async fn look(
                         }
                     }
                     (Some("ice"), Some(peer)) => peer.add_candidate(&message),
-                    (Some("screen"), _) => tell(News::Shows(message["id"].as_str().unwrap_or_default().into())),
+                    (Some("screen"), _) => tell(News::Shows(message["id"].as_str().unwrap_or_default().into(), cursor(&message["cursor"]))),
                     (Some("bye"), _) => return message["reason"].as_str().unwrap_or("error").into(),
                     _ => {}
                 }
             }
-            ask = asks.recv() => match (ask, &mut peer) {
+            ask = next_ask(&mut pending_ask, &mut asks) => match (ask, &mut peer) {
                 (None, _) => {
                     say(json!({ "type": "bye" }));
                     return "bye".into();
                 }
-                (Some(Ask::Touch(what)), Some(peer)) => peer.send_control(&json!(Message::Remote(what))),
-                (Some(Ask::Show(id)), Some(_)) => say(json!({ "type": "screen", "id": id })),
-                (Some(Ask::Keyframe), Some(peer)) => peer.ask_for_keyframe(),
+                (Some(mut first), Some(peer)) => {
+                    while let Some(next) = if is_coalescible(&first) { asks.try_recv().ok() } else { None } {
+                        if let Some(other) = coalesce_ask(&mut first, next) {
+                            pending_ask = Some(other);
+                            break;
+                        }
+                    }
+                    match first {
+                        Ask::Touch(what) => {
+                            let droppable = matches!(what, Remote::At { .. } | Remote::Move { .. });
+                            peer.send_control_droppable(&json!(Message::Remote(what)), droppable);
+                        }
+                        Ask::Show(id) => say(json!({ "type": "screen", "id": id })),
+                        Ask::Keyframe => {
+                            if keyframe_allowed(&mut last_keyframe, Instant::now()) {
+                                peer.ask_for_keyframe();
+                            }
+                        }
+                    }
+                }
                 _ => {}
             },
             _ = check.tick() => {
@@ -184,7 +207,7 @@ pub async fn look(
                     false
                 } else if live {
                     // Grace period lets a live WebRTC session survive brief WebSocket reconnects.
-                    unlinked_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(8)
+                    unlinked_since.get_or_insert_with(Instant::now).elapsed() >= LIVE_LINK_GRACE
                 } else {
                     true
                 };
@@ -200,6 +223,56 @@ pub async fn look(
             }
         }
     }
+}
+
+fn cursor(value: &Value) -> Option<[f32; 2]> {
+    let arr = value.as_array()?;
+    if arr.len() < 2 {
+        return None;
+    }
+    let x = arr[0].as_f64()? as f32;
+    let y = arr[1].as_f64()? as f32;
+    (x.is_finite() && y.is_finite() && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some([x, y])
+}
+
+async fn next_ask(pending: &mut Option<Ask>, asks: &mut UnboundedReceiver<Ask>) -> Option<Ask> {
+    if let Some(ask) = pending.take() {
+        Some(ask)
+    } else {
+        asks.recv().await
+    }
+}
+
+fn is_coalescible(ask: &Ask) -> bool {
+    matches!(ask, Ask::Touch(Remote::At { .. } | Remote::Move { .. } | Remote::Scroll { .. }))
+}
+
+fn coalesce_ask(current: &mut Ask, next: Ask) -> Option<Ask> {
+    match (&mut *current, next) {
+        (Ask::Touch(at @ Remote::At { .. }), Ask::Touch(next @ Remote::At { .. })) => {
+            *at = next;
+            None
+        }
+        (Ask::Touch(Remote::Move { dx, dy }), Ask::Touch(Remote::Move { dx: nx, dy: ny })) => {
+            *dx += nx;
+            *dy += ny;
+            None
+        }
+        (Ask::Touch(Remote::Scroll { dx, dy }), Ask::Touch(Remote::Scroll { dx: nx, dy: ny })) => {
+            *dx += nx;
+            *dy += ny;
+            None
+        }
+        (_, other) => Some(other),
+    }
+}
+
+fn keyframe_allowed(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|at| now.saturating_duration_since(at) < KEYFRAME_MIN_GAP) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 fn screens(list: &Value) -> Vec<Screen> {
@@ -270,5 +343,28 @@ mod tests {
         let (_pc, said) = unbounded_channel();
         let (_asks, asked) = unbounded_channel();
         assert_eq!(look(here(), None, |_| {}, said, asked, || false, |_| {}).await, "lost");
+    }
+
+    #[test]
+    fn coalesces_touch_asks_and_throttles_keyframes() {
+        let mut at = Ask::Touch(Remote::At { x: 0.2, y: 0.3 });
+        assert!(coalesce_ask(&mut at, Ask::Touch(Remote::At { x: 0.7, y: 0.8 })).is_none());
+        assert!(matches!(at, Ask::Touch(Remote::At { x, y }) if (x - 0.7).abs() < 1e-6 && (y - 0.8).abs() < 1e-6));
+
+        let mut mv = Ask::Touch(Remote::Move { dx: 2.0, dy: -1.0 });
+        assert!(coalesce_ask(&mut mv, Ask::Touch(Remote::Move { dx: 3.0, dy: 4.0 })).is_none());
+        assert!(matches!(mv, Ask::Touch(Remote::Move { dx, dy }) if (dx - 5.0).abs() < 1e-6 && (dy - 3.0).abs() < 1e-6));
+
+        let mut scroll = Ask::Touch(Remote::Scroll { dx: 1.0, dy: 2.0 });
+        assert!(coalesce_ask(&mut scroll, Ask::Touch(Remote::Scroll { dx: -0.5, dy: 0.5 })).is_none());
+        assert!(matches!(scroll, Ask::Touch(Remote::Scroll { dx, dy }) if (dx - 0.5).abs() < 1e-6 && (dy - 2.5).abs() < 1e-6));
+
+        assert!(coalesce_ask(&mut mv, Ask::Keyframe).is_some());
+
+        let mut last = None;
+        let t0 = Instant::now();
+        assert!(keyframe_allowed(&mut last, t0));
+        assert!(!keyframe_allowed(&mut last, t0 + Duration::from_millis(100)));
+        assert!(keyframe_allowed(&mut last, t0 + KEYFRAME_MIN_GAP));
     }
 }

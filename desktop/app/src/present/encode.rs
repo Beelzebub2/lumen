@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, Result, GUID};
-use windows::Win32::Foundation::{E_FAIL, RECT};
+use windows::core::{implement, Interface, Ref, Result, GUID};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D, ID3D11VideoContext1, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorOutputView, D3D11_BIND_RENDER_TARGET, D3D11_BIND_VIDEO_ENCODER, D3D11_TEX2D_VPIV,
@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
-    D3D11_VIDEO_USAGE_OPTIMAL_QUALITY, D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
+    D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT_NV12,
@@ -26,9 +26,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_LowDelayVBR, eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_High,
-    eAVEncH264VProfile_Main, ICodecAPI, IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType,
-    IMFSample, IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    eAVEncH264VProfile_Main, ICodecAPI, IMFActivate, IMFAsyncCallback, IMFAsyncCallback_Impl, IMFAsyncResult,
+    IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown,
+    IMFTransform, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, METransformHaveOutput, METransformNeedInput, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncH264CABACEnable,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame,
@@ -46,8 +47,8 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use super::limits::Quality;
 use crate::gfx::Gpu;
 
-/// Converted pictures waiting for the encoder; the mailbox tracks which ring indices are free.
-pub const RING: usize = 6;
+/// Converted pictures waiting for the encoder; 4 keeps 1 held + 2 in flight + 1 converting.
+pub const RING: usize = 4;
 
 /// Single-slot latest-frame mailbox sharing the converter's ring textures safely between capture and encoder.
 #[derive(Clone)]
@@ -58,11 +59,23 @@ struct Slot {
     latest: Option<Input>,
     keyframe: bool,
     stop: bool,
+    mft_events: VecDeque<u32>,
+    mft_error: bool,
 }
 
 impl Mailbox {
     pub fn new(count: usize) -> Mailbox {
-        Mailbox(Arc::new((Mutex::new(Slot { free: (0..count).collect(), latest: None, keyframe: true, stop: false }), Condvar::new())))
+        Mailbox(Arc::new((
+            Mutex::new(Slot {
+                free: (0..count).collect(),
+                latest: None,
+                keyframe: true,
+                stop: false,
+                mft_events: VecDeque::new(),
+                mft_error: false,
+            }),
+            Condvar::new(),
+        )))
     }
 
     /// Takes a free ring texture index (or steals the unencoded `latest` frame if all others are in flight).
@@ -92,21 +105,110 @@ impl Mailbox {
         self.0 .1.notify_one();
     }
 
+    pub fn push_mft_event(&self, kind: u32) {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.mft_events.push_back(kind);
+        self.0 .1.notify_one();
+    }
+
+    pub fn mark_mft_error(&self) {
+        let mut slot = self.0 .0.lock().unwrap();
+        slot.mft_error = true;
+        self.0 .1.notify_one();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0 .0.lock().unwrap().stop
+    }
+
     pub fn stop(&self) {
         let mut slot = self.0 .0.lock().unwrap();
         slot.stop = true;
         self.0 .1.notify_all();
     }
 
-    fn take_work(&self, wait: Duration, allow_input: bool) -> (Option<Input>, bool, bool) {
+    fn take_work(&self, wait: Option<Duration>, allow_input: bool) -> (Option<Input>, bool, bool, Vec<u32>, bool) {
         let mut slot = self.0 .0.lock().unwrap();
-        if !slot.stop && !slot.keyframe && !(allow_input && slot.latest.is_some()) && !wait.is_zero() {
-            slot = self.0 .1.wait_timeout(slot, wait).unwrap().0;
+        let ready = |slot: &Slot| {
+            slot.stop || slot.mft_error || !slot.mft_events.is_empty() || slot.keyframe || (allow_input && slot.latest.is_some())
+        };
+        if !ready(&slot) {
+            match wait {
+                None => slot = self.0 .1.wait(slot).unwrap(),
+                Some(duration) if !duration.is_zero() => slot = self.0 .1.wait_timeout(slot, duration).unwrap().0,
+                Some(_) => {}
+            }
         }
         let input = if allow_input { slot.latest.take() } else { None };
         let keyframe = std::mem::take(&mut slot.keyframe);
-        (input, keyframe, slot.stop)
+        let events: Vec<u32> = slot.mft_events.drain(..).collect();
+        (input, keyframe, slot.stop, events, slot.mft_error)
     }
+
+    fn has_latest(&self) -> bool {
+        self.0 .0.lock().unwrap().latest.is_some()
+    }
+}
+
+/// Bridges async Media Foundation `BeginGetEvent` callbacks onto the encoder's `Mailbox` with zero polling.
+#[implement(IMFAsyncCallback)]
+struct EventWake {
+    events: IMFMediaEventGenerator,
+    mailbox: Mailbox,
+    self_weak: Mutex<windows::core::Weak<IMFAsyncCallback>>,
+}
+
+unsafe impl Send for EventWake {}
+unsafe impl Sync for EventWake {}
+
+impl IMFAsyncCallback_Impl for EventWake_Impl {
+    fn GetParameters(&self, _pdwflags: *mut u32, _pdwqueue: *mut u32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Invoke(&self, pasyncresult: Ref<IMFAsyncResult>) -> Result<()> {
+        let Ok(result) = pasyncresult.ok() else {
+            return Ok(());
+        };
+        match unsafe { self.events.EndGetEvent(result) } {
+            Ok(event) => {
+                if let Ok(kind) = unsafe { event.GetType() } {
+                    self.mailbox.push_mft_event(kind);
+                }
+                if !self.mailbox.is_stopped() {
+                    if let Some(cb) = self.self_weak.lock().unwrap().upgrade() {
+                        if let Err(error) = unsafe { self.events.BeginGetEvent(&cb, None) } {
+                            if !self.mailbox.is_stopped() {
+                                log::warn!("Encoder BeginGetEvent stopped: {error}");
+                                self.mailbox.mark_mft_error();
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                if !self.mailbox.is_stopped() {
+                    log::warn!("Encoder EndGetEvent stopped: {error}");
+                    self.mailbox.mark_mft_error();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn arm_async_events(events: &IMFMediaEventGenerator, mailbox: &Mailbox) -> Result<()> {
+    let cb: IMFAsyncCallback = EventWake {
+        events: events.clone(),
+        mailbox: mailbox.clone(),
+        self_weak: Mutex::new(windows::core::Weak::new()),
+    }
+    .into();
+    if let Ok(weak) = cb.downgrade() {
+        let impl_ref = unsafe { windows::core::AsImpl::as_impl(&cb) };
+        *impl_ref.self_weak.lock().unwrap() = weak;
+    }
+    unsafe { events.BeginGetEvent(&cb, None) }
 }
 
 /// Converts captured BGRA pictures into a ring of NV12 textures for the encoder, scaled to fit.
@@ -141,7 +243,7 @@ impl Converter {
                 OutputFrameRate: rate,
                 OutputWidth: self.size.0,
                 OutputHeight: self.size.1,
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             unsafe {
                 let enumerator = self.gpu.video_device.CreateVideoProcessorEnumerator(&desc)?;
@@ -252,7 +354,7 @@ pub struct Input {
 
 /// One encoded picture, as Annex B (start codes before each NAL unit).
 pub struct Output {
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
     pub time: Duration,
     pub keyframe: bool,
 }
@@ -264,6 +366,7 @@ pub struct Encoder {
     events: Option<IMFMediaEventGenerator>,
     _manager: IMFDXGIDeviceManager,
     provides_samples: bool,
+    output_sample: Option<(IMFSample, IMFMediaBuffer)>,
     output_size: u32,
     /// SPS and PPS, put before key frames that come without them.
     header: Vec<u8>,
@@ -364,13 +467,23 @@ impl Encoder {
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
         let events = if asynchronous { Some(transform.cast::<IMFMediaEventGenerator>()?) } else { None };
+        let output_size = info.cbSize.max(1 << 20);
+        let output_sample = if provides_samples {
+            None
+        } else {
+            let sample = MFCreateSample()?;
+            let buffer = MFCreateMemoryBuffer(output_size)?;
+            sample.AddBuffer(&buffer)?;
+            Some((sample, buffer))
+        };
         Ok(Encoder {
             transform,
             codec,
             events,
             _manager: manager,
             provides_samples,
-            output_size: info.cbSize.max(1 << 20),
+            output_sample,
+            output_size,
             header,
             fps,
             bitrate,
@@ -410,6 +523,10 @@ impl Encoder {
         bitrate: impl Fn() -> u32,
         mut output: impl FnMut(Output),
     ) {
+        let async_armed = self
+            .events
+            .as_ref()
+            .is_some_and(|events| arm_async_events(events, &mailbox).is_ok());
         let mut wanted = 0usize;
         let mut in_flight: VecDeque<usize> = VecDeque::new();
         let mut last_kept: Option<usize> = None;
@@ -417,28 +534,30 @@ impl Encoder {
         let mut pending_keyframe = false;
         let start = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            // The graphics card's encoders say when they want a picture and when one is ready.
-            if let Some(events) = self.events.clone() {
-                loop {
-                    match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-                        Ok(event) => match unsafe { event.GetType() } {
-                            Ok(kind) if kind == METransformNeedInput.0 as u32 => wanted += 1,
-                            Ok(kind) if kind == METransformHaveOutput.0 as u32 => {
-                                if let Some(encoded) = self.take_output() {
-                                    if let Some(done) = in_flight.pop_front() {
-                                        if let Some(prev) = last_kept.replace(done) {
-                                            mailbox.recycle(prev);
+            if !async_armed {
+                // Fallback polling path only if an exotic driver refused BeginGetEvent.
+                if let Some(events) = self.events.clone() {
+                    loop {
+                        match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                            Ok(event) => match unsafe { event.GetType() } {
+                                Ok(kind) if kind == METransformNeedInput.0 as u32 => wanted += 1,
+                                Ok(kind) if kind == METransformHaveOutput.0 as u32 => {
+                                    if let Some(encoded) = self.take_output() {
+                                        if let Some(done) = in_flight.pop_front() {
+                                            if let Some(prev) = last_kept.replace(done) {
+                                                mailbox.recycle(prev);
+                                            }
                                         }
+                                        output(encoded);
                                     }
-                                    output(encoded);
                                 }
+                                _ => {}
+                            },
+                            Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                            Err(error) => {
+                                log::warn!("The encoder stopped: {error}");
+                                return;
                             }
-                            _ => {}
-                        },
-                        Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => break,
-                        Err(error) => {
-                            log::warn!("The encoder stopped: {error}");
-                            return;
                         }
                     }
                 }
@@ -446,25 +565,53 @@ impl Encoder {
             let can_feed = self.events.is_none() || wanted > 0;
             let now = Instant::now();
             let pacing_wait = last_encoded.map_or(Duration::ZERO, |at| (at + every).saturating_duration_since(now));
-            let wait = if !can_feed {
-                Duration::from_millis(1)
-            } else if !in_flight.is_empty() {
-                Duration::from_millis(1)
+            let wait = if async_armed {
+                if can_feed && !pacing_wait.is_zero() && mailbox.has_latest() {
+                    Some(pacing_wait)
+                } else {
+                    None
+                }
+            } else if !can_feed || !in_flight.is_empty() {
+                Some(Duration::from_millis(2))
             } else if !pacing_wait.is_zero() {
-                pacing_wait
+                Some(pacing_wait)
             } else {
-                Duration::from_millis(200)
+                Some(Duration::from_millis(200))
             };
             let allow_input = can_feed && pacing_wait.is_zero();
-            let (input, want_kf, stopped) = mailbox.take_work(wait, allow_input);
+            let (input, want_kf, stopped, mft_events, mft_error) = mailbox.take_work(wait, allow_input);
             if stopped || stop.load(Ordering::Relaxed) {
                 break;
+            }
+            if mft_error {
+                log::warn!("The encoder event stream stopped");
+                break;
+            }
+            for kind in mft_events {
+                if kind == METransformNeedInput.0 as u32 {
+                    wanted += 1;
+                } else if kind == METransformHaveOutput.0 as u32 {
+                    if let Some(encoded) = self.take_output() {
+                        if let Some(done) = in_flight.pop_front() {
+                            if let Some(prev) = last_kept.replace(done) {
+                                mailbox.recycle(prev);
+                            }
+                        }
+                        output(encoded);
+                    }
+                }
             }
             if want_kf {
                 pending_keyframe = true;
             }
+            let can_feed = self.events.is_none() || wanted > 0;
             let input = match input {
-                Some(input) => input,
+                Some(input) if can_feed => input,
+                Some(input) => {
+                    // An MFT event woke us before pacing expired; put the frame back without dropping it.
+                    mailbox.publish(input);
+                    continue;
+                }
                 None if pending_keyframe && can_feed && in_flight.is_empty() => {
                     if let Some(kept) = last_kept {
                         // Repeat the last held frame as an IDR without stealing it from `last_kept`.
@@ -528,6 +675,11 @@ impl Encoder {
         }
         unsafe {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if async_armed {
+                if let Ok(shutdown) = self.transform.cast::<IMFShutdown>() {
+                    let _ = shutdown.Shutdown();
+                }
+            }
         }
     }
 
@@ -536,9 +688,16 @@ impl Encoder {
             let sample = if self.provides_samples {
                 None
             } else {
-                let sample = MFCreateSample().ok()?;
-                sample.AddBuffer(&MFCreateMemoryBuffer(self.output_size).ok()?).ok()?;
-                Some(sample)
+                if let Some((sample, buffer)) = &self.output_sample {
+                    let _ = buffer.SetCurrentLength(0);
+                    Some(sample.clone())
+                } else {
+                    let sample = MFCreateSample().ok()?;
+                    let buffer = MFCreateMemoryBuffer(self.output_size).ok()?;
+                    sample.AddBuffer(&buffer).ok()?;
+                    self.output_sample = Some((sample.clone(), buffer));
+                    Some(sample)
+                }
             };
             let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
                 dwStreamID: 0,
@@ -570,14 +729,17 @@ impl Encoder {
             let mut pointer = std::ptr::null_mut();
             let mut length = 0u32;
             buffer.Lock(&mut pointer, None, Some(&mut length)).ok()?;
-            let mut data = std::slice::from_raw_parts(pointer, length as usize).to_vec();
+            let raw = std::slice::from_raw_parts(pointer, length as usize);
+            let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 || has_nal(raw, 5);
+            let data: Arc<[u8]> = if keyframe && !has_nal(raw, 7) && !self.header.is_empty() {
+                let mut whole = Vec::with_capacity(self.header.len() + raw.len());
+                whole.extend_from_slice(&self.header);
+                whole.extend_from_slice(raw);
+                Arc::from(whole)
+            } else {
+                Arc::from(raw)
+            };
             let _ = buffer.Unlock();
-            let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 || has_nal(&data, 5);
-            if keyframe && !has_nal(&data, 7) && !self.header.is_empty() {
-                let mut whole = self.header.clone();
-                whole.extend_from_slice(&data);
-                data = whole;
-            }
             Some(Output { data, time, keyframe })
         }
     }
@@ -722,15 +884,40 @@ mod tests {
         mb.publish(Input { index: b, time: Duration::from_millis(2) });
         // `a` was recycled when `b` superseded it.
         assert_eq!(mb.take_free(), Some(a));
-        let (input, kf, stopped) = mb.take_work(Duration::ZERO, true);
+        let (input, kf, stopped, _, _) = mb.take_work(Some(Duration::ZERO), true);
         assert_eq!(input.unwrap().index, b);
         assert!(kf && !stopped);
         mb.recycle(a);
         mb.recycle(b);
         mb.request_keyframe();
-        let (_, kf, _) = mb.take_work(Duration::ZERO, true);
+        let (_, kf, _, _, _) = mb.take_work(Some(Duration::ZERO), true);
         assert!(kf);
         mb.stop();
-        assert!(mb.take_work(Duration::ZERO, true).2);
+        assert!(mb.take_work(Some(Duration::ZERO), true).2);
+    }
+
+    #[test]
+    fn mailbox_wakes_on_mft_event_and_error() {
+        let mb = Mailbox::new(2);
+        // Drain the initial keyframe request so take_work blocks until an event arrives.
+        let (_, kf, _, _, _) = mb.take_work(Some(Duration::ZERO), true);
+        assert!(kf);
+        let sender = mb.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            sender.push_mft_event(42);
+        });
+        let (_, _, stopped, events, err) = mb.take_work(None, true);
+        t.join().unwrap();
+        assert!(!stopped && !err && events == [42]);
+
+        let sender = mb.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            sender.mark_mft_error();
+        });
+        let (_, _, stopped, events, err) = mb.take_work(None, true);
+        t.join().unwrap();
+        assert!(!stopped && err && events.is_empty());
     }
 }

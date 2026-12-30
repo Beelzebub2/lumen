@@ -29,6 +29,11 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
     private int pictureHeight;
     /** How much the keyboard covers from below. */
     private int covered;
+    private int layWidth = -1;
+    private int layHeight = -1;
+    private float layLeft = Float.NaN;
+    private float layTop = Float.NaN;
+    private float layFactor = Float.NaN;
 
     ScreenView(Context context, PcKeys keys) {
         super(context);
@@ -48,16 +53,28 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         fit();
     }
 
-    /** The active PC screen and its native size; switching screens resets the tracked pointer to centre. */
-    void screen(String id, int width, int height) {
+    /** The active PC screen and its native size; syncs pointer to reported PC cursor or centre on screen switch. */
+    void screen(String id, int width, int height, float cursorX, float cursorY) {
         if (width > 0 && height > 0) {
             deskWidth = width;
             deskHeight = height;
         }
+        boolean hasCursor = !Float.isNaN(cursorX) && !Float.isNaN(cursorY)
+            && cursorX >= 0f && cursorX <= 1f && cursorY >= 0f && cursorY <= 1f;
         if (id != null && !id.isEmpty() && !id.equals(screenId)) {
             screenId = id;
-            fingers.resetPointer();
+            if (hasCursor) {
+                fingers.syncPointer(cursorX, cursorY);
+            } else {
+                fingers.resetPointer();
+            }
+        } else if (hasCursor) {
+            fingers.syncPointer(cursorX, cursorY);
         }
+    }
+
+    void clearPendingMotion() {
+        fingers.clearPending();
     }
 
     private float visibleHeight() {
@@ -113,16 +130,33 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         if (!zoom.known()) return;
         int width = Math.max(1, Math.round(zoom.width()));
         int height = Math.max(1, Math.round(zoom.height()));
-        LayoutParams place = (LayoutParams) picture.getLayoutParams();
-        if (place.width != width || place.height != height) {
+        float left = zoom.left();
+        float top = zoom.top();
+        float factor = zoom.factor();
+        if (width == layWidth && height == layHeight && left == layLeft && top == layTop && factor == layFactor) {
+            return;
+        }
+        if (width != layWidth || height != layHeight) {
+            LayoutParams place = (LayoutParams) picture.getLayoutParams();
             place.width = width;
             place.height = height;
             picture.setLayoutParams(place);
+            layWidth = width;
+            layHeight = height;
         }
-        picture.setTranslationX(zoom.left());
-        picture.setTranslationY(zoom.top());
-        picture.setScaleX(zoom.factor());
-        picture.setScaleY(zoom.factor());
+        if (left != layLeft) {
+            picture.setTranslationX(left);
+            layLeft = left;
+        }
+        if (top != layTop) {
+            picture.setTranslationY(top);
+            layTop = top;
+        }
+        if (factor != layFactor) {
+            picture.setScaleX(factor);
+            picture.setScaleY(factor);
+            layFactor = factor;
+        }
         fingers.touch.setNotch(PIXELS_A_NOTCH * zoom.scale() / getResources().getDisplayMetrics().density);
     }
 
@@ -146,7 +180,7 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
 
         private final float density = getResources().getDisplayMetrics().density;
         private final TouchGestures touch = new TouchGestures(this, 8);
-        private final TrackpadGestures pad = new TrackpadGestures(this, 8);
+        private final TrackpadGestures pad = new TrackpadGestures(this, 4);
         private final PcKeys keys;
         private boolean trackpad;
         private final Runnable rest = () -> {
@@ -182,6 +216,20 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
         void resetPointer() {
             lastX = 0.5f;
             lastY = 0.5f;
+            clearPending();
+        }
+
+        void syncPointer(float x, float y) {
+            lastX = x;
+            lastY = y;
+            clearPending();
+        }
+
+        void clearPending() {
+            stopFling();
+            moved = false;
+            moveX = moveY = 0;
+            scrollX = scrollY = 0;
         }
 
         void setTrackpad(boolean on) {
@@ -432,8 +480,13 @@ final class ScreenView extends FrameLayout implements SurfaceHolder.Callback {
             // The pointer is where it scrolls before the wheel turns.
             if (moved) flush();
             long now = SystemClock.uptimeMillis();
-            float dt = Math.max(0.008f, Math.min(0.080f, (now - lastScrollMs) / 1000f));
+            long gap = now - lastScrollMs;
+            float dt = Math.max(0.008f, Math.min(0.080f, gap / 1000f));
             lastScrollMs = now;
+            if (gap > 120) {
+                flingVx = 0;
+                flingVy = 0;
+            }
             flingVx = flingVx * 0.45f + (dx / dt) * 0.55f;
             flingVy = flingVy * 0.45f + (dy / dt) * 0.55f;
             scrollX += dx;

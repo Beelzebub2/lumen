@@ -87,7 +87,14 @@ impl Capture {
         let state = Mutex::new((picture, size, Agile(device)));
         let frame_token = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pool, _| {
             let Some(pool) = pool.as_ref() else { return Ok(()) };
-            let frame = pool.TryGetNextFrame()?;
+            // Drain any queued frames so only the newest frame is converted on high-refresh displays.
+            let mut latest = None;
+            while let Ok(next) = pool.TryGetNextFrame() {
+                if let Some(stale) = latest.replace(next) {
+                    let _ = stale.Close();
+                }
+            }
+            let Some(frame) = latest else { return Ok(()) };
             let content = frame.ContentSize()?;
             let mut state = state.lock().unwrap();
             let (picture, size, device) = &mut *state;
