@@ -49,6 +49,12 @@
     <string name="speaker_ask_title">%1$s wants to play its sound here</string>
     <string name="speaker_ask_text">Tap to use this phone as its speaker.</string>
 
+    <string name="ring_channel_name">Find my phone</string>
+    <string name="ring_channel_description">Shown while a linked PC rings this phone to help you find it</string>
+    <string name="ring_title">Ringing from PhoneDeskSync</string>
+    <string name="ring_text">Tap to stop ringing.</string>
+    <string name="ring_stop">Stop</string>
+
     <string name="clip_from_pc">Copied from %1$s</string>
     <string name="clip_to_pc">Copied to %1$s</string>
 

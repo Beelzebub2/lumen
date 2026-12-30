@@ -93,7 +93,7 @@ pub enum Message {
     },
     /// From the PC: open what the notification is about, on the phone.
     Open { key: String },
-    /// From the PC: ring the phone at full volume to find it, or stop.
+    /// PC starts or stops ringing the phone at full volume to find it; phone reports when ringing starts or stops.
     Ring { on: bool },
     /// The phone as the PC's speaker. From the PC: its sound follows (`on`), or has stopped. From the phone: it
     /// asks for the PC's sound, or wants no more of it. The phone answers an `on` it can't follow with an off.

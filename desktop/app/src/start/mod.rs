@@ -18,7 +18,7 @@ use crate::discovery;
 use crate::store::{SavedPhone, Settings};
 use crate::sync::link::{PhoneLink, State as LinkState};
 use crate::scene::looks;
-use message::{Act, Phone, Picture, Recent, Screen, Speaker, State};
+use message::{Act, Phone, Picture, Recent, Ring, Screen, Speaker, State};
 
 /// How the panel is doing, for Lumen's settings.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -116,6 +116,11 @@ fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Re
         (true, false) => Screen::Ready,
         _ => Screen::Off,
     };
+    let ring = match linked {
+        Some(link) if link.ringing => Ring::Ringing,
+        Some(link) if link.can(features::RING) => Ring::Ready,
+        _ => Ring::Unable,
+    };
     let speaker = match linked {
         Some(link) if link.speaker => Speaker::Playing,
         Some(link) if link.can(features::SPEAKER) => Speaker::Ready,
@@ -130,7 +135,7 @@ fn phone(facts: &Facts, id: &str, saved: &SavedPhone, live: bool, recent: Vec<Re
         charging: status.is_some_and(|status| status.charging),
         picture: picture(saved, name, here, wallpaper),
         screen,
-        ring: linked.is_some_and(|link| link.can(features::RING)),
+        ring,
         speaker,
         recent,
     }
@@ -177,7 +182,7 @@ mod tests {
     fn link(state: LinkState, can: &[&str], speaker: bool) -> PhoneLink {
         let hello = Hello { name: "Rui's phone".into(), features: can.iter().map(|feature| feature.to_string()).collect(), ..Hello::default() };
         let status = PhoneStatus { battery: Some(54), charging: true, dnd: false, ..PhoneStatus::default() };
-        PhoneLink { state, remote: false, limited: false, trouble: None, hello: Some(hello), status: Some(status), speaker }
+        PhoneLink { state, remote: false, limited: false, trouble: None, hello: Some(hello), status: Some(status), speaker, ringing: false }
     }
 
     fn shared(id: &str, live: bool) -> discovery::Phone {
@@ -208,16 +213,16 @@ mod tests {
             state(&Facts { settings: &settings, links: &links, found, open }, |_| Vec::new(), |id| (id == "a").then(|| "/9j/".into())).phones.remove(0)
         };
         let ready = of(link(LinkState::Linked, &[features::RING, features::SPEAKER], false), &[shared("a", true)], &HashSet::new());
-        assert_eq!((ready.screen, ready.ring, ready.speaker, ready.battery), (Screen::Ready, true, Speaker::Ready, Some(54)));
-        let busy = of(link(LinkState::Linked, &[features::SPEAKER], true), &[shared("a", true)], &open);
-        assert_eq!((busy.screen, busy.ring, busy.speaker), (Screen::Open, false, Speaker::Playing));
+        assert_eq!((ready.screen, ready.ring, ready.speaker, ready.battery), (Screen::Ready, Ring::Ready, Speaker::Ready, Some(54)));
+        let busy = of(PhoneLink { ringing: true, ..link(LinkState::Linked, &[features::RING, features::SPEAKER], true) }, &[shared("a", true)], &open);
+        assert_eq!((busy.screen, busy.ring, busy.speaker), (Screen::Open, Ring::Ringing, Speaker::Playing));
         // On another network, it can show its screen all the same.
         let far = PhoneLink { remote: true, ..link(LinkState::Linked, &[features::SCREEN], false) };
         let far = of(far, &[shared("a", false)], &HashSet::new());
         assert_eq!((far.screen, far.status.as_str(), far.here), (Screen::Ready, "Linked remotely", true));
         // What a phone last said does not count once it is away.
         let away = of(link(LinkState::Waiting, &[features::RING, features::SPEAKER], true), &[], &HashSet::new());
-        assert_eq!((away.screen, away.ring, away.speaker, away.battery, away.here), (Screen::Off, false, Speaker::Unable, None, false));
+        assert_eq!((away.screen, away.ring, away.speaker, away.battery, away.here), (Screen::Off, Ring::Unable, Speaker::Unable, None, false));
         assert_ne!(ready.picture.colors, away.picture.colors);
         assert!(ready.picture.lit && !away.picture.lit);
         assert_eq!(ready.picture.wallpaper.as_deref(), Some("/9j/"));
@@ -232,5 +237,6 @@ mod tests {
         assert!(!line.contains('\n'));
         assert_eq!(serde_json::from_str::<State>(&line).unwrap(), state);
         assert_eq!(serde_json::from_str::<Act>(r#"{"Speaker":["a",true]}"#).unwrap(), Act::Speaker("a".into(), true));
+        assert_eq!(serde_json::from_str::<Act>(r#"{"Ring":["a",false]}"#).unwrap(), Act::Ring("a".into(), false));
     }
 }

@@ -2293,6 +2293,7 @@ mod tests {
             battery: Some(90),
             storage_used: Some(100),
             storage_total: Some(500),
+            ringing: false,
         };
         explorer.sync(true, vec![PhoneSpec { storage: false, ..spec.clone() }]);
         explorer.sync(true, vec![spec]);

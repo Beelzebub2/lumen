@@ -252,6 +252,7 @@ impl App {
                     battery: status.and_then(|s| s.battery),
                     storage_used: status.and_then(|s| s.storage_used),
                     storage_total: status.and_then(|s| s.storage_total),
+                    ringing: link.is_some_and(|link| link.ringing),
                 }
             })
             .collect();
@@ -292,7 +293,7 @@ impl App {
         let closes = pick.closes();
         match pick {
             Pick::Screen(phone) => self.on_start(event_loop, StartEvent::Act(Act::Screen(phone))),
-            Pick::Ring(phone) => self.on_start(event_loop, StartEvent::Act(Act::Ring(phone))),
+            Pick::Ring(phone, on) => self.on_start(event_loop, StartEvent::Act(Act::Ring(phone, on))),
             Pick::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
             Pick::Note(event) => self.on_toast(event_loop, event),
             Pick::Clear => {
@@ -391,10 +392,8 @@ impl App {
                     self.show_main(event_loop, Some(Tab::Phones));
                 }
             },
-            StartEvent::Act(Act::Ring(phone)) => {
-                if let Some(hub) = &self.hub {
-                    hub.ring(&phone);
-                }
+            StartEvent::Act(Act::Ring(phone, on)) => {
+                self.shared.links.set_ring(&phone, on);
             }
             StartEvent::Act(Act::Speaker(phone, on)) => self.shared.links.set_speaker(&phone, on),
             StartEvent::Act(Act::Notification { phone, key }) => self.user_event(event_loop, UserEvent::Toast(ToastEvent::Open { phone, key })),
@@ -515,10 +514,8 @@ impl App {
                 Request::Open(phone) => self.open_phone(event_loop, &phone),
                 Request::Close => self.close_main(event_loop),
                 Request::Speaker(phone, on) => self.shared.links.set_speaker(&phone, on),
-                Request::Ring(phone) => {
-                    if let Some(hub) = &self.hub {
-                        hub.ring(&phone);
-                    }
+                Request::Ring(phone, on) => {
+                    self.shared.links.set_ring(&phone, on);
                 }
                 Request::Changed => {
                     self.follow_theme();
@@ -818,10 +815,8 @@ impl ApplicationHandler<UserEvent> for App {
                 explorer::ExplorerAction::OpenSettings(_) => {
                     self.show_main(event_loop, Some(Tab::Settings));
                 }
-                explorer::ExplorerAction::Ring(id) => {
-                    if let Some(hub) = &self.hub {
-                        hub.ring(&id);
-                    }
+                explorer::ExplorerAction::Ring(id, on) => {
+                    self.shared.links.set_ring(&id, on);
                 }
                 explorer::ExplorerAction::Refresh(id) => self.shared.explorer.refresh(&id),
                 explorer::ExplorerAction::Reconnect(_) => {

@@ -38,8 +38,8 @@ pub struct Phone {
     pub charging: bool,
     pub picture: Picture,
     pub screen: Screen,
-    /// It can be made to ring.
-    pub ring: bool,
+    /// Whether it can be made to ring, or is ringing now.
+    pub ring: Ring,
     pub speaker: Speaker,
     /// Its notifications, newest first and at most [`RECENT`], with what the privacy settings let them say.
     pub recent: Vec<Recent>,
@@ -63,6 +63,15 @@ pub enum Speaker {
     Unable,
     Ready,
     Playing,
+}
+
+/// Whether the phone can be made to ring, or is ringing now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ring {
+    #[default]
+    Unable,
+    Ready,
+    Ringing,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,7 +110,8 @@ pub struct Picture {
 pub enum Act {
     /// Show the phone's screen.
     Screen(String),
-    Ring(String),
+    /// Ring the phone at full volume to find it, or stop.
+    Ring(String, bool),
     /// Play the PC's sound on the phone, or stop.
     Speaker(String, bool),
     /// Open what a notification is about, on the phone.

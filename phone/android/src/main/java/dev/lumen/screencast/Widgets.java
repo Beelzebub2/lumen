@@ -25,6 +25,7 @@ public final class Widgets {
 
     private static final String STOP_SHARING = "dev.lumen.screencast.STOP_SHARING";
     private static final String STOP_SOUND = "dev.lumen.screencast.STOP_SOUND";
+    static final String STOP_RING = "dev.lumen.screencast.STOP_RING";
 
     private static final List<Kind> KINDS = List.of(new Pc(), new Share(), new Sound());
 
@@ -222,6 +223,7 @@ public final class Widgets {
         public void onReceive(Context context, Intent intent) {
             if (STOP_SHARING.equals(intent.getAction())) ShareService.stop();
             if (STOP_SOUND.equals(intent.getAction())) Bridge.speakerStopped();
+            if (STOP_RING.equals(intent.getAction())) PhoneLink.ring(false);
         }
     }
 }

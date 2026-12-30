@@ -1,6 +1,9 @@
 package dev.lumen.screencast;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -69,7 +72,7 @@ public final class PhoneLink {
         thread.setDaemon(true);
         return thread;
     });
-    private static final Runnable stopRingTask = PhoneLink::stopRinging;
+    private static final Runnable stopRingTask = () -> stopRinging(true);
     private static final Runnable reannounceTask = PhoneLink::registerAnnouncement;
     private static final Runnable retryAnnounceTask = PhoneLink::registerAnnouncement;
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
@@ -83,8 +86,11 @@ public final class PhoneLink {
             clips.post(() -> readClip(0));
         }
     };
+    private static final String RING_CHANNEL = "ring";
+    private static final int RING_NOTIFICATION = 9;
     private static Ringtone ringtone;
     private static int volumeBefore = -1;
+    private static boolean ringing;
     private static NsdManager.RegistrationListener registration;
     private static boolean unregistering;
     private static boolean announceActive;
@@ -441,30 +447,104 @@ public final class PhoneLink {
     /** Rings at full alarm volume, to find the phone, for 30 seconds or until stopped. */
     static void ring(boolean on) {
         main.post(() -> {
-            stopRinging();
-            if (!on) return;
+            if (!on) {
+                stopRinging(true);
+                return;
+            }
+            stopRinging(false);
             AudioManager audio = context.getSystemService(AudioManager.class);
+            if (audio == null) {
+                Bridge.ringState(false);
+                return;
+            }
             volumeBefore = audio.getStreamVolume(AudioManager.STREAM_ALARM);
-            audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
-            ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE));
-            if (ringtone == null) ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
-            if (ringtone == null) return;
-            ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
-            if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
-            ringtone.play();
+            try {
+                audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+                ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE));
+                if (ringtone == null) ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
+                if (ringtone == null) {
+                    restoreAlarmVolume(audio);
+                    Bridge.ringState(false);
+                    return;
+                }
+                ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+                if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
+                ringtone.play();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not ring the phone", e);
+                if (ringtone != null) {
+                    try {
+                        ringtone.stop();
+                    } catch (RuntimeException ignored) {
+                    }
+                    ringtone = null;
+                }
+                restoreAlarmVolume(audio);
+                Bridge.ringState(false);
+                return;
+            }
+            ringing = true;
+            showRingingNotification();
+            Bridge.ringState(true);
             main.postDelayed(stopRingTask, RING_FOR_MS);
         });
     }
 
     static void stopRinging() {
+        stopRinging(true);
+    }
+
+    private static void stopRinging(boolean notify) {
         main.removeCallbacks(stopRingTask);
+        ringing = false;
         if (ringtone != null) {
-            ringtone.stop();
+            try {
+                ringtone.stop();
+            } catch (RuntimeException ignored) {
+            }
             ringtone = null;
         }
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (notifications != null) notifications.cancel(RING_NOTIFICATION);
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        if (audio != null) restoreAlarmVolume(audio);
+        if (notify) Bridge.ringState(false);
+    }
+
+    private static void restoreAlarmVolume(AudioManager audio) {
         if (volumeBefore >= 0) {
-            context.getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_ALARM, volumeBefore, 0);
+            try {
+                audio.setStreamVolume(AudioManager.STREAM_ALARM, volumeBefore, 0);
+            } catch (RuntimeException ignored) {
+            }
             volumeBefore = -1;
+        }
+    }
+
+    private static void showRingingNotification() {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (notifications == null || !notifications.areNotificationsEnabled()) return;
+        try {
+            NotificationChannel channel = new NotificationChannel(RING_CHANNEL, context.getString(R.string.ring_channel_name),
+                NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription(context.getString(R.string.ring_channel_description));
+            channel.setSound(null, null);
+            notifications.createNotificationChannel(channel);
+            PendingIntent stop = PendingIntent.getBroadcast(context, 1,
+                new Intent(context, Widgets.Stop.class).setAction(Widgets.STOP_RING),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            notifications.notify(RING_NOTIFICATION, new Notification.Builder(context, RING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_lumen)
+                .setContentTitle(context.getString(R.string.ring_title))
+                .setContentText(context.getString(R.string.ring_text))
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setContentIntent(stop)
+                .setDeleteIntent(stop)
+                .addAction(new Notification.Action.Builder(null, context.getString(R.string.ring_stop), stop).build())
+                .build());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not show ringing notification", e);
         }
     }
 

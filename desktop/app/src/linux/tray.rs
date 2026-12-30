@@ -14,7 +14,7 @@ use lumen_kit::ui::brand::decode_png;
 pub use crate::events::TrayEvent;
 use crate::events::ToastEvent;
 use crate::notes::menu::Pick;
-use crate::start::message::{Phone, Screen, Speaker};
+use crate::start::message::{Phone, Ring, Screen, Speaker};
 use crate::instance;
 use crate::sync::clipboard;
 use crate::system::APP_ID;
@@ -206,8 +206,9 @@ fn acts(phone: &Phone) -> Vec<MenuItem<Icon>> {
         let on = phone.speaker == Speaker::Playing;
         acts.push(check("Play this PC's sound on it", on, Pick::Speaker(phone.id.clone(), !on)));
     }
-    if phone.ring {
-        acts.push(pick("Ring it", Pick::Ring(phone.id.clone())));
+    if phone.ring != Ring::Unable {
+        let on = phone.ring == Ring::Ringing;
+        acts.push(check(if on { "Ringing (stop)" } else { "Ring it" }, on, Pick::Ring(phone.id.clone(), !on)));
     }
     acts
 }
@@ -260,8 +261,10 @@ mod tests {
         let phone = Phone { name: "Rui_s phone".into(), battery: Some(54), screen: Screen::Ready, speaker: Speaker::Playing, ..Default::default() };
         let one = labels(&icon(vec![phone.clone()], 0).menu());
         assert_eq!(one[3..6], ["Rui__s phone · 54%", "Show its screen", "Play this PC's sound on it"]);
-        let two = labels(&icon(vec![phone.clone(), Phone { ring: true, ..phone }], 0).menu());
+        let two = labels(&icon(vec![phone.clone(), Phone { ring: Ring::Ready, ..phone.clone() }], 0).menu());
         assert_eq!(two[3..5], ["Rui__s phone · 54% >", "Rui__s phone · 54% >"]);
+        let ringing = labels(&icon(vec![Phone { ring: Ring::Ringing, ..phone }], 0).menu());
+        assert_eq!(ringing[6], "Ringing (stop)");
     }
 
     #[test]

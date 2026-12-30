@@ -531,6 +531,9 @@ impl Link<'_> {
             Message::Ring { on } if settings.ring || !on => {
                 jvm::call("ring", "(Z)V", &[JValue::Bool(on as u8)]);
             }
+            Message::Ring { on: true } => {
+                self.send(&Message::Ring { on: false }).await?;
+            }
             Message::Hello(hello) => {
                 let pictures = hello.can(features::PICTURES);
                 self.know(core, |linked| {
@@ -669,6 +672,7 @@ impl Link<'_> {
         }
         match message {
             Message::Speaker { .. } => self.send(&message).await,
+            Message::Ring { .. } => self.send(&message).await,
             Message::Screen { .. } if self.door.is_some() => self.send(&message).await,
             Message::Desktop { .. } => self.send(&message).await,
             Message::Notification(notification) if settings.notifications => {
@@ -877,6 +881,13 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_linkShouldRun(_env: JNIEnv, 
     let Some(core) = core::get() else { return 0 };
     let settings = core.store.get();
     (settings.link && !settings.pcs.is_empty()) as jboolean
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_lumen_screencast_Bridge_ringState(_env: JNIEnv, _class: JClass, on: jboolean) {
+    if let Some(core) = core::get() {
+        let _ = core.link_out.send(Out::new(Message::Ring { on: on != 0 }));
+    }
 }
 
 fn string(env: &mut JNIEnv, value: &JString) -> String {

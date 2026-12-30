@@ -159,6 +159,7 @@ pub struct StatusSnapshot {
     pub battery: Option<u8>,
     pub storage_used: Option<u64>,
     pub storage_total: Option<u64>,
+    pub ringing: bool,
     pub last_sync: Option<SystemTime>,
     pub status_svgs: Option<StatusSvgs>,
 }
@@ -172,6 +173,7 @@ impl StatusSnapshot {
             battery: spec.battery,
             storage_used: spec.storage_used,
             storage_total: spec.storage_total,
+            ringing: spec.ringing,
             last_sync,
             status_svgs,
         }
@@ -199,7 +201,7 @@ struct StatusSourceState {
     com_source: Mutex<windows::core::Weak<IStorageProviderStatusUISource>>,
 }
 
-const STATIC_SVGS: [(&str, &str); 10] = [
+const STATIC_SVGS: [(&str, &str); 11] = [
     (
         "status-linked.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" fill="#16A34A"/><path d="M4.8 8.2L7 10.4L11.4 5.8" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
@@ -231,6 +233,10 @@ const STATIC_SVGS: [(&str, &str); 10] = [
     (
         "icon-ring-light.svg",
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 2C5.8 2 4.2 3.7 4.2 5.9V8.8L2.8 10.8H13.2L11.8 8.8V5.9C11.8 3.7 10.2 2 8 2Z" stroke="#1F2937" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.5 12.2C6.8 13.1 7.3 13.6 8 13.6C8.7 13.6 9.2 13.1 9.5 12.2" stroke="#1F2937" stroke-width="1.3" stroke-linecap="round"/></svg>"##,
+    ),
+    (
+        "icon-ringing.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M8 2.4C6 2.4 4.6 3.9 4.6 5.9V8.6L3.4 10.4H12.6L11.4 8.6V5.9C11.4 3.9 10 2.4 8 2.4Z" fill="#F59E0B" stroke="#F59E0B" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.7 11.9C6.9 12.7 7.4 13.2 8 13.2C8.6 13.2 9.1 12.7 9.3 11.9" stroke="#F59E0B" stroke-width="1.3" stroke-linecap="round"/><path d="M2.2 4.3C1.4 5.4 1.4 7 2.2 8.1M13.8 4.3C14.6 5.4 14.6 7 13.8 8.1" stroke="#F59E0B" stroke-width="1.3" stroke-linecap="round"/></svg>"##,
     ),
     (
         "icon-settings-dark.svg",
@@ -335,6 +341,7 @@ impl StatusRegistry {
                 battery: None,
                 storage_used: None,
                 storage_total: None,
+                ringing: false,
                 last_sync: None,
                 status_svgs: None,
             })
@@ -893,11 +900,15 @@ impl IStorageProviderStatusUISource_Impl for StatusUISource_Impl {
                 ExplorerAction::OpenPhotos(phone_id.clone()),
             ),
             self.make_command(
-                "Ring phone",
-                "Make your phone ring",
-                &self.state.registry.asset_uri(&format!("icon-ring-{theme}.svg")),
-                online_state,
-                ExplorerAction::Ring(phone_id.clone()),
+                if snap.ringing { "Stop ringing" } else { "Ring phone" },
+                if snap.ringing { "Phone is ringing · click to stop" } else { "Make your phone ring" },
+                &if snap.ringing {
+                    self.state.registry.asset_uri("icon-ringing.svg")
+                } else {
+                    self.state.registry.asset_uri(&format!("icon-ring-{theme}.svg"))
+                },
+                if snap.ringing { StorageProviderUICommandState::Enabled } else { online_state },
+                ExplorerAction::Ring(phone_id.clone(), !snap.ringing),
             ),
             self.make_command(
                 "Settings",
@@ -1120,6 +1131,7 @@ mod tests {
                     battery: Some(88),
                     storage_used: Some(128 * 1024 * 1024 * 1024),
                     storage_total: Some(512 * 1024 * 1024 * 1024),
+                    ringing: false,
                     last_sync: Some(SystemTime::now()),
                     status_svgs: Some(svgs.clone()),
                 },
@@ -1161,7 +1173,7 @@ mod tests {
                     ExplorerAction::Refresh("phone-1".into()),
                     ExplorerAction::OpenFiles("phone-1".into()),
                     ExplorerAction::OpenPhotos("phone-1".into()),
-                    ExplorerAction::Ring("phone-1".into()),
+                    ExplorerAction::Ring("phone-1".into(), true),
                     ExplorerAction::OpenSettings("phone-1".into()),
                 ]
             );
@@ -1176,6 +1188,7 @@ mod tests {
                     battery: Some(88),
                     storage_used: Some(490 * 1024 * 1024 * 1024),
                     storage_total: Some(512 * 1024 * 1024 * 1024),
+                    ringing: true,
                     last_sync: Some(SystemTime::now()),
                     status_svgs: Some(svgs),
                 },
@@ -1185,6 +1198,11 @@ mod tests {
                 full_ui.QuotaUI().unwrap().QuotaUsedColor().unwrap().Value().unwrap(),
                 Color { A: 255, R: 220, G: 38, B: 38 }
             );
+            let ring_cmd = full_ui.ProviderSecondaryCommands().unwrap().GetAt(1).unwrap();
+            assert_eq!(ring_cmd.Label().unwrap().to_string_lossy(), "Stop ringing");
+            assert!(ring_cmd.Icon().unwrap().AbsoluteUri().unwrap().to_string_lossy().ends_with("icon-ringing.svg"));
+            ring_cmd.Invoke().unwrap();
+            assert_eq!(recorded.lock().unwrap().last(), Some(&ExplorerAction::Ring("phone-1".into(), false)));
             let _ = std::fs::remove_dir_all(&tmp);
         }
     }

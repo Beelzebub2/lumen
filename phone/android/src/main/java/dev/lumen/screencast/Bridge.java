@@ -668,6 +668,8 @@ public final class Bridge {
         PhoneLink.ring(on);
     }
 
+    static native void ringState(boolean on);
+
     // A PC's sound, played here.
 
     /** 0 when Android refuses, 1 when started, 2 when a notification asks the person first. */

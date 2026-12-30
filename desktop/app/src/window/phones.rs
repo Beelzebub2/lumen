@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Color32, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
@@ -29,8 +28,6 @@ use crate::ui::widgets::{self, Corner, Pressed, Tile, QUIET};
 pub const HERO: f32 = 236.0;
 /// How many of a phone's notifications its page shows.
 const LATEST: usize = 3;
-/// How long the page says that a phone rings.
-const RINGS: Duration = Duration::from_secs(5);
 
 /// A saved phone in the list: either reachable on the network or away.
 pub struct Row {
@@ -121,8 +118,6 @@ pub struct Phones {
     selected: Option<String>,
     /// Lumen asks whether to forget the phone on the page.
     forgetting: bool,
-    /// The phone that was asked to ring, and when.
-    rang: Option<(String, Instant)>,
     covers: super::playing::Covers,
     away: Away,
     wallpapers: Textures,
@@ -139,7 +134,6 @@ impl Phones {
             auto_opened: HashSet::new(),
             selected: None,
             forgetting: false,
-            rang: None,
             covers: Default::default(),
         }
     }
@@ -361,30 +355,25 @@ impl Phones {
             requests.push(Request::Speaker(row.id.clone(), !plays));
         }
 
-        self.rang.take_if(|(_, at)| at.elapsed() >= RINGS);
-        let rings = self.rang.as_ref().filter(|(phone, _)| *phone == row.id);
-        if let Some((_, at)) = rings {
-            ui.ctx().request_repaint_after(RINGS.saturating_sub(at.elapsed()));
-        }
+        let rings = link.is_some_and(|link| link.ringing);
         let can_ring = link.is_some_and(|link| link.can(features::RING));
         let tile = Tile {
             icon: &icons::RING,
-            title: "Ring",
-            state: match (rings.is_some(), can_ring, linked) {
-                (true, ..) => "Ringing at full volume",
+            title: if rings { "Ringing" } else { "Ring" },
+            state: match (rings, can_ring, linked) {
+                (true, ..) => "Ringing at full volume · click to stop",
                 (_, true, _) => "Find your phone",
                 (_, _, true) => "Turned off on the phone",
                 _ => "When the phone is linked",
             },
-            corner: Corner::Nothing,
-            on: rings.is_some(),
+            corner: if rings { Corner::Mark(&icons::STOP) } else { Corner::Nothing },
+            on: rings,
             primary: false,
-            enabled: can_ring,
+            enabled: rings || can_ring,
             touch: false,
         };
         if widgets::tile(ui, base.with("ring"), ring, &tile).is_some() {
-            self.rang = Some((row.id.clone(), Instant::now()));
-            requests.push(Request::Ring(row.id.clone()));
+            requests.push(Request::Ring(row.id.clone(), !rings));
         }
     }
 
@@ -605,7 +594,7 @@ mod tests {
     }
 
     fn link(state: LinkState) -> PhoneLink {
-        PhoneLink { state, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false }
+        PhoneLink { state, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false, ringing: false }
     }
 
     #[test]
