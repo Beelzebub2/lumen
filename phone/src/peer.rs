@@ -30,7 +30,16 @@ const DISCONNECT_GRACE: Duration = Duration::from_secs(10);
 /// requests, and than a picture that is on its way.
 const ASK_AGAIN: Duration = Duration::from_millis(350);
 /// Control messages bigger than this are ignored.
-const MAX_CONTROL_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_CONTROL_BYTES: usize = 16 * 1024;
+/// Keep the ordered desk control stream bounded; do not silently drop input at this limit.
+const MAX_ORDERED_BUFFER: usize = 32 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlSend {
+    Accepted,
+    Backpressured,
+    Failed,
+}
 
 /// One encoded picture: an H.264 access unit with start codes (Annex B).
 #[derive(Clone, Debug)]
@@ -333,25 +342,44 @@ impl Peer {
     }
 
     pub fn send_control(&mut self, message: &Value) {
-        self.send_control_droppable(message, false);
-    }
-
-    pub fn send_control_droppable(&mut self, message: &Value, droppable: bool) {
         if let Some(mut channel) = self.rtc.channel(self.control) {
-            if droppable && channel.buffered_amount() > 32 * 1024 {
-                return;
-            }
             if let Err(error) = channel.write(false, message.to_string().as_bytes()) {
                 log::debug!("Control message lost: {error}");
             }
         }
     }
 
+    /// The desk's pointer, wheel and button events share one reliable ordered data channel.
+    /// A rejected frame must not be followed by a later click at an earlier pointer position.
+    pub(crate) fn try_ordered_control(&mut self, payload: &str) -> ControlSend {
+        if payload.len() > MAX_CONTROL_BYTES { return ControlSend::Failed; }
+        let Some(mut channel) = self.rtc.channel(self.control) else { return ControlSend::Backpressured };
+        if channel.buffered_amount().saturating_add(payload.len()) > MAX_ORDERED_BUFFER {
+            return ControlSend::Backpressured;
+        }
+        match channel.write(false, payload.as_bytes()) {
+            Ok(true) => ControlSend::Accepted,
+            Ok(false) => ControlSend::Backpressured,
+            Err(error) => {
+                log::debug!("Ordered control stopped: {error}");
+                ControlSend::Failed
+            }
+        }
+    }
+
     /// Asks the viewer for a key frame of its own screen.
     pub fn ask_for_keyframe(&mut self) {
-        if let Some(mut writer) = self.rtc.writer(self.present) {
-            if let Err(error) = writer.request_keyframe(None, KeyframeRequestKind::Pli) {
+        let _ = self.try_ask_for_keyframe();
+    }
+
+    pub(crate) fn try_ask_for_keyframe(&mut self) -> bool {
+        let Some(mut writer) = self.rtc.writer(self.present) else { return false };
+        match writer.request_keyframe(None, KeyframeRequestKind::Pli) {
+            Ok(()) => true,
+            Err(error) => {
+                // A negotiated writer's terminal error is not retried forever.
                 log::debug!("No key frame asked: {error}");
+                true
             }
         }
     }

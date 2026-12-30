@@ -38,6 +38,22 @@ pub struct Playing {
 
 const MAX_COVER_RETRIES: u8 = 3;
 
+fn look_wait(on: bool, scheduled: Option<Instant>, cover_retry: bool, now: Instant) -> Option<Duration> {
+    if !on {
+        None
+    } else if let Some(at) = scheduled {
+        Some(at.saturating_duration_since(now))
+    } else if cover_retry {
+        Some(LOOK_AGAIN)
+    } else {
+        None
+    }
+}
+
+fn retry_failed_look(failed: bool, now: Instant) -> Option<Instant> {
+    failed.then_some(now + LOOK_AGAIN)
+}
+
 impl Playing {
     pub fn new(_runtime: tokio::runtime::Handle, events: Events) -> Playing {
         let (jobs, queue) = channel();
@@ -59,15 +75,7 @@ impl Playing {
             };
             let mut look_at: Option<Instant> = None;
             loop {
-                let wait = if !listener.on {
-                    None
-                } else if let Some(at) = look_at {
-                    Some(at.saturating_duration_since(Instant::now()))
-                } else if listener.wants_cover_retry() {
-                    Some(LOOK_AGAIN)
-                } else {
-                    None
-                };
+                let wait = look_wait(listener.on, look_at, listener.wants_cover_retry(), Instant::now());
                 let got = match wait {
                     Some(duration) => queue.recv_timeout(duration),
                     None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -92,7 +100,12 @@ impl Playing {
                             if was_retry {
                                 listener.cover_retries = listener.cover_retries.saturating_add(1);
                             }
-                            if let Err(error) = listener.look() {
+                            let result = listener.look();
+                            // A failed initial session request has no callback
+                            // and no media cover to trigger another look.
+                            // Retry at the bounded interval while listening.
+                            look_at = retry_failed_look(result.is_err(), Instant::now());
+                            if let Err(error) = result {
                                 log::debug!("PhoneDeskSync does not see what plays here: {error}");
                                 listener.sessions = None;
                             }
@@ -333,6 +346,17 @@ fn app_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_initial_look_retries_without_a_cover_or_subscription() {
+        let now = Instant::now();
+        let scheduled = retry_failed_look(true, now);
+        assert_eq!(look_wait(true, scheduled, false, now), Some(LOOK_AGAIN));
+        assert_eq!(look_wait(true, scheduled, false, now + LOOK_AGAIN), Some(Duration::ZERO));
+        assert_eq!(look_wait(false, scheduled, true, now), None);
+        assert_eq!(look_wait(true, retry_failed_look(false, now), false, now), None);
+        assert_eq!(look_wait(true, None, true, now), Some(LOOK_AGAIN));
+    }
 
     #[test]
     fn programs_have_names_people_know() {

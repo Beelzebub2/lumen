@@ -13,9 +13,9 @@ use lumen_link::Message;
 use ndk::native_window::NativeWindow;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{channel, unbounded_channel, Sender, UnboundedSender};
 
-use super::{look, Ask, News, Screen, Where};
+use super::{look, Ask, News, Screen, Where, ASK_QUEUE_CAPACITY};
 use crate::core::{self, Core, Out};
 use crate::decoder::Decoder;
 use crate::jvm;
@@ -24,7 +24,7 @@ struct Desk {
     pc: String,
     session: u64,
     said: UnboundedSender<Value>,
-    asks: UnboundedSender<Ask>,
+    asks: Sender<Ask>,
     decoder: Option<Decoder>,
     state: State,
 }
@@ -42,11 +42,15 @@ struct State {
     /// Normalized `[x, y]` cursor position reported when switching to a screen.
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<[f32; 2]>,
+    /// An actual screen report, not a generic state refresh. Globally unique during the app process.
+    #[serde(rename = "cursorReport", skip_serializing_if = "Option::is_none")]
+    cursor_report: Option<u64>,
 }
 
 static DESK: Mutex<Option<Desk>> = Mutex::new(None);
 /// Tells sessions apart, on both sides: what is late for one must not reach the next.
 static SESSIONS: AtomicU64 = AtomicU64::new(1);
+static CURSOR_REPORTS: AtomicU64 = AtomicU64::new(1);
 
 /// The PC said something about its screen.
 pub fn hear(pc: &str, data: Value) {
@@ -60,7 +64,7 @@ fn open(core: &'static Core, pc: String, screen: Option<String>) {
     close();
     let linked = core.state().linked.into_iter().find(|linked| linked.pc == pc && linked.screen);
     let session = SESSIONS.fetch_add(1, Ordering::Relaxed);
-    let ((said, hears), (asks, asked)) = (unbounded_channel(), unbounded_channel());
+    let ((said, hears), (asks, asked)) = (unbounded_channel(), channel(ASK_QUEUE_CAPACITY));
     let state = State { state: if linked.is_some() { "connecting" } else { "over" }, why: "lost".into(), ..State::default() };
     *DESK.lock().unwrap() = Some(Desk { pc: pc.clone(), session, said, asks, decoder: None, state });
     let Some(linked) = linked else { return changed() };
@@ -97,13 +101,31 @@ fn change(session: u64, note: impl FnOnce(&mut State)) {
     changed();
 }
 
-/// Ends the session from this side, for this reason.
+/// Ends the session while holding DESK: no later input can reach the old queue.
+fn end_locked(desk: &mut Desk, why: &str) {
+    (desk.said, desk.asks) = (unbounded_channel().0, channel(ASK_QUEUE_CAPACITY).0);
+    (desk.state.state, desk.state.why) = ("over", why.into());
+}
+
 fn give_up(session: u64, why: &str) {
-    if let Some(desk) = DESK.lock().unwrap().as_mut().filter(|desk| desk.session == session) {
-        // Nobody is at the other end of these, which ends `look`.
-        (desk.said, desk.asks) = (unbounded_channel().0, unbounded_channel().0);
+    let ended = {
+        let mut locked = DESK.lock().unwrap();
+        locked.as_mut().filter(|desk| desk.session == session).is_some_and(|desk| {
+            end_locked(desk, why);
+            true
+        })
+    };
+    if ended { changed(); }
+}
+
+/// No event is silently skipped between pointer and button. A full input queue ends the session.
+fn queue_ask(desk: &mut Desk, ask: Ask) -> bool {
+    if matches!(desk.asks.try_send(ask), Err(tokio::sync::mpsc::error::TrySendError::Full(_))) {
+        end_locked(desk, "lost");
+        true
+    } else {
+        false
     }
-    change(session, |state| (state.state, state.why) = ("over", why.into()));
 }
 
 fn changed() {
@@ -114,7 +136,11 @@ fn tell(session: u64, news: News) {
     match news {
         News::Waits => change(session, |state| state.state = "waiting"),
         News::Welcome(screens) => change(session, |state| (state.state, state.screens) = ("connecting", screens)),
-        News::Shows(screen, cursor) => change(session, |state| (state.screen, state.cursor) = (screen, cursor)),
+        News::Shows(screen, cursor) => change(session, |state| {
+            state.screen = screen;
+            state.cursor = cursor;
+            state.cursor_report = cursor.map(|_| CURSOR_REPORTS.fetch_add(1, Ordering::Relaxed));
+        }),
         News::Live => change(session, |state| state.state = "live"),
         News::Picture(data, whole) => picture(session, data, whole),
         News::Keyboard(show) => {
@@ -124,19 +150,19 @@ fn tell(session: u64, news: News) {
 }
 
 fn picture(session: u64, data: Arc<[u8]>, whole: bool) {
-    let desk = DESK.lock().unwrap();
-    let Some(desk) = desk.as_ref().filter(|desk| desk.session == session) else { return };
-    let Some(decoder) = &desk.decoder else { return };
-    decoder.picture(data, whole);
-    if decoder.wants_keyframe() {
-        let _ = desk.asks.send(Ask::Keyframe);
-    }
+    let ended = {
+        let mut locked = DESK.lock().unwrap();
+        let Some(desk) = locked.as_mut().filter(|desk| desk.session == session) else { return };
+        let Some(decoder) = &desk.decoder else { return };
+        decoder.picture(data, whole);
+        decoder.wants_keyframe() && queue_ask(desk, Ask::Keyframe)
+    };
+    if ended { changed(); }
 }
 
 fn ask(ask: Ask) {
-    if let Some(desk) = DESK.lock().unwrap().as_ref() {
-        let _ = desk.asks.send(ask);
-    }
+    let ended = DESK.lock().unwrap().as_mut().is_some_and(|desk| queue_ask(desk, ask));
+    if ended { changed(); }
 }
 
 fn string(env: &mut JNIEnv, text: &JString) -> String {
@@ -169,16 +195,19 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_deskSurface(env: JNIEnv, _cl
     // Without the lock: a decoder that just failed takes it to say so, and this waits for its thread.
     let before = DESK.lock().unwrap().as_mut().and_then(|desk| desk.decoder.take());
     drop(before);
-    let mut desk = DESK.lock().unwrap();
-    let Some(desk) = desk.as_mut() else { return };
-    let session = desk.session;
-    let failed = move || give_up(session, "decoder");
-    let sized = |width, height| {
-        jvm::call("deskSized", "(II)V", &[JValue::Int(width), JValue::Int(height)]);
+    let ended = {
+        let mut locked = DESK.lock().unwrap();
+        let Some(desk) = locked.as_mut() else { return };
+        let session = desk.session;
+        let failed = move || give_up(session, "decoder");
+        let sized = |width, height| {
+            jvm::call("deskSized", "(II)V", &[JValue::Int(width), JValue::Int(height)]);
+        };
+        desk.decoder = window.and_then(|window| Decoder::start(window, sized, failed));
+        // It starts from a whole picture, which the PC may have sent before.
+        queue_ask(desk, Ask::Keyframe)
     };
-    desk.decoder = window.and_then(|window| Decoder::start(window, sized, failed));
-    // It starts from a whole picture, which the PC may have sent before.
-    let _ = desk.asks.send(Ask::Keyframe);
+    if ended { changed(); }
 }
 
 /// The finger is here on the PC's screen: 0 to 1 from its left and from its top. Apart from the rest, as there is so much
@@ -201,7 +230,16 @@ extern "system" fn Java_dev_lumen_screencast_Bridge_deskScroll(_env: JNIEnv, _cl
 /// A key, a button or text for the PC, as the link writes it.
 #[no_mangle]
 extern "system" fn Java_dev_lumen_screencast_Bridge_deskDo(mut env: JNIEnv, _class: JClass, json: JString) {
-    if let Ok(Message::Remote(what)) = serde_json::from_str(&string(&mut env, &json)) {
+    let input = string(&mut env, &json);
+    if input.len() > crate::peer::MAX_CONTROL_BYTES {
+        let ended = {
+            let mut locked = DESK.lock().unwrap();
+            locked.as_mut().is_some_and(|desk| { end_locked(desk, "lost"); true })
+        };
+        if ended { changed(); }
+        return;
+    }
+    if let Ok(Message::Remote(what)) = serde_json::from_str(&input) {
         ask(Ask::Touch(what));
     }
 }

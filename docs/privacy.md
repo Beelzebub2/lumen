@@ -42,7 +42,7 @@ On the PC:
 - `settings.json` with your settings, commands, and the saved phones with their keys. On Windows only your account can open it (DPAPI). On Linux only your account may read the file.
 - The icons of apps that sent notifications.
 - What you save yourself: files, photos and recordings.
-- If you turn on **Show your phones in File Explorer**, Windows caches phone files you open inside `%USERPROFILE%\Lumen` until Windows dehydrates them or you turn the setting off.
+- If you turn on **Show your phones in File Explorer**, Windows caches phone files you open under `%USERPROFILE%\PhoneDeskSync` by default until Windows dehydrates them or you turn the setting off. PhoneDeskSync asks Windows Search to include the phone's local sync root so the PC can find phone files. Windows can index file names and metadata and may index content already cached on the PC. PhoneDeskSync declines downloading file contents for requests identified as Windows Search Indexer processes. When PhoneDeskSync removes a mounted phone root, it asks Windows to remove its default search scope. Windows manages the existing index and the timing of index cleanup.
 
 Notifications, texts, copied text and small pictures of your photos are in memory only, and gone when PhoneDeskSync quits. Neither app writes a log file. What they log goes to Android's log or the terminal, with the names and addresses of your own devices in it, and the address of a file that could not be opened, but no PIN, key, message or copied text.
 

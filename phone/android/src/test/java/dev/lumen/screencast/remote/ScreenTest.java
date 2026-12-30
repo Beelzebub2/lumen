@@ -1,6 +1,7 @@
 package dev.lumen.screencast.remote;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -9,6 +10,23 @@ import org.junit.Test;
 
 /** Fingers on a PC's screen, and where its picture lies. */
 public class ScreenTest {
+    @Test
+    public void cursorReportIsConsumedOnceAcrossRepeatedStateAndNewSessions() {
+        CursorReport reports = new CursorReport();
+        assertFalse(reports.take(0));
+        assertFalse(reports.take(-1));
+        assertTrue(reports.take(1));
+        assertFalse(reports.take(1));
+        assertTrue(reports.take(2));
+        assertFalse(reports.take(1));
+        assertFalse(reports.take(2));
+        // A genuine later report may be for the same screen or a new session.
+        assertTrue(reports.take(100));
+        assertFalse(reports.take(100));
+        // A new activity can consume its current report once.
+        assertTrue(new CursorReport().take(100));
+    }
+
 
     private final List<String> said = new ArrayList<>();
     private final Zoom zoom = new Zoom();

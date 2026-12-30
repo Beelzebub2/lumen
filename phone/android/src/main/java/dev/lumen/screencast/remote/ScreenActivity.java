@@ -70,6 +70,7 @@ public final class ScreenActivity extends Activity {
     private View again;
     private JSONArray list = new JSONArray();
     private String current = "";
+    private final CursorReport cursorReports = new CursorReport();
     private String state = "";
     private boolean trackpad;
     /** The person turned the picture, which the PC's shape no longer decides then. */
@@ -187,7 +188,9 @@ public final class ScreenActivity extends Activity {
             list = about.getJSONArray("screens");
             if (!about.getString("screen").isEmpty()) current = about.getString("screen");
             JSONObject active = list.optJSONObject(which());
-            JSONArray cursor = about.optJSONArray("cursor");
+            // A generic live/over/update notification can return the same cursor snapshot.
+            // Only a new actual screen report may reset the tracked pointer and pending motion.
+            JSONArray cursor = cursorReports.take(about.optLong("cursorReport", 0)) ? about.optJSONArray("cursor") : null;
             float cursorX = cursor != null && cursor.length() >= 2 ? (float) cursor.optDouble(0, Double.NaN) : Float.NaN;
             float cursorY = cursor != null && cursor.length() >= 2 ? (float) cursor.optDouble(1, Double.NaN) : Float.NaN;
             screen.screen(current, active != null ? active.optInt("width") : 0, active != null ? active.optInt("height") : 0, cursorX, cursorY);

@@ -37,7 +37,7 @@ async fn main() {
     println!("linked, with a way for video: {}", link.door.is_some());
     let (say, mut said) = unbounded_channel();
     let (pc, from_pc) = unbounded_channel();
-    let (asks, asked) = unbounded_channel();
+    let (asks, asked) = tokio::sync::mpsc::channel(desk::ASK_QUEUE_CAPACITY);
     let _ = say.send(Message::Hello(Hello { features: vec![features::DESKTOP.into()], ..Hello::default() }));
 
     let mut screen = None;
@@ -53,7 +53,7 @@ async fn main() {
                 if let 10 | 20 | 30 = pictures {
                     println!("screen: {pictures} pictures");
                     let point = f32::from(pictures) / 40.0;
-                    let _ = touches.send(Ask::Touch(Hand::At { x: point, y: point }));
+                    assert!(touches.try_send(Ask::Touch(Hand::At { x: point, y: point })).is_ok(), "synthetic pointer queue has room");
                 }
             }
             News::Waits | News::Shows(_, _) | News::Keyboard(_) => {}

@@ -21,7 +21,7 @@ pub struct Decoder {
     /// It has to start, or start over, from a key frame.
     wants: Arc<AtomicBool>,
     /// Drop corrupted delta frames until the next keyframe arrives.
-    drop_until_keyframe: AtomicBool,
+    drop_until_keyframe: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -37,33 +37,33 @@ impl Decoder {
         let stop = Arc::new(AtomicBool::new(false));
         let window = Window(window);
         let wants = Arc::new(AtomicBool::new(false));
-        let (stopping, wanting) = (Arc::clone(&stop), Arc::clone(&wants));
+        let drop_until_keyframe = Arc::new(AtomicBool::new(true));
+        let (stopping, wanting, recovering) = (Arc::clone(&stop), Arc::clone(&wants), Arc::clone(&drop_until_keyframe));
         let thread = std::thread::Builder::new().name("lumen-decoder".into()).spawn(move || {
             let window = window;
-            if let Err(error) = decode(&window.0, &incoming, &stopping, &wanting, &sized) {
+            if let Err(error) = decode(&window.0, &incoming, &stopping, &wanting, &recovering, &sized) {
                 log::warn!("The PC's screen can't be shown: {error}");
                 failed();
             }
         });
-        Some(Decoder { pictures, stop, wants, drop_until_keyframe: AtomicBool::new(true), thread: Some(thread.ok()?) })
+        Some(Decoder { pictures, stop, wants, drop_until_keyframe, thread: Some(thread.ok()?) })
     }
 
     /// One encoded picture. `whole` is false when pictures before it were lost.
     pub fn picture(&self, data: Arc<[u8]>, whole: bool) {
-        let keyframe = is_keyframe(&data);
-        if !whole && !keyframe {
+        let kind = picture_kind(&data);
+        if !whole {
             self.drop_until_keyframe.store(true, Ordering::Relaxed);
+            self.wants.store(true, Ordering::Relaxed);
+        }
+        // SPS/PPS can be in their own access unit. They configure the decoder, but do not recover a lost picture.
+        if self.drop_until_keyframe.load(Ordering::Relaxed) && !kind.can_recover() {
             self.wants.store(true, Ordering::Relaxed);
             return;
         }
-        if self.drop_until_keyframe.load(Ordering::Relaxed) {
-            if !keyframe {
-                self.wants.store(true, Ordering::Relaxed);
-                return;
-            }
-            self.drop_until_keyframe.store(false, Ordering::Relaxed);
-        }
-        // A decoder that is far behind goes on from the next key frame.
+        // The serialized producer opens its gate for an IDR before enqueueing it, so a worker
+        // detecting an oversized IDR after enqueue cannot have its loss signal overwritten.
+        if kind.idr { self.drop_until_keyframe.store(false, Ordering::Relaxed); }
         if self.pictures.try_send(data).is_err() {
             self.drop_until_keyframe.store(true, Ordering::Relaxed);
             self.wants.store(true, Ordering::Relaxed);
@@ -85,7 +85,7 @@ impl Drop for Decoder {
     }
 }
 
-fn decode(window: &NativeWindow, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool, wants: &AtomicBool, sized: &impl Fn(i32, i32)) -> Result<(), String> {
+fn decode(window: &NativeWindow, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool, wants: &AtomicBool, drop_until_keyframe: &AtomicBool, sized: &impl Fn(i32, i32)) -> Result<(), String> {
     // Some decoders, such as the Galaxy A7's, refuse to start when asked for low latency.
     let codec = match configured(window, true) {
         Ok(codec) => codec,
@@ -93,7 +93,7 @@ fn decode(window: &NativeWindow, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &At
     };
     codec.start().map_err(|error| error.to_string())?;
     wants.store(true, Ordering::Relaxed);
-    let result = run(&codec, incoming, stop, wants, sized);
+    let result = run(&codec, incoming, stop, wants, drop_until_keyframe, sized);
     let _ = codec.stop();
     result
 }
@@ -115,8 +115,10 @@ fn configured(window: &NativeWindow, low_latency: bool) -> Result<MediaCodec, St
     Ok(codec)
 }
 
-fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool, wants: &AtomicBool, sized: &impl Fn(i32, i32)) -> Result<(), String> {
+fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBool, wants: &AtomicBool, drop_until_keyframe: &AtomicBool, sized: &impl Fn(i32, i32)) -> Result<(), String> {
     let mut started = false;
+    // The worker can lose a frame after the producer queued later deltas.
+    let mut recovering = true;
     let start = Instant::now();
     let mut in_flight = 0usize;
     let mut idle_polls = 0u32;
@@ -139,14 +141,23 @@ fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBo
             };
         }
         if let Some(data) = waiting.take() {
-            started = started || has_parameters(&data);
-            if started {
+            let kind = picture_kind(&data);
+            started = started || kind.sps;
+            if !started && kind.idr {
+                // A fresh decoder still needs sequence parameters.
+                recovering = true;
+                drop_until_keyframe.store(true, Ordering::Relaxed);
+                wants.store(true, Ordering::Relaxed);
+            }
+            if started && (!recovering || kind.can_recover()) {
                 match codec.dequeue_input_buffer(Duration::from_millis(if in_flight > 0 { 1 } else { 4 })).map_err(|error| error.to_string())? {
                     DequeuedInputBufferResult::Buffer(mut buffer) => {
                         let room = buffer.buffer_mut();
                         if data.len() > room.len() {
-                            // Never queue an empty buffer; release it back by requesting a fresh keyframe.
-                            let _ = codec.queue_input_buffer(buffer, 0, 0, start.elapsed().as_micros() as u64, 0);
+                            // Return the acquired input slot and discard dependent queued deltas until an IDR.
+                            codec.queue_input_buffer(buffer, 0, 0, start.elapsed().as_micros() as u64, 0).map_err(|error| error.to_string())?;
+                            recovering = true;
+                            drop_until_keyframe.store(true, Ordering::Relaxed);
                             wants.store(true, Ordering::Relaxed);
                         } else {
                             let size = data.len();
@@ -154,6 +165,7 @@ fn run(codec: &MediaCodec, incoming: &mpsc::Receiver<Arc<[u8]>>, stop: &AtomicBo
                             unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), room.as_mut_ptr() as *mut u8, size) };
                             let time_us = start.elapsed().as_micros() as u64;
                             codec.queue_input_buffer(buffer, 0, size, time_us, 0).map_err(|error| error.to_string())?;
+                            if kind.idr { recovering = false; }
                             in_flight += 1;
                             idle_polls = 0;
                             queued = true;
@@ -211,14 +223,31 @@ fn size(format: &MediaFormat) -> (i32, i32) {
     (side("crop-left", "crop-right", "width"), side("crop-top", "crop-bottom", "height"))
 }
 
-/// Whether the picture carries a sequence parameter set, which a decoder needs first.
-fn has_parameters(data: &[u8]) -> bool {
-    data.windows(4).any(|bytes| bytes[..3] == [0, 0, 1] && bytes[3] & 0x1f == 7)
+/// Annex B access-unit type: SPS/PPS alone must not be mistaken for an independently decodable IDR.
+#[derive(Default)]
+struct PictureKind {
+    sps: bool,
+    pps: bool,
+    idr: bool,
+    other_vcl: bool,
 }
-
-/// Whether the picture is a keyframe (IDR slice or SPS).
-fn is_keyframe(data: &[u8]) -> bool {
-    data.windows(4).any(|bytes| bytes[..3] == [0, 0, 1] && matches!(bytes[3] & 0x1f, 5 | 7))
+impl PictureKind {
+    fn can_recover(&self) -> bool {
+        self.idr || ((self.sps || self.pps) && !self.other_vcl)
+    }
+}
+fn picture_kind(data: &[u8]) -> PictureKind {
+    let mut kind = PictureKind::default();
+    for bytes in data.windows(4).filter(|bytes| bytes[..3] == [0, 0, 1]) {
+        match bytes[3] & 0x1f {
+            1..=4 => kind.other_vcl = true,
+            5 => kind.idr = true,
+            7 => kind.sps = true,
+            8 => kind.pps = true,
+            _ => {}
+        }
+    }
+    kind
 }
 
 #[cfg(test)]
@@ -227,11 +256,17 @@ mod tests {
 
     #[test]
     fn recognizes_keyframes_and_parameters() {
-        let sps_idr = [0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x65, 2];
-        let idr_only = [0, 0, 1, 0x65, 9];
-        let p_frame = [0, 0, 0, 1, 0x41, 9];
-        assert!(has_parameters(&sps_idr) && is_keyframe(&sps_idr));
-        assert!(!has_parameters(&idr_only) && is_keyframe(&idr_only));
-        assert!(!has_parameters(&p_frame) && !is_keyframe(&p_frame));
+        let sps_idr = picture_kind(&[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x65, 2]);
+        let idr_only = picture_kind(&[0, 0, 1, 0x65, 9]);
+        let p_frame = picture_kind(&[0, 0, 0, 1, 0x41, 9]);
+        let sps_only = picture_kind(&[0, 0, 1, 0x67, 1]);
+        let pps_only = picture_kind(&[0, 0, 1, 0x68, 1]);
+        let sps_delta = picture_kind(&[0, 0, 1, 0x67, 1, 0, 0, 1, 0x41, 9]);
+        assert!(sps_idr.sps && sps_idr.idr && sps_idr.can_recover());
+        assert!(!idr_only.sps && idr_only.idr && idr_only.can_recover());
+        assert!(!p_frame.can_recover());
+        assert!(sps_only.sps && sps_only.can_recover() && !sps_only.idr);
+        assert!(pps_only.pps && pps_only.can_recover() && !pps_only.idr);
+        assert!(sps_delta.sps && !sps_delta.can_recover());
     }
 }

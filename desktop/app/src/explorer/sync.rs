@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use lumen_link::data::{Answer, Ask, Entry, Photo, Place, What, Why};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, HANDLE, NTSTATUS, WAIT_OBJECT_0,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_MORE_FILES, HANDLE, NTSTATUS, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::CloudFilters::{
     CfConnectSyncRoot, CfConvertToPlaceholder, CfCreatePlaceholders, CfDisconnectSyncRoot, CfExecute,
@@ -26,7 +26,7 @@ use windows::Win32::Storage::CloudFilters::{
     CF_CALLBACK_TYPE_FETCH_PLACEHOLDERS, CF_CALLBACK_TYPE_NONE, CF_CALLBACK_TYPE_NOTIFY_DELETE,
     CF_CALLBACK_TYPE_NOTIFY_RENAME, CF_CONNECTION_KEY, CF_CONNECT_FLAG_BLOCK_SELF_IMPLICIT_HYDRATION,
     CF_CONNECT_FLAG_REQUIRE_FULL_FILE_PATH, CF_CONNECT_FLAG_REQUIRE_PROCESS_INFO,
-    CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CREATE_FLAG_NONE, CF_FS_METADATA, CF_HARDLINK_POLICY_NONE,
+    CF_CONVERT_FLAG_ENABLE_ON_DEMAND_POPULATION, CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CREATE_FLAG_NONE, CF_FS_METADATA, CF_HARDLINK_POLICY_NONE,
     CF_HYDRATION_POLICY, CF_HYDRATION_POLICY_FULL, CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED,
     CF_INSYNC_POLICY_NONE, CF_OPERATION_ACK_DELETE_FLAG_NONE, CF_OPERATION_ACK_RENAME_FLAG_NONE,
     CF_OPERATION_INFO, CF_OPERATION_PARAMETERS, CF_OPERATION_PARAMETERS_0_0,
@@ -40,7 +40,7 @@ use windows::Win32::Storage::CloudFilters::{
     CF_PLACEHOLDER_CREATE_INFO, CF_PLACEHOLDER_INFO_BASIC, CF_PLACEHOLDER_INFO_STANDARD,
     CF_PLACEHOLDER_MANAGEMENT_POLICY_DEFAULT, CF_PLACEHOLDER_STANDARD_INFO,
     CF_PLACEHOLDER_STATE_PARTIAL, CF_PLACEHOLDER_STATE_PLACEHOLDER, CF_POPULATION_POLICY,
-    CF_POPULATION_POLICY_ALWAYS_FULL, CF_POPULATION_POLICY_MODIFIER_NONE,
+    CF_POPULATION_POLICY_FULL, CF_POPULATION_POLICY_MODIFIER_NONE,
     CF_REGISTER_FLAG_MARK_IN_SYNC_ON_ROOT, CF_REGISTER_FLAG_UPDATE, CF_SYNC_POLICIES,
     CF_PROVIDER_STATUS_CONNECTIVITY_LOST, CF_PROVIDER_STATUS_IDLE,
     CF_SYNC_REGISTRATION, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC,
@@ -152,6 +152,7 @@ unsafe impl Send for MountedPhone {}
 
 impl Drop for MountedPhone {
     fn drop(&mut self) {
+        self._context.mounted.store(false, Ordering::Release);
         if !self.stop_event.is_invalid() {
             unsafe {
                 let _ = SetEvent(self.stop_event);
@@ -193,11 +194,17 @@ pub(crate) struct PhoneContext {
     uploads_pending: Mutex<HashSet<PathBuf>>,
     reconciling: AtomicBool,
     populated: AtomicBool,
+    mounted: AtomicBool,
     last_sync: Mutex<Option<SystemTime>>,
     status_registry: Arc<status_ui::StatusRegistry>,
 }
 
 impl PhoneContext {
+    fn ready_to_populate(&self) -> bool {
+        let spec = self.spec.lock().unwrap();
+        self.mounted.load(Ordering::Acquire) && spec.online && spec.storage
+    }
+
     fn cancel_flag(&self, transfer_key: i64, request_key: i64) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         self.cancels.lock().unwrap().insert((transfer_key, request_key), Arc::clone(&flag));
@@ -854,7 +861,7 @@ impl Explorer {
                     Modifier: CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED,
                 },
                 Population: CF_POPULATION_POLICY {
-                    Primary: CF_POPULATION_POLICY_ALWAYS_FULL,
+                    Primary: CF_POPULATION_POLICY_FULL,
                     Modifier: CF_POPULATION_POLICY_MODIFIER_NONE,
                 },
                 InSync: CF_INSYNC_POLICY_NONE,
@@ -897,6 +904,7 @@ impl Explorer {
             uploads_pending: Mutex::new(HashSet::new()),
             reconciling: AtomicBool::new(false),
             populated: AtomicBool::new(false),
+            mounted: AtomicBool::new(true),
             last_sync: Mutex::new(Some(SystemTime::now())),
             status_registry: Arc::clone(&self.status_registry),
         });
@@ -1093,6 +1101,11 @@ fn transfer_placeholders_empty(connection_key: CF_CONNECTION_KEY, transfer_key: 
     unsafe { CfExecute(&op_info, &mut op_params) }
 }
 
+// A directory, even with size zero, may have uncrawled children. Keep its lazy fetch enabled.
+fn is_empty_file(entry: &Entry) -> bool {
+    !entry.folder && entry.size == 0
+}
+
 fn ferp_compressed(folder: bool, identity_len: usize) -> bool {
     let header = if folder { 0x6C } else { 0x78 };
     header + ((identity_len + 3) & !3) >= 0x100
@@ -1127,6 +1140,10 @@ unsafe extern "system" fn on_fetch_placeholders(info_ptr: *const CF_CALLBACK_INF
                 return;
             }
         };
+        if !context.ready_to_populate() {
+            guard.complete(STATUS_CLOUD_FILE_ACCESS_DENIED);
+            return;
+        }
         let mut deduped = dedup_windows_names(&entries);
         // Keep uncompressed (< 256-byte FeRp) entries ahead of compressed ones to avoid cldflt.sys batch corruption.
         deduped.sort_by_key(|(_, entry)| ferp_compressed(entry.folder, entry.path.len()));
@@ -1137,7 +1154,7 @@ unsafe extern "system" fn on_fetch_placeholders(info_ptr: *const CF_CALLBACK_INF
             .enumerate()
             .map(|(idx, (_, entry))| {
                 let ft = unix_ms_to_filetime(entry.modified);
-                let flags = if entry.folder || entry.size == 0 {
+                let flags = if is_empty_file(entry) {
                     CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC | CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION
                 } else {
                     CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC
@@ -1773,7 +1790,7 @@ async fn upload_one(context: &PhoneContext, path: PathBuf) {
                 };
                 if let Some(dir) = parent_android {
                     let android_id = join_android_path(&dir, &saved_name);
-                    let _ = convert_to_placeholder(&final_path, &android_id);
+                    let _ = convert_to_placeholder(&final_path, &android_id, false);
                 }
             } else {
                 let _ = fs::remove_file(&path);
@@ -1825,14 +1842,9 @@ fn crawl_priority(name: &str) -> u8 {
 
 async fn reconcile_tree(context: &Arc<PhoneContext>) {
     let Some(_guard) = ReconcileGuard::try_acquire(&context.reconciling) else { return };
-    let Some(door) = (context.doors)(&context.phone_id) else {
-        log::debug!("Explorer reconcile skipped: phone data door unavailable");
-        return;
-    };
-    if !context.spec.lock().unwrap().storage {
-        log::debug!("Explorer reconcile skipped: storage permission off");
-        return;
-    }
+    context.populated.store(false, Ordering::Relaxed);
+    let Some(door) = (context.doors)(&context.phone_id) else { return };
+    if !context.ready_to_populate() { return; }
     if !context.photo_index.is_loaded() {
         let ctx = Arc::clone(context);
         let warm_door = door.clone();
@@ -1848,110 +1860,129 @@ async fn reconcile_tree(context: &Arc<PhoneContext>) {
             return;
         }
     };
-    reconcile_dir(&context.root, &root_entries, true);
-    mark_dir_populated(&context.root);
-    if !root_entries.is_empty() {
-        context.populated.store(true, Ordering::Relaxed);
+    if !context.ready_to_populate()
+        || !reconcile_dir(&context.root, &root_entries, true)
+        || !mark_dir_populated(&context.root)
+    {
+        return;
     }
 
-    let ns_clsid = context.namespace_clsid.lock().unwrap().clone();
     let mut shortcuts_synced = false;
-    for vol in root_entries.iter().filter(|e| e.folder) {
-        let Some(door) = (context.doors)(&context.phone_id) else { return };
-        if !context.spec.lock().unwrap().storage {
-            return;
-        }
-        let vol_local = context.root.join(safe_windows_name(&vol.name));
-        if !vol_local.is_dir() || !is_placeholder(&vol_local) {
-            continue;
-        }
-        let Ok(vol_entries) = context.pool.ask_folder(&door, &vol.path).await else { continue };
-        reconcile_dir(&vol_local, &vol_entries, false);
-        mark_dir_populated(&vol_local);
-        if !shortcuts_synced {
-            shell::sync_shortcuts(
-                &context.root,
-                &vol_local,
-                &ns_clsid,
-                context.packaged_namespace.load(Ordering::Relaxed),
-            );
-            shortcuts_synced = true;
-        }
-        shell::notify_dir_updated(&vol_local);
-        populate_volume(context, &vol_local, &vol_entries).await;
+    let mut complete = true;
+    // The same names that reconcile_dir assigned, including collision suffixes.
+    for (name, vol) in dedup_windows_names(&root_entries) {
+        if !vol.folder { continue; }
+        complete &= reconcile_volume(context, &context.root.join(name), vol, &mut shortcuts_synced).await;
     }
 
-    let at = SystemTime::now();
-    *context.last_sync.lock().unwrap() = Some(at);
-    context.status_registry.set_last_sync(&context.phone_id, at);
-    shell::notify_dir_updated(&context.root);
+    if complete && context.ready_to_populate() {
+        context.populated.store(true, Ordering::Relaxed);
+        let at = SystemTime::now();
+        *context.last_sync.lock().unwrap() = Some(at);
+        context.status_registry.set_last_sync(&context.phone_id, at);
+        shell::notify_dir_updated(&context.root);
+    }
 }
 
-async fn populate_volume(context: &Arc<PhoneContext>, vol_local: &Path, vol_entries: &[Entry]) {
-    let mut visited = HashSet::new();
-    visited.insert(vol_local.to_path_buf());
-    let mut seed: Vec<(u8, PathBuf, String)> = vol_entries
-        .iter()
-        .filter(|e| e.folder && !should_skip_crawl(&e.path, &e.name))
-        .map(|e| (crawl_priority(&e.name), vol_local.join(safe_windows_name(&e.name)), e.path.clone()))
-        .collect();
-    seed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
-    for (_, local_dir, android_dir) in seed {
-        if local_dir.is_dir() && is_placeholder(&local_dir) && visited.insert(local_dir.clone()) {
-            queue.push_back((local_dir, android_dir, 1));
-        }
-    }
+fn matches_folder_identity(local_dir: &Path, android_dir: &str) -> bool {
+    local_dir.is_dir() && is_placeholder(local_dir)
+        && read_placeholder_identity(local_dir).as_deref() == Some(android_dir)
+}
 
+async fn reconcile_volume(context: &Arc<PhoneContext>, vol_local: &Path, vol: &Entry, shortcuts_synced: &mut bool) -> bool {
+    if !context.ready_to_populate() || !matches_folder_identity(vol_local, &vol.path) { return false; }
+    let Some(door) = (context.doors)(&context.phone_id) else { return false };
+    let Ok(entries) = context.pool.ask_folder(&door, &vol.path).await else { return false };
+    if !context.ready_to_populate() || !matches_folder_identity(vol_local, &vol.path)
+        || !reconcile_dir(vol_local, &entries, false) || !mark_dir_populated(vol_local)
+    {
+        return false;
+    }
+    if !*shortcuts_synced {
+        let ns_clsid = context.namespace_clsid.lock().unwrap().clone();
+        shell::sync_shortcuts(
+            &context.root,
+            vol_local,
+            &ns_clsid,
+            context.packaged_namespace.load(Ordering::Relaxed),
+        );
+        *shortcuts_synced = true;
+    }
+    shell::notify_dir_updated(vol_local);
+    populate_volume(context, vol_local, &entries).await
+}
+
+type CrawlItem = (PathBuf, String, usize);
+
+fn crawl_children(local_dir: &Path, entries: &[Entry], depth: usize) -> Vec<CrawlItem> {
+    if depth > MAX_CRAWL_DEPTH { return Vec::new(); }
+    // Deduplicate *before* filtering directories so a file that takes a name
+    // also reserves it, exactly as reconcile_dir does.
+    let mut folders: Vec<_> = dedup_windows_names(entries).into_iter()
+        .filter(|(_, entry)| entry.folder && !should_skip_crawl(&entry.path, &entry.name))
+        .map(|(name, entry)| (crawl_priority(&entry.name), local_dir.join(name), entry.path.clone()))
+        .collect();
+    folders.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    folders.into_iter().map(|(_, local, android)| (local, android, depth)).collect()
+}
+
+async fn populate_volume(context: &Arc<PhoneContext>, vol_local: &Path, vol_entries: &[Entry]) -> bool {
+    let mut queue: VecDeque<_> = crawl_children(vol_local, vol_entries, 1).into();
     let mut crawled = 0usize;
+    let mut complete = true;
     while !queue.is_empty() && crawled < MAX_CRAWL_DIRS {
-        let Some(door) = (context.doors)(&context.phone_id) else { return };
-        if !context.spec.lock().unwrap().storage {
-            return;
-        }
+        let Some(door) = (context.doors)(&context.phone_id) else { return false };
+        if !context.ready_to_populate() { return false; }
         let mut batch = tokio::task::JoinSet::new();
         while batch.len() < CRAWL_CONCURRENCY && crawled < MAX_CRAWL_DIRS {
             let Some((local_dir, android_dir, depth)) = queue.pop_front() else { break };
             crawled += 1;
+            if !matches_folder_identity(&local_dir, &android_dir) {
+                complete = false;
+                continue;
+            }
             let ctx = Arc::clone(context);
             let door = door.clone();
             batch.spawn(async move {
                 let res = ctx.pool.ask_folder(&door, &android_dir).await;
-                (local_dir, depth, res)
+                (local_dir, android_dir, depth, res)
             });
         }
-        while let Some(Ok((local_dir, depth, res))) = batch.join_next().await {
-            let Ok(entries) = res else { continue };
-            reconcile_dir(&local_dir, &entries, false);
-            mark_dir_populated(&local_dir);
+        while let Some(joined) = batch.join_next().await {
+            if !context.ready_to_populate() { return false; }
+            let Ok((local_dir, android_dir, depth, Ok(entries))) = joined else {
+                complete = false;
+                continue;
+            };
+            // Never apply a remote listing to a different placeholder, even
+            // if a colliding name or a directory replacement happened in flight.
+            if !matches_folder_identity(&local_dir, &android_dir)
+                || !reconcile_dir(&local_dir, &entries, false)
+                || !mark_dir_populated(&local_dir)
+            {
+                complete = false;
+                continue;
+            }
             if depth <= 2 {
                 shell::notify_dir_updated(&local_dir);
             }
-            if depth + 1 <= MAX_CRAWL_DEPTH {
-                let mut children: Vec<(u8, PathBuf, String)> = entries
-                    .iter()
-                    .filter(|e| e.folder && !should_skip_crawl(&e.path, &e.name))
-                    .map(|e| (crawl_priority(&e.name), local_dir.join(safe_windows_name(&e.name)), e.path.clone()))
-                    .collect();
-                children.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                for (_, child_local, child_android) in children {
-                    if child_local.is_dir() && is_placeholder(&child_local) && visited.insert(child_local.clone()) {
-                        queue.push_back((child_local, child_android, depth + 1));
-                    }
-                }
-            }
+            queue.extend(crawl_children(&local_dir, &entries, depth + 1));
         }
     }
+    // Skipped/capped directories remain lazy; failed attempted listings can
+    // retry on the next ready sync. The crawl limit is not a storage limit.
+    complete
 }
 
-fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
+fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) -> bool {
     let deduped = dedup_windows_names(entries);
     let mut remote_map: HashMap<String, (String, &Entry)> = HashMap::new();
     for (win_name, entry) in deduped {
         remote_map.insert(win_name.to_lowercase(), (win_name, entry));
     }
 
-    let existing = list_dir_entries(local_dir);
+    let Some(existing) = list_dir_entries(local_dir) else { return false };
+    let mut complete = true;
     let mut existing_lower = HashSet::new();
     for item in existing {
         let lower = item.name.to_lowercase();
@@ -1963,16 +1994,21 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
         existing_lower.insert(lower.clone());
         if let Some((_, remote)) = remote_map.get(&lower) {
             if item.is_dir && remote.folder && !item.is_placeholder {
-                if let Err(err) = convert_to_placeholder(&item_path, &remote.path) {
-                    log::debug!("Could not restore placeholder tag for {}: {err}", item_path.display());
-                } else {
-                    mark_dir_populated(&item_path);
+                if let Err(err) = convert_to_placeholder(&item_path, &remote.path, true) {
+                    log::debug!("Could not restore Explorer directory placeholder: {err}");
+                    complete = false;
                 }
-            } else if item.is_placeholder && !item.is_dir && !remote.folder {
+            } else if !item.is_placeholder || item.is_dir != remote.folder
+                || read_placeholder_identity(&item_path).as_deref() != Some(remote.path.as_str())
+            {
+                // A local copy or a placeholder for a different Android name
+                // is not safe to rebind or overwrite merely because names collide.
+                complete = false;
+            } else if !item.is_dir {
                 let expected_size = remote.size as i64;
                 let expected_ft = unix_ms_to_filetime(remote.modified);
                 if item.size != expected_size || (expected_ft != 0 && item.write_time != expected_ft) {
-                    update_placeholder(&item_path, expected_size, expected_ft, remote.path.as_bytes());
+                    complete &= update_placeholder(&item_path, expected_size, expected_ft, remote.path.as_bytes());
                 }
             }
         } else if item.is_placeholder {
@@ -1993,7 +2029,7 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
         }
         let wide_name = wide_os(OsStr::new(&name));
         let ft = unix_ms_to_filetime(entry.modified);
-        let flags = if entry.folder || entry.size == 0 {
+        let flags = if is_empty_file(entry) {
             CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC | CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION
         } else {
             CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC
@@ -2018,8 +2054,10 @@ fn reconcile_dir(local_dir: &Path, entries: &[Entry], is_root: bool) {
         let result = unsafe { CfCreatePlaceholders(&directory, std::slice::from_mut(&mut info), CF_CREATE_FLAG_NONE, None) };
         if let Err(error) = result.and_then(|_| info.Result.ok()) {
             log::warn!("Could not create Explorer placeholder: {error}");
+            complete = false;
         }
     }
+    complete
 }
 
 fn clean_stale_non_placeholder_dirs(dir: &Path, is_root: bool) {
@@ -2039,7 +2077,7 @@ fn clean_stale_non_placeholder_dirs(dir: &Path, is_root: bool) {
     }
 }
 
-fn mark_dir_populated(path: &Path) {
+fn mark_dir_populated(path: &Path) -> bool {
     let path_wide = wide_os(path.as_os_str());
     let Ok(handle) = (unsafe {
         CreateFileW(
@@ -2052,9 +2090,9 @@ fn mark_dir_populated(path: &Path) {
             None,
         )
     }) else {
-        return;
+        return false;
     };
-    let _ = unsafe {
+    let result = unsafe {
         CfUpdatePlaceholder(
             handle,
             None,
@@ -2067,6 +2105,7 @@ fn mark_dir_populated(path: &Path) {
         )
     };
     let _ = unsafe { CloseHandle(handle) };
+    result.is_ok()
 }
 
 // ---------------------------------------------------------------------- Win32 placeholder helpers
@@ -2079,12 +2118,16 @@ struct LocalItem {
     write_time: i64,
 }
 
-fn list_dir_entries(dir: &Path) -> Vec<LocalItem> {
+fn list_dir_entries(dir: &Path) -> Option<Vec<LocalItem>> {
     let mut out = Vec::new();
     let pattern = wide_os(OsStr::new(&format!(r"{}\*", dir.display())));
     let mut data = WIN32_FIND_DATAW::default();
-    let Ok(handle) = (unsafe { FindFirstFileW(PCWSTR(pattern.as_ptr()), &mut data) }) else { return out };
-    loop {
+    let handle = match unsafe { FindFirstFileW(PCWSTR(pattern.as_ptr()), &mut data) } {
+        Ok(handle) => handle,
+        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() && dir.is_dir() => return Some(out),
+        Err(_) => return None,
+    };
+    let complete = loop {
         let len = data.cFileName.iter().position(|&c| c == 0).unwrap_or(data.cFileName.len());
         let name = String::from_utf16_lossy(&data.cFileName[..len]);
         if name != "." && name != ".." {
@@ -2099,12 +2142,12 @@ fn list_dir_entries(dir: &Path) -> Vec<LocalItem> {
                 write_time,
             });
         }
-        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
-            break;
+        if let Err(error) = unsafe { FindNextFileW(handle, &mut data) } {
+            break error.code() == ERROR_NO_MORE_FILES.to_hresult();
         }
-    }
+    };
     let _ = unsafe { FindClose(handle) };
-    out
+    complete.then_some(out)
 }
 
 fn dir_placeholder_state(path: &Path) -> Option<(bool, bool)> {
@@ -2173,7 +2216,7 @@ fn unhydrated_size(path: &Path) -> Option<i64> {
     Some(info.OnDiskDataSize)
 }
 
-fn convert_to_placeholder(path: &Path, android_id: &str) -> windows::core::Result<()> {
+fn convert_to_placeholder(path: &Path, android_id: &str, directory: bool) -> windows::core::Result<()> {
     let path_wide = wide_os(path.as_os_str());
     let handle = unsafe {
         CreateFileW(
@@ -2186,14 +2229,19 @@ fn convert_to_placeholder(path: &Path, android_id: &str) -> windows::core::Resul
             None,
         )
     }?;
+    let flags = if directory {
+        CF_CONVERT_FLAG_MARK_IN_SYNC | CF_CONVERT_FLAG_ENABLE_ON_DEMAND_POPULATION
+    } else {
+        CF_CONVERT_FLAG_MARK_IN_SYNC
+    };
     let res = unsafe {
-        CfConvertToPlaceholder(handle, Some(android_id.as_ptr().cast()), android_id.len() as u32, CF_CONVERT_FLAG_MARK_IN_SYNC, None, None)
+        CfConvertToPlaceholder(handle, Some(android_id.as_ptr().cast()), android_id.len() as u32, flags, None, None)
     };
     let _ = unsafe { CloseHandle(handle) };
     res
 }
 
-fn update_placeholder(path: &Path, size: i64, write_time: i64, identity: &[u8]) {
+fn update_placeholder(path: &Path, size: i64, write_time: i64, identity: &[u8]) -> bool {
     let path_wide = wide_os(path.as_os_str());
     let Ok(handle) = (unsafe {
         CreateFileW(
@@ -2206,7 +2254,7 @@ fn update_placeholder(path: &Path, size: i64, write_time: i64, identity: &[u8]) 
             None,
         )
     }) else {
-        return;
+        return false;
     };
     let meta = CF_FS_METADATA {
         BasicInfo: FILE_BASIC_INFO {
@@ -2218,7 +2266,7 @@ fn update_placeholder(path: &Path, size: i64, write_time: i64, identity: &[u8]) 
         },
         FileSize: size,
     };
-    let _ = unsafe {
+    let result = unsafe {
         CfUpdatePlaceholder(
             handle,
             Some(&meta),
@@ -2231,6 +2279,7 @@ fn update_placeholder(path: &Path, size: i64, write_time: i64, identity: &[u8]) 
         )
     };
     let _ = unsafe { CloseHandle(handle) };
+    result.is_ok()
 }
 
 fn wide_os(s: &OsStr) -> Vec<u16> {
@@ -2256,6 +2305,11 @@ mod tests {
         fs::write(phone_root.join("notes.txt"), b"hello explorer").unwrap();
         fs::write(phone_root.join("empty.txt"), b"").unwrap();
         fs::create_dir_all(phone_root.join("DCIM/Camera")).unwrap();
+        fs::create_dir_all(phone_root.join(".hidden")).unwrap();
+        fs::write(phone_root.join(".hidden/late.txt"), b"lazy hidden").unwrap();
+        let deep = (0..MAX_CRAWL_DEPTH + 1).fold(PathBuf::new(), |path, _| path.join("d"));
+        fs::create_dir_all(phone_root.join(&deep)).unwrap();
+        fs::write(phone_root.join(&deep).join("late.txt"), b"lazy deep").unwrap();
         let downloads = phone_root.join("Download");
         fs::create_dir_all(&downloads).unwrap();
         let mut mixed = Vec::new();
@@ -2316,7 +2370,7 @@ mod tests {
             out.stdout
         };
 
-        // 1. Root and subfolder placeholders populate automatically under AlwaysFull.
+        // 1. Common root and subfolder placeholders populate automatically; lazy fallback remains enabled.
         let wait_for = |dir: &Path, expected: &str| {
             let mut last = Vec::new();
             for _ in 0..40 {
@@ -2351,10 +2405,22 @@ mod tests {
             assert!(inside.iter().any(|n| n == name), "missing {name} in {inside:?}");
         }
         wait_for(&vol.join("DCIM/Camera"), "big.bin");
+        // These paths lie outside the eager crawl; an actual Explorer-style external enumeration still fetches them.
+        wait_for(&vol.join(".hidden"), "late.txt");
+        assert_eq!(ext_read(&vol.join(".hidden/late.txt")), b"lazy hidden");
+        // Enumerate one level at a time as a user would navigate a lazy nested folder.
+        let mut current = vol.clone();
+        for part in deep.components() {
+            let name = part.as_os_str().to_str().unwrap();
+            wait_for(&current, name);
+            current.push(part.as_os_str());
+        }
+        wait_for(&current, "late.txt");
+        assert_eq!(ext_read(&current.join("late.txt")), b"lazy deep");
         // A directory listing can succeed even when individual Cloud Files identities are unreadable.
         let local_downloads = vol.join("Download");
         for _ in 0..80 {
-            if list_dir_entries(&local_downloads).len() == mixed.len() {
+            if list_dir_entries(&local_downloads).is_some_and(|items| items.len() == mixed.len()) {
                 break;
             }
             thread::sleep(Duration::from_millis(100));
@@ -2426,6 +2492,25 @@ mod tests {
         assert!(!should_skip_crawl("Internal storage/DCIM", "DCIM"));
         assert!(!should_skip_crawl("Internal storage/Download", "Download"));
         assert!(!should_skip_crawl("Internal storage/Android/media/com.whatsapp/WhatsApp/Media", "Media"));
+    }
+
+    #[test]
+    fn directory_flags_keep_lazy_population_and_crawl_uses_exact_collision_names() {
+        let entries = vec![
+            Entry { name: "Foo".into(), path: "vol/Foo".into(), ..Default::default() },
+            Entry { name: "foo".into(), path: "vol/foo".into(), folder: true, ..Default::default() },
+            Entry { name: "FOO".into(), path: "vol/FOO".into(), folder: true, ..Default::default() },
+            Entry { name: ".hidden".into(), path: "vol/.hidden".into(), folder: true, ..Default::default() },
+        ];
+        assert!(is_empty_file(&entries[0]));
+        assert!(!is_empty_file(&entries[1]));
+        assert!(!is_empty_file(&entries[3]));
+        let parent = Path::new("root");
+        let mapped = crawl_children(parent, &entries, 1);
+        assert!(mapped.contains(&(parent.join("foo (2)"), "vol/foo".into(), 1)));
+        assert!(mapped.contains(&(parent.join("FOO (3)"), "vol/FOO".into(), 1)));
+        assert_eq!(mapped.len(), 2);
+        assert!(crawl_children(parent, &entries, MAX_CRAWL_DEPTH + 1).is_empty());
     }
 
     #[test]

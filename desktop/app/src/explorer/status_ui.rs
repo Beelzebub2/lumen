@@ -122,7 +122,7 @@ pub fn register_packaged_sync_root(
     info.SetHydrationPolicy(StorageProviderHydrationPolicy::Full).map_err(|e| e.to_string())?;
     info.SetHydrationPolicyModifier(StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed)
         .map_err(|e| e.to_string())?;
-    info.SetPopulationPolicy(StorageProviderPopulationPolicy::AlwaysFull).map_err(|e| e.to_string())?;
+    info.SetPopulationPolicy(StorageProviderPopulationPolicy::Full).map_err(|e| e.to_string())?;
     info.SetInSyncPolicy(
         StorageProviderInSyncPolicy::FileCreationTime | StorageProviderInSyncPolicy::FileLastWriteTime,
     )
