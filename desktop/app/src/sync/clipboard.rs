@@ -105,6 +105,11 @@ fn upload_cloud_format() -> u32 {
     cached_format(&ID, w!("CanUploadToCloudClipboard"))
 }
 
+fn local_sign_in_format() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    cached_format(&ID, w!("PhoneDeskSync.LocalSignIn.v1"))
+}
+
 /// Windows' monotonic clipboard sequence counter, usable without opening the clipboard.
 pub fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
@@ -158,11 +163,14 @@ pub enum ReadResult {
 /// marked secret. What a program offers as text and as a picture, such as cells of a table, counts as text.
 pub fn read_checked(skip_secret: bool, pictures: bool) -> ReadResult {
     let Some(_open) = Open::new(None) else { return ReadResult::Empty };
-    if skip_secret && marked_secret() {
+    if available(local_sign_in_format()) || (skip_secret && marked_secret()) {
         return ReadResult::Secret;
     }
     if available(CF_UNICODETEXT.0 as u32) {
         if let Some(text) = text() {
+            if local_sign_in_format() == 0 && lumen_link::remote::valid_google_code(&text) {
+                return ReadResult::Secret;
+            }
             return ReadResult::Content(Content::Text(text));
         }
     }
@@ -246,6 +254,30 @@ pub fn write_text(window: Owner, text: &str, sensitive: bool) -> Option<u32> {
     write(window, &[(CF_UNICODETEXT.0 as u32, &bytes)], sensitive)
 }
 
+/// Writes the private code only once all required Windows privacy formats were set.
+fn private_formats(markers: [u32; 4], bytes: &[u8], mut set: impl FnMut(u32, &[u8]) -> bool) -> bool {
+    if markers.contains(&0) { return false; }
+    let zero = 0u32.to_le_bytes();
+    if !markers.into_iter().all(|format| set(format, &zero)) { return false; }
+    set(CF_UNICODETEXT.0 as u32, bytes)
+}
+
+/// Never falls back to the ordinary clipboard writer if a required marker fails.
+pub fn write_private_text(window: Owner, text: &str) -> Option<u32> {
+    if !lumen_link::remote::valid_google_code(text) { return None; }
+    let markers = [exclude_monitor_format(), include_history_format(), upload_cloud_format(), local_sign_in_format()];
+    if markers.contains(&0) { return None; }
+    {
+        let _open = Open::new(Some(window.0))?;
+        unsafe { EmptyClipboard() }.ok()?;
+        let bytes: Vec<u8> = text.encode_utf16().chain([0]).flat_map(|unit| unit.to_le_bytes()).collect();
+        if !private_formats(markers, &bytes, |format, data| {
+            global(data).is_some_and(|memory| unsafe { SetClipboardData(format, Some(memory)) }.is_ok())
+        }) { return None; }
+    }
+    Some(sequence_number())
+}
+
 /// Puts a picture on the clipboard, owned by `window`: as the bitmap every program can paste, and as the PNG when
 /// it came as one, for programs that show what is see-through. Returns the new clipboard sequence number on success.
 pub fn write_picture(window: Owner, file: &[u8], dib: &[u8], sensitive: bool) -> Option<u32> {
@@ -325,6 +357,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn private_formats_fail_closed_before_text() {
+        let markers = [101, 102, 103, 104];
+        for failed in markers {
+            let mut seen = Vec::new();
+            assert!(!private_formats(markers, b"synthetic", |format, _| {
+                seen.push(format);
+                failed != format
+            }));
+            assert!(!seen.contains(&(CF_UNICODETEXT.0 as u32)));
+        }
+        let mut seen = Vec::new();
+        assert!(!private_formats([0, 102, 103, 104], b"synthetic", |format, _| { seen.push(format); true }));
+        assert!(seen.is_empty());
+        assert!(private_formats(markers, b"synthetic", |format, _| { seen.push(format); true }));
+        assert_eq!(seen, [101, 102, 103, 104, CF_UNICODETEXT.0 as u32]);
+    }
+
     // cargo test -p lumen-desktop -- --ignored copies_go_on_the_clipboard_and_come_off_it
     #[test]
     #[ignore = "moves the whole process to another window station, so run it by itself"]
@@ -339,6 +389,13 @@ mod tests {
         assert!(write_text(window, "a password", true).is_some());
         assert!(read(true, true).is_none(), "marked secret");
         assert!(matches!(read(false, true), Some(Content::Text(_))));
+
+        let code = "ab".repeat(32);
+        assert!(write_private_text(window, &code).is_some());
+        assert!(owned_by(window));
+        assert!(matches!(read_checked(false, true), ReadResult::Secret));
+        assert!(write_text(window, "non-secret copy", false).is_some());
+        assert!(matches!(read(false, true), Some(Content::Text(text)) if text == "non-secret copy"));
 
         // A red and a green pixel.
         let mut bitmap: Vec<u8> = [40, 2, 1, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|value: &u32| value.to_le_bytes()).collect();

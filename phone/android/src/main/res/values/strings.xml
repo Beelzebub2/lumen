@@ -145,6 +145,8 @@
     <string name="remote_no_commands">Commands you add in PhoneDeskSync on the PC, under Settings, Phone remote, show here.</string>
 
     <string name="copy_nothing">Nothing to send. Copy something first.</string>
+    <string name="copy_private_sign_in">This sign-in code stays on this phone.</string>
+    <string name="copy_private_sign_in_manual">Private copying is unavailable. Type the code from PhoneDeskSync instead.</string>
     <string name="copy_unreadable">PhoneDeskSync couldn\'t read the copied picture.</string>
     <string name="copy_no_pc">No PC that takes pictures is linked right now.</string>
 

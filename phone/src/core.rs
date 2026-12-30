@@ -86,6 +86,7 @@ pub struct State {
     pub meter: Meter,
     /// Where Remote Link stands, by the saved PC's ID; nothing for a PC where there is nothing to say.
     pub remote: std::collections::HashMap<String, Remote>,
+    pub google_sign_in: lumen_link::remote::GoogleAvailability,
 }
 
 #[derive(Clone, Debug)]

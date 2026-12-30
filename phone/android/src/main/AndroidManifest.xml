@@ -72,6 +72,10 @@
     <!-- Android 11 and later hide other apps from an app. Lumen lists the ones with an icon in the launcher, for the
          person to choose whose notifications go to their PCs. -->
     <queries>
+        <!-- Detect a sibling installation before putting a private sign-in code on the clipboard. -->
+        <package android:name="dev.lumen.screencast" />
+        <package android:name="dev.lumen.screencast.debug" />
+        <package android:name="uk.rrmtools.phonedesksync" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

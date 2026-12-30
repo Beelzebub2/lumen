@@ -580,6 +580,11 @@ impl Phone {
             }
             (Some(Action::Media { pc, player, action }), _) => crate::shelf::remote(&pc, lumen_link::Message::MediaDo { player, action, at: None }),
             (Some(Action::RemoteOn(pc)), Some(core)) => crate::remote::turn_on_ours(core, pc),
+            (Some(Action::CheckRemoteProviders), Some(core)) => crate::remote::check_google(core),
+            (Some(Action::RemoteGoogle(pc)), Some(core)) => crate::remote::turn_on_google(core, pc),
+            (Some(Action::RemoteGoogleCode(code)), _) => {
+                jvm::tell("openGoogleSignIn", &[&code]);
+            }
             (Some(Action::RemoteElsewhere(pc)), _) => {
                 jvm::tell("remoteDialog", &[&pc]);
             }
@@ -761,6 +766,7 @@ pub fn core_view(core: &Core) -> View {
         meter: state.meter,
         status: core.link_state().status,
         remote: state.remote,
+        google_sign_in: state.google_sign_in,
         now_ms: crate::signal::now_ms(),
         ..View::default()
     }

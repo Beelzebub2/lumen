@@ -59,6 +59,10 @@ public final class PhoneLink {
     private static final String CLIP_LABEL = "PhoneDeskSync";
     /** ClipDescription.EXTRA_IS_SENSITIVE. Android itself knows it since 13, but password managers set it before too. */
     private static final String SENSITIVE = "android.content.extra.IS_SENSITIVE";
+    private static final LocalSignInClipboard localSignIn = new LocalSignInClipboard();
+    // One-way hashes only, never raw codes, in nonbackup private clipboard state.
+    private static final String PRIVATE_SIGN_IN_DIGEST = "privateSignInDigest";
+    private static final String PRIVATE_SIGN_IN_HISTORY = "privateSignInHistory";
 
     private static Context context;
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -210,6 +214,108 @@ public final class PhoneLink {
         });
     }
 
+    /** An app-displayed code stays private even when the platform requires manual typing. */
+    static boolean rememberGoogleSignIn(String code) {
+        try {
+            return context != null && localSignIn.prepare(code, SystemClock.elapsedRealtime(),
+                digest -> persistPrivateSignInDigest(digest, false));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** Main-thread only, before opening the fixed official sign-in page. Never falls back to setClip. */
+    static boolean copyGoogleSignIn(String code) {
+        try {
+            if (!LocalSignInClipboard.canCopy(Build.VERSION.SDK_INT, context.getPackageName(), name -> {
+                try {
+                    context.getPackageManager().getPackageInfo(name, 0);
+                    return true;
+                } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+                    return false;
+                }
+            })) return false;
+            ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+            if (clipboard == null) return false;
+            ClipData clip = ClipData.newPlainText(CLIP_LABEL, code);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(SENSITIVE, true);
+            extras.putBoolean(LocalSignInClipboard.MARKER, true);
+            clip.getDescription().setExtras(extras);
+            if (!localSignIn.prepare(code, SystemClock.elapsedRealtime(), digest -> persistPrivateSignInDigest(digest, true))) return false;
+            clipGeneration.incrementAndGet();
+            // The marker/hash are installed before Android may notify listeners. Do not ignore
+            // unrelated clipboard callbacks for a fixed time window after this private copy.
+            clipboard.setPrimaryClip(clip);
+            ClipDescription written = clipboard.getPrimaryClipDescription();
+            if (!isLocalSignIn(written) || !isSensitive(written)) return false;
+            keepLastCopy(written.getTimestamp());
+            return true;
+        } catch (RuntimeException ignored) {
+            // No code, platform exception or clipboard data enters diagnostics.
+            return false;
+        }
+    }
+
+    private static boolean isLocalSignIn(ClipDescription description) {
+        try {
+            PersistableBundle extras = description == null ? null : description.getExtras();
+            return extras != null && extras.getBoolean(LocalSignInClipboard.MARKER, false);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    private static int bootCount(Context source) {
+        try {
+            return android.provider.Settings.Global.getInt(source.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, -1);
+        } catch (RuntimeException ignored) {
+            return -1;
+        }
+    }
+
+    /** Commit bounded issued-code history before display, and the current digest before clipboard publication. */
+    private static boolean persistPrivateSignInDigest(String digest, boolean current) {
+        SharedPreferences memory = clipMemory();
+        Set<String> previous = memory.getStringSet(PRIVATE_SIGN_IN_HISTORY, java.util.Collections.emptySet());
+        Set<String> next = LocalSignInClipboard.addHistory(previous, digest, bootCount(context), SystemClock.elapsedRealtime());
+        if (next == null) return false;
+        SharedPreferences.Editor change = memory.edit().putStringSet(PRIVATE_SIGN_IN_HISTORY, next);
+        if (current) change.putString(PRIVATE_SIGN_IN_DIGEST, digest);
+        return change.commit();
+    }
+
+    /** If the OS drops our extra, exact digests still block the current and unexpired codes across restart. */
+    static boolean privateSignInText(Context source, String text, boolean observedClipboard) {
+        synchronized (localSignIn) {
+            try {
+                if (source == null) return LocalSignInClipboard.valid(text);
+                SharedPreferences memory = source.getApplicationContext().getSharedPreferences("clipboard", Context.MODE_PRIVATE);
+                String remembered = memory.getString(PRIVATE_SIGN_IN_DIGEST, null);
+                Set<String> history = memory.getStringSet(PRIVATE_SIGN_IN_HISTORY, java.util.Collections.emptySet());
+                long now = SystemClock.elapsedRealtime();
+                int boot = bootCount(source);
+                if (localSignIn.blocks(false, text, now, remembered)
+                    || LocalSignInClipboard.blocksHistory(history, text, boot, now)) return true;
+                Set<String> pruned = LocalSignInClipboard.pruneHistory(history, boot, now);
+                if (pruned == null && LocalSignInClipboard.valid(text)) return true;
+                // Unrelated external ACTION_SEND never changes suppression state. Only observation of
+                // actual different clipboard text retires the current digest, not unexpired history.
+                if (observedClipboard && (remembered != null || (pruned != null && !pruned.equals(history)))) {
+                    SharedPreferences.Editor change = memory.edit();
+                    if (remembered != null) change.remove(PRIVATE_SIGN_IN_DIGEST);
+                    if (pruned != null && !pruned.equals(history)) change.putStringSet(PRIVATE_SIGN_IN_HISTORY, pruned);
+                    change.apply();
+                }
+                return false;
+            } catch (RuntimeException ignored) {
+                // Unreadable private-copy state cannot safely authorize forwarding a possible code.
+                return LocalSignInClipboard.valid(text);
+            }
+        }
+    }
+
     /** Puts a PC's copied picture on the clipboard: the bytes of a PNG or JPEG file. */
     static void setPicture(byte[] file, boolean sensitive, String pc) {
         long gen = clipGeneration.incrementAndGet();
@@ -309,6 +415,10 @@ public final class PhoneLink {
         }
         if (about == null || about.getTimestamp() == lastCopy || about.getTimestamp() < since) return CLIP_UNCHANGED;
         long copy = about.getTimestamp();
+        if (isLocalSignIn(about)) {
+            keepLastCopy(copy);
+            return CLIP_SENT;
+        }
         boolean sensitive = isSensitive(about);
         // Passwords that stay here are not even read.
         if (sensitive && wanted == 1) {
@@ -323,6 +433,12 @@ public final class PhoneLink {
             return CLIP_RETRY;
         }
         if (clip == null || clip.getItemCount() == 0) return CLIP_RETRY;
+        ClipDescription current = clip.getDescription();
+        if (current == null || copy != current.getTimestamp()) return CLIP_RETRY;
+        if (isLocalSignIn(current)) {
+            keepLastCopy(copy);
+            return CLIP_SENT;
+        }
         ClipData.Item item = clip.getItemAt(0);
         Uri address = item.getUri();
         boolean file = address != null && ContentResolver.SCHEME_CONTENT.equals(address.getScheme());
@@ -347,6 +463,10 @@ public final class PhoneLink {
         }
         CharSequence text = file ? item.getText() : item.coerceToText(context);
         if (text != null && text.length() > 0) {
+            if (privateSignInText(context, text.toString(), true)) {
+                keepLastCopy(copy);
+                return CLIP_SENT;
+            }
             clipGeneration.incrementAndGet();
             lastCopy = copy;
             String pcs = Bridge.clipCopied(text.toString(), null, sensitive);
@@ -373,6 +493,10 @@ public final class PhoneLink {
             say(context.getString(R.string.copy_nothing));
             return;
         }
+        if (isLocalSignIn(clip.getDescription())) {
+            say(context.getString(R.string.copy_private_sign_in));
+            return;
+        }
         boolean sensitive = isSensitive(clip.getDescription());
         ClipData.Item item = clip.getItemAt(0);
         Uri address = item.getUri();
@@ -391,14 +515,23 @@ public final class PhoneLink {
             say(context.getString(R.string.copy_nothing));
             return;
         }
-        say(describeShared(Bridge.textShared(text.toString(), sensitive), R.string.share_waiting));
+        if (privateSignInText(context, text.toString(), true)) {
+            say(context.getString(R.string.copy_private_sign_in));
+            return;
+        }
+        say(describeShared(Bridge.textShared(context, text.toString(), sensitive), R.string.share_waiting));
     }
 
     /** Where something sent on purpose went, from what Bridge.textShared or pictureShared answered. */
     static String describeShared(int sent, int nowhere) {
-        if (sent < 0) return context.getString(R.string.share_link_off);
-        if (sent == 0) return context.getString(nowhere);
-        return context.getResources().getQuantityString(R.plurals.share_sent, sent, sent);
+        return describeShared(context, sent, nowhere);
+    }
+
+    static String describeShared(Context source, int sent, int nowhere) {
+        if (sent == Bridge.PRIVATE_SIGN_IN_NOT_SHARED) return source.getString(R.string.copy_private_sign_in);
+        if (sent < 0) return source.getString(R.string.share_link_off);
+        if (sent == 0) return source.getString(nowhere);
+        return source.getResources().getQuantityString(R.plurals.share_sent, sent, sent);
     }
 
     /** Whether the app that copied it marked it as a password or the like. */

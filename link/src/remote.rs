@@ -2,14 +2,14 @@
 use crate::{
     door::Door,
     from_hex,
-    relay::{self, closed, Auth, Enrollment, Ready, Role, SignIn, SignInStep, MAX_FRAME},
+    relay::{self, closed, Auth, Enrollment, Ready, Role, SignIn, SignInFailure, SignInStep, MAX_FRAME},
     secure::v2::{Hello, Transport},
     to_hex,
 };
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message as Frame},
@@ -26,8 +26,81 @@ pub struct Remote {
     pub door: Option<(String, Door)>,
 }
 const DEADLINE: Duration = Duration::from_secs(12);
-/// The server Lumen uses unless someone enters another one. It needs a GitHub account.
+/// The official Remote Link relay. GitHub remains the default sign-in provider.
 pub const OUR_SERVER: &str = "https://relay.lumen.rrmtools.uk";
+const GOOGLE_CAPABILITY_TTL: Duration = Duration::from_secs(60);
+pub const GOOGLE_CODE_TTL: u64 = 300;
+
+/// The same saved pair must still be unbound and enabled while Google sign-in is pending.
+pub fn google_setup_current(expected: &[u8; 32], current: Option<[u8; 32]>, enabled: bool, bound: bool) -> bool {
+    enabled && !bound && current.as_ref() == Some(expected)
+}
+
+/// A transient result of an explicit Remote Link options check. Never persisted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GoogleAvailability {
+    #[default]
+    Unknown,
+    Checking,
+    Checked { available: bool, at: Instant },
+}
+impl GoogleAvailability {
+    pub fn checked(available: bool) -> Self {
+        Self::Checked { available, at: Instant::now() }
+    }
+    pub fn available(self) -> bool {
+        matches!(self, Self::Checked { available: true, at } if at.elapsed() < GOOGLE_CAPABILITY_TTL)
+    }
+    pub fn can_offer(self, official: bool, unbound: bool, enabled: bool) -> bool {
+        official && unbound && enabled && self.available()
+    }
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking the official relay…",
+            Self::Checked { available: false, .. } => "The official relay has no additional sign-in option available.",
+            _ => "Check whether the official relay offers another sign-in method.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInProvider { GitHub, Google }
+impl SignInProvider {
+    fn failure(self, reason: SignInFailure) -> &'static str {
+        if self == Self::GitHub { return reason.text(); }
+        match reason {
+            SignInFailure::Busy | SignInFailure::Expired | SignInFailure::GoogleUnavailable | SignInFailure::GoogleDenied => reason.text(),
+            SignInFailure::TooManyPairs => "This relay account has too many paired devices. Forget one first.",
+            SignInFailure::Blocked => "This relay account can't use this server.",
+            _ => "Google sign-in was refused or is unavailable. Try again later.",
+        }
+    }
+}
+
+/// Google uses only a 32-byte random code written as 64 lowercase hex characters.
+pub fn valid_google_code(code: &str) -> bool {
+    code.len() == 64 && code.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn valid_google_offer(code: &str, seconds: u64) -> bool {
+    valid_google_code(code) && (1..=GOOGLE_CODE_TTL).contains(&seconds)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoogleCapability { available: bool }
+
+fn parse_google_capability(message: &str) -> bool {
+    serde_json::from_str::<GoogleCapability>(message).is_ok_and(|value| value.available)
+}
+
+/// Explicit, bounded, anonymous check of the fixed official WSS origin. Old relays fail closed.
+pub async fn google_available() -> bool {
+    timeout(DEADLINE, async {
+        let Some(mut ws) = dial_limited(OUR_SERVER, "google/capability", 128).await else { return false };
+        text(&mut ws).await.is_some_and(|message| parse_google_capability(&message))
+    }).await.unwrap_or(false)
+}
 
 /// Why there is no remote link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,10 +179,13 @@ fn origin(input: &str) -> Result<String, &'static str> {
     Ok(url.to_string())
 }
 async fn dial(server: &str, path: &str) -> Option<Socket> {
+    dial_limited(server, path, MAX_FRAME).await
+}
+async fn dial_limited(server: &str, path: &str, limit: usize) -> Option<Socket> {
     let url = format!("{}v1/{path}", origin(server).ok()?);
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_FRAME))
-        .max_frame_size(Some(MAX_FRAME));
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit));
     Some(
         tokio_tungstenite::connect_async_with_config(url, Some(config), true)
             .await
@@ -202,7 +278,30 @@ impl Device {
         key: &[u8; 32],
         show: impl FnOnce(String, u64),
     ) -> Result<(Self, String), &'static str> {
+        Self::sign_in_with(server, role, key, SignInProvider::GitHub, |code, seconds| { show(code, seconds); true }).await
+    }
+
+    /// Google enrollment is available only on the official relay after a fresh capability check.
+    pub async fn sign_in_google(
+        role: Role,
+        key: &[u8; 32],
+        show: impl FnOnce(String, u64) -> bool,
+    ) -> Result<(Self, String), &'static str> {
+        if !google_available().await {
+            return Err("Google sign-in is unavailable. Try again later.");
+        }
+        Self::sign_in_with(OUR_SERVER, role, key, SignInProvider::Google, show).await
+    }
+
+    async fn sign_in_with(
+        server: &str,
+        role: Role,
+        key: &[u8; 32],
+        provider: SignInProvider,
+        show: impl FnOnce(String, u64) -> bool,
+    ) -> Result<(Self, String), &'static str> {
         const GONE: &str = "The server can't be reached.";
+        let google = provider == SignInProvider::Google;
         let device = Self::new(server, key)?;
         let request = SignIn {
             public: device.public(),
@@ -210,7 +309,11 @@ impl Device {
             mailbox: device.mailbox.clone(),
         };
         let first = async {
-            let mut ws = dial(&device.server, "signin").await?;
+            let mut ws = if google {
+                dial_limited(OUR_SERVER, "signin-google", 1024).await?
+            } else {
+                dial(&device.server, "signin").await?
+            };
             ws.send(Frame::text(serde_json::to_string(&request).ok()?))
                 .await
                 .ok()?;
@@ -219,16 +322,24 @@ impl Device {
         };
         let (mut ws, first) = timeout(DEADLINE, first).await.ok().flatten().ok_or(GONE)?;
         let (code, seconds) = match first {
+            SignInStep::Code { code, seconds } if google => {
+                if !valid_google_offer(&code, seconds) {
+                    return Err(GONE);
+                }
+                (code, seconds)
+            }
             SignInStep::Code { code, seconds } => (code, seconds.min(3600)),
-            SignInStep::Failed { reason } => return Err(reason.text()),
+            SignInStep::Failed { reason } => return Err(provider.failure(reason)),
             SignInStep::Done { .. } => return Err(GONE),
         };
-        show(code, seconds);
+        if !show(code, seconds) {
+            return Err("Private sign-in state is unavailable. Try again.");
+        }
         let last = timeout(Duration::from_secs(seconds) + DEADLINE, step(&mut ws));
         match last.await.ok().flatten().ok_or(GONE)? {
-            SignInStep::Done { partner } => Ok((device, partner)),
-            SignInStep::Failed { reason } => Err(reason.text()),
-            SignInStep::Code { .. } => Err(GONE),
+            SignInStep::Done { partner } if !google || valid_google_code(&partner) => Ok((device, partner)),
+            SignInStep::Failed { reason } => Err(provider.failure(reason)),
+            _ => Err(GONE),
         }
     }
 
@@ -317,6 +428,45 @@ async fn step(ws: &mut Socket) -> Option<SignInStep> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn google_capability_and_code_are_strict() {
+        assert!(parse_google_capability(r#"{"available":true}"#));
+        for message in ["", "null", "404 Not Found", r#"{"available":false}"#, r#"{"available":"true"}"#,
+            r#"{"available":true,"url":"https://example.test/"}"#, r#"{"available":false,"available":true}"#] {
+            assert!(!parse_google_capability(message));
+        }
+        assert!(valid_google_code(&"0123456789abcdef".repeat(4)));
+        for code in ["a".repeat(63), "A".repeat(64), "z".repeat(64), "0".repeat(65)] {
+            assert!(!valid_google_code(&code));
+        }
+        let code = "ab".repeat(32);
+        assert!(valid_google_offer(&code, 1));
+        assert!(valid_google_offer(&code, 300));
+        assert!(!valid_google_offer(&code, 0));
+        assert!(!valid_google_offer(&code, 301));
+        let available = GoogleAvailability::checked(true);
+        assert!(available.can_offer(true, true, true));
+        // A late capability response must not expose Google for a custom relay, disabled link or bound pair.
+        assert!(!available.can_offer(false, true, true));
+        assert!(!available.can_offer(true, false, true));
+        assert!(!available.can_offer(true, true, false));
+        let key = [1; 32];
+        assert!(google_setup_current(&key, Some(key), true, false));
+        assert!(!google_setup_current(&key, None, true, false));
+        assert!(!google_setup_current(&key, Some([2; 32]), true, false));
+        assert!(!google_setup_current(&key, Some(key), false, false));
+        assert!(!google_setup_current(&key, Some(key), true, true));
+        // Absent/old relay and a result still checking cannot offer a sign-in.
+        assert!(!GoogleAvailability::Unknown.can_offer(true, true, true));
+        assert!(!GoogleAvailability::Checking.can_offer(true, true, true));
+        assert!(GoogleAvailability::checked(true).available());
+        assert!(!GoogleAvailability::checked(false).available());
+        assert!(!GoogleAvailability::Unknown.available());
+        assert!(!(GoogleAvailability::Checked { available: true, at: Instant::now() - GOOGLE_CAPABILITY_TTL }).available());
+        assert_eq!(relay::GOOGLE_SIGN_IN_PAGE, format!("{OUR_SERVER}/v1/google/start"));
+        assert!(!SignInProvider::Google.failure(SignInFailure::TooManyPairs).contains("GitHub"));
+        assert!(SignInProvider::GitHub.failure(SignInFailure::TooManyPairs).contains("GitHub"));
+    }
     #[test]
     fn only_tls_origins() {
         assert_eq!(

@@ -103,6 +103,9 @@ pub enum Request {
     OpenPage(String, String),
     /// Puts a photo of this phone on the clipboard.
     CopyPhoto(String, String),
+    /// Keeps a one-time Google code on this PC only.
+    #[cfg(windows)]
+    CopyGoogleCode(String),
     /// Does something with a player on this phone, at a place in what it plays.
     Media(String, String, MediaAction, Option<u64>),
     Call(String, CallAction),

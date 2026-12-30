@@ -10,7 +10,7 @@ use jni::{
 };
 use lumen_link::{
     relay::Role,
-    remote::{Device, OUR_SERVER},
+    remote::{self, Device, GoogleAvailability, SignInProvider, OUR_SERVER},
     Message,
 };
 use std::{
@@ -164,16 +164,96 @@ fn keep(core: &Core, pc: &str, key: [u8; 32], device: Device) -> bool {
     true
 }
 
+fn google_pair_current(core: &Core, pc: &str, key: &[u8; 32]) -> bool {
+    let settings = core.store.get();
+    let current = settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key());
+    let mailbox = lumen_link::relay::mailbox(key);
+    remote::google_setup_current(key, current, settings.link, settings.relays.contains_key(pc))
+        && !settings.pending_forget.iter().any(|old| old.mailbox == mailbox)
+}
+
+/// Cancel by dropping the pending WebSocket future when the saved pairing changes.
+async fn google_for_current_pc(
+    core: &Core,
+    pc: &str,
+    key: &[u8; 32],
+    show: impl FnOnce(String, u64) -> bool,
+) -> Result<(Device, String), &'static str> {
+    const CANCELLED: &str = "Remote Link setup was cancelled because the pairing or link settings changed.";
+    let mut settings = core.watch_settings();
+    let signin = Device::sign_in_google(Role::Phone, key, show);
+    tokio::pin!(signin);
+    loop {
+        if !google_pair_current(core, pc, key) { return Err(CANCELLED); }
+        tokio::select! {
+            biased;
+            changed = settings.changed() => { if changed.is_err() { return Err(CANCELLED); } }
+            signed = &mut signin => {
+                return if google_pair_current(core, pc, key) { signed } else { Err(CANCELLED) };
+            }
+        }
+    }
+}
+
+/// Keeps a new Google enrollment only if the saved local pairing did not change.
+fn keep_google(core: &Core, pc: &str, key: [u8; 32], device: Device) -> bool {
+    let mut kept = false;
+    core.change_settings(|settings| {
+        if settings.link && !settings.relays.contains_key(pc)
+            && settings.pcs.iter().find(|saved| saved.id == pc).and_then(|saved| saved.link_key()) == Some(key)
+            && !settings.pending_forget.iter().any(|old| old.server == device.server && old.mailbox == device.mailbox) {
+            settings.relays.insert(pc.to_owned(), device);
+            kept = true;
+        }
+    });
+    kept
+}
+
+/// Only a user asking for Remote Link options triggers a capability check.
+pub fn check_google(core: &'static Core) {
+    if !core.store.get().link || core.state().google_sign_in == GoogleAvailability::Checking { return; }
+    core.change(|state| state.google_sign_in = GoogleAvailability::Checking);
+    core.runtime.spawn(async move {
+        let available = remote::google_available().await;
+        let enabled = core.store.get().link;
+        core.change(|state| state.google_sign_in = if enabled { GoogleAvailability::checked(available) } else { GoogleAvailability::Unknown });
+    });
+}
+
 /// Turns on Remote Link for `pc`: with a GitHub account, or with a code from the server's owner.
 pub fn turn_on(core: &'static Core, pc: String, server: String, code: String) {
+    turn_on_with(core, pc, server, code, SignInProvider::GitHub);
+}
+
+pub fn turn_on_google(core: &'static Core, pc: String) {
+    let settings = core.store.get();
+    let Some(key) = key_of(core, &pc) else { return };
+    let mailbox = lumen_link::relay::mailbox(&key);
+    if !core.state().google_sign_in.can_offer(true, !settings.relays.contains_key(&pc), settings.link)
+        || settings.pending_forget.iter().any(|old| old.mailbox == mailbox) { return; }
+    turn_on_with(core, pc, OUR_SERVER.into(), String::new(), SignInProvider::Google);
+}
+
+fn turn_on_with(core: &'static Core, pc: String, server: String, code: String, provider: SignInProvider) {
     let Some(key) = key_of(core, &pc) else { return };
     cancel(core, &pc);
     say(core, &pc, Some(Remote::Starting));
     let id = pc.clone();
     let task = core.runtime.spawn(async move {
         let result = if code.trim().is_empty() {
-            let show = |code, _| say(core, &pc, Some(Remote::Code(code)));
-            Device::sign_in(&server, Role::Phone, &key, show).await.map(|(device, code)| (device, Some(code)))
+            let signed = match provider {
+                SignInProvider::GitHub => Device::sign_in(&server, Role::Phone, &key,
+                    |code, _| say(core, &pc, Some(Remote::Code(code)))).await,
+                SignInProvider::Google => google_for_current_pc(core, &pc, &key, |code, _| {
+                    // Do not display a code until its one-way private suppression history is durable.
+                    if crate::jvm::ask("rememberGoogleSignIn", &[&code]).as_deref() != Some("ok") {
+                        return false;
+                    }
+                    say(core, &pc, Some(Remote::GoogleCode(code)));
+                    true
+                }).await,
+            };
+            signed.map(|(device, code)| (device, Some(code)))
         } else {
             Device::enroll(&server, &code, Role::Phone, &key).await.map(|device| (device, None))
         };
@@ -181,7 +261,11 @@ pub fn turn_on(core: &'static Core, pc: String, server: String, code: String) {
             Ok((device, code)) => {
                 let server = device.server.clone();
                 say(core, &pc, None);
-                if let (true, Some(code)) = (keep(core, &pc, key, device), code) {
+                let kept = match provider {
+                    SignInProvider::GitHub => keep(core, &pc, key, device),
+                    SignInProvider::Google => keep_google(core, &pc, key, device),
+                };
+                if let (true, Some(code)) = (kept, code) {
                     let partner = Partner { server, code, made: Instant::now() };
                     PARTNERS.lock().unwrap().get_or_insert_default().insert(pc.clone(), partner);
                     hand_over(core, &pc);
