@@ -20,6 +20,7 @@ MAX_UPLOAD_ARCHIVE = 64 * 1024 * 1024
 MAX_MSIX = MAX_UPLOAD_ARCHIVE
 MAX_MANIFEST = 256 * 1024
 IDENTITY_NS = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10}"
+_RESCAP_NS = "{http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities}"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){3}\Z")
 _STORAGE_HOST = re.compile(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net\Z")
@@ -96,6 +97,52 @@ def verify_package(package: Package):
         identities[0].get(k) != v for k, v in expected.items()
     ):
         raise ContractError("package identity mismatch")
+
+    return root
+
+
+def authored_minima(item):
+    """The two documented writable package compatibility fields, unmodified."""
+    if (type(item.get("minimumDirectXVersion")) is not str
+            or item["minimumDirectXVersion"] not in {"None", "DirectX93", "DirectX100"}
+            or type(item.get("minimumSystemRam")) is not str
+            or item["minimumSystemRam"] not in {"None", "Memory2GB"}):
+        raise ContractError("unsupported package compatibility minima")
+    return {key: item[key] for key in ("minimumDirectXVersion", "minimumSystemRam")}
+
+
+def _single_manifest_child(root, parent_tag, child_tag, keys):
+    parents = root.findall(IDENTITY_NS + parent_tag)
+    if len(parents) != 1 or len(parents[0]) != 1 or parents[0][0].tag != child_tag:
+        raise ContractError("unqualified package manifest compatibility shape")
+    item = parents[0][0]
+    if set(item.attrib) != keys or len(item):
+        raise ContractError("unqualified package manifest compatibility attributes")
+    return item.attrib
+
+
+def manifest_generated_expectations(package: Package):
+    """Narrow exact supported desktop manifest/API generated metadata contract.
+
+    Microsoft's documented device-family response includes the minimum OS
+    version. Do not equate bare family names or unknown capability aliases.
+    """
+    root = verify_package(package)
+    resource = _single_manifest_child(root, "Resources", IDENTITY_NS + "Resource", {"Language"})
+    dependency = _single_manifest_child(root, "Dependencies", IDENTITY_NS + "TargetDeviceFamily",
+                                        {"Name", "MinVersion", "MaxVersionTested"})
+    capability = _single_manifest_child(root, "Capabilities", _RESCAP_NS + "Capability", {"Name"})
+    if (resource["Language"] != "en-US" or dependency["Name"] != "Windows.Desktop"
+            or capability["Name"] != "runFullTrust" or version_parts(dependency["MinVersion"]) < (10, 0, 0, 0)
+            or version_parts(dependency["MaxVersionTested"]) < version_parts(dependency["MinVersion"])):
+        raise ContractError("unqualified desktop manifest compatibility declarations")
+    applications = root.findall(IDENTITY_NS + "Applications")
+    if (len(applications) != 1 or len(applications[0]) != 1
+            or applications[0][0].tag != IDENTITY_NS + "Application"
+            or applications[0][0].get("EntryPoint") != "Windows.FullTrustApplication"):
+        raise ContractError("unqualified full-trust desktop application")
+    return {"languages": [resource["Language"]], "capabilities": [capability["Name"]],
+            "targetDeviceFamilies": [dependency["Name"] + " min version " + dependency["MinVersion"]]}
 
 
 def upload_zip(package: Package) -> bytes:

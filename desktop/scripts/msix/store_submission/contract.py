@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime
 
 from .json_contract import ContractError, Number, digest, encode, equal, parse
-from .package import Package, verify_package, version_parts
+from .package import Package, authored_minima, verify_package, version_parts
 
 # Microsoft Update an app submission request-body fields. Unknown top-level
 # response fields are held rather than guessed writable or silently discarded.
@@ -77,6 +77,7 @@ class Request:
     source_sha: str
     replace_single_package: bool
     exclusive_operation: bool
+    operator_context: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,8 @@ class Plan:
 def validate_request(request: Request, package: Package):
     require(type(request.app_id) is str and _STORE_ID.fullmatch(request.app_id), "invalid Store product identity")
     require(type(request.source_sha) is str and _SHA.fullmatch(request.source_sha), "invalid source revision")
+    require(request.operator_context is None or (type(request.operator_context) is str
+            and re.fullmatch(r"[0-9a-f]{64}", request.operator_context)), "invalid operator binding")
     require(request.replace_single_package is True and request.exclusive_operation is True,
             "explicit package replacement and exclusive operation required")
     require(type(request.locale) is str and _LOCALE.fullmatch(request.locale), "invalid listing locale")
@@ -216,6 +219,7 @@ def old_package(submission, package: Package):
             and old["fileName"] != package.filename and "/" not in old["fileName"]
             and "\\" not in old["fileName"] and nonempty(old["minimumDirectXVersion"])
             and nonempty(old["minimumSystemRam"]), "unsupported existing package identity")
+    authored_minima(old)
     submission_id(old["id"])
     require(version_parts(old["version"]) < version_parts(package.version), "non-increasing package version")
     return old
@@ -252,9 +256,12 @@ def create_plan(app_raw: bytes, published_raw: bytes, package: Package, request:
     expected["packageDeliveryOptions"]["packageRollout"].pop("fallbackSubmissionId")
     baseline_hash = digest(published)
     body = encode(expected)
-    fingerprint = digest({"application": request.app_id, "published": published_id,
-                          "source": request.source_sha, "artifact": package.sha256,
-                          "baseline": baseline_hash, "intended": expected})
+    fingerprint_input = {"application": request.app_id, "published": published_id,
+                         "source": request.source_sha, "artifact": package.sha256,
+                         "baseline": baseline_hash, "intended": expected}
+    if request.operator_context is not None:
+        fingerprint_input["operatorContext"] = request.operator_context
+    fingerprint = digest(fingerprint_input)
     return Plan(request, package, published_id, encode(published), baseline_hash,
                 encode(expected_metadata), body, fingerprint)
 
