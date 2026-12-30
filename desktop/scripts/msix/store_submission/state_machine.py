@@ -47,9 +47,9 @@ class Fence(Protocol):
     Live authorization and exclusive-writer guarantees are external to this interface.
     """
 
-    def consume_draft(self, approval: Approval) -> bool: ...
+    def consume_draft(self, approval: Approval, plan: Plan) -> bool: ...
     def register_receipt(self, receipt: Receipt) -> bool: ...
-    def consume_certification(self, approval: CertificationApproval) -> bool: ...
+    def consume_certification(self, approval: CertificationApproval, receipt: Receipt) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ def execute_draft(transport: Transport, fence: Fence, approved_plan: Plan, appro
     _approval(approval, plan.plan_sha256, clock)
     _anchor(transport, plan, None)
     _approval(approval, plan.plan_sha256, clock)
-    require(_safe_call(fence.consume_draft, approval) is True, "draft operation already consumed")
+    require(_safe_call(fence.consume_draft, approval, plan) is True, "draft operation already consumed")
     # Reads and a durable fence may block. Do not start a mutation under an
     # expired approval, even when the approval was valid before the call.
     _approval(approval, plan.plan_sha256, clock)
@@ -231,7 +231,7 @@ def certify(transport: Transport, fence: Fence, receipt: Receipt,
     _exact_draft(transport, plan, receipt.draft_id, draft)
     require(_status(transport, plan, receipt.draft_id) == "PendingCommit", "draft not ready for certification")
     _certification_deadline(receipt, approval, clock)
-    require(_safe_call(fence.consume_certification, approval) is True, "unknown or consumed certification receipt")
+    require(_safe_call(fence.consume_certification, approval, receipt) is True, "unknown or consumed certification receipt")
     validate_sas(sas, _certification_deadline(receipt, approval, clock))
     _certification_deadline(receipt, approval, clock)
     try:

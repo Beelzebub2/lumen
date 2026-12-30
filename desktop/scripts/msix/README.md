@@ -127,3 +127,101 @@ single-writer access, real API response/schema and SAS behavior, and reviewed
 manual reconciliation of held/terminal submissions must all be qualified before
 enabling production. No live Store transport is invoked by this repository's
 workflow or tests.
+
+### Offline operator integration (not an enabled publisher)
+
+The `store_submission/operator_*` modules add an injectable operator session,
+exact artifact-evidence policy, receipt reconstruction, and read-only terminal
+observation. They are exercised only with a synthetic authority/transport and
+private temporary SQLite ledger. There is no CLI, credential lookup, real
+connection factory, workflow activation, or new Store permission.
+
+A future separately qualified local authority must verify the pinned operator
+SID, owner-private fixed local volume, canonical file identity and exclusive
+process lock; independently verify the canonical repository (stable ID), exact
+reviewed workflow/source commit/tree, successful trusted configured-identity
+build run and artifact ID/hash, and ensure the bytes/manifest identity/version
+match the out-of-band trusted policy. A checksum supplied with an artifact is
+not proof of origin, and an arbitrary dispatch ref or public PR build is not
+trusted provenance. The synthetic authority is not a real verifier. A hash of
+the entire exact operator/build context is included in the plan fingerprint and
+sterile durable receipt; another operator or build provenance cannot resume it.
+Legacy offline plans without that binding remain valid for the earlier tests,
+but cannot be resumed through this operator layer.
+
+Store-targeted MSIX packages may be unsigned when their exact trusted build,
+source, identity and digest are independently verified: Microsoft signs the
+Store-distributed package (see [MSIX package requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)).
+This is not authorization for unsigned direct-download distribution, signing
+key access, new certificates or changes to the existing release signer.
+Placeholder identities, incomplete provenance, and non-Store artifacts hold.
+
+The session holds the injected exclusive local scope across preview, a
+phase-specific full-fingerprint challenge with cryptographically random per-attempt
+nonce, durable authorization and operation.
+No unattended yes, reused draft decision or automatic certification is
+provided. The factory can be reached for read-only preview after local gates;
+no Store mutation is made until the distinct exact challenge is confirmed.
+For certification, the registered sterile receipt independently anchors the
+exact pending and last published identities, repeats the approved plan and
+metadata hash, and verifies the uploaded archive readback before presenting a
+separate certification challenge. Changed notes, artifact, operator context,
+expired receipt, unknown status, or ambiguous operations hold. The original
+receipt deadline is not extended. A separate exact-draft manual reconciliation
+and explicit reapproval design is required before any expired receipt can be
+used; there is no such path implemented here.
+
+Local status and terminal observation never delete or rewrite a consumed
+approval/receipt. A matching last-published exact draft ID, no pending
+submission, expected public metadata and single uploaded package identity
+report candidate terminal evidence, not distributed-binary verification.
+The separate synthetic terminal reconciliation session requires the original
+consumed draft and certification receipts, independently qualified same old
+operator/build context and regenerated original uploaded ZIP digest/size,
+then reads only the anchored last-published ID. It presents a fresh nonce-bound
+terminal challenge, re-reads exact evidence after explicit approval and appends
+one immutable reconciliation event in an atomic transaction. No Store write,
+DELETE, arbitrary draft discovery, retry, timeout unlock or generic reset
+exists. Unknown create outcomes, changed schema/metadata/pending/identity,
+expired terminal approval and ambiguity remain held.
+
+Reconciled is not idle. The active pointer moves only for a distinct new
+approved plan with strictly greater package version, exact previously observed
+published ID and full baseline digest, no pending submission, and independently
+verified operator/build context. The prior product state remains in the unique
+terminal event; consumed approval and receipt rows remain unchanged, and old
+approvals cannot be replayed. A new approval or terminal decision does not
+extend the old expired draft/certification receipt. The optional schema-v1 to
+schema-v2 migration is explicit, exact-schema validated, additive and atomic;
+all old rows and active pointers are preserved. No automatic migration or
+stale ledger restoration. This is synthetic local state-machine qualification,
+not confirmation of real service terminal semantics. An independently edited
+or unverifiable live product must stay held. Microsoft can sign/transform the
+published MSIX; uploaded ZIP readback is not proof of byte-identical delivered
+package.
+
+Package compatibility is bound independently of broad listing metadata. The
+immutable approved new-package DirectX/RAM minima (documented enums) and exact
+manifest-derived expected generated fields are hashed into the draft approval
+and receipt. Terminal readback must preserve authored minima and match the
+manifest's exact language, full-trust capability, and Desktop minimum OS
+version using the documented Store device-family string. Unknown array shapes,
+additional/changed entries, bare family names and undocumented normalization
+hold; alias/case behavior needs real service qualification. The existing
+versioned Store API documentation distinguishes four writable package fields
+from generated fields ([application package resource](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions#application-package-resource)).
+Old sterile bindings/events missing either digest are held without rewriting
+history or enabling a next release. Every claim compares the actual current
+plan or receipt to the exact durable immutable approval; receipt registration,
+certification and terminal observations also require the original consumed
+draft plan binding in full, not a subset of its fields. A partially upgraded
+or inconsistent historical row cannot authorize any mutation or next release.
+
+Activation remains blocked by actual Windows handle-based ACL/path/lock and
+SQLite durability qualification (fixed local NTFS with persistent ACLs,
+protected user-private directory/file identity, rejecting reparse points,
+unsafe ancestors, hardlinks and path substitution), real authorized existing
+credential source under the exact user identity, trusted source/artifact
+provenance and independent real service schema/conditional upload checks. The
+operator must establish no concurrent Partner Center/API writer; this does not
+provide remote compare-and-swap. No real providers are implemented or bound.

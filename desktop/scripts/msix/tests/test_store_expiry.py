@@ -18,8 +18,8 @@ class ExpiryTests(SimulationCaseHelpers, unittest.TestCase):
 
     def test_draft_approval_expires_during_fence_consumption(self):
         consume = self.fence.consume_draft
-        def delayed(key):
-            result = consume(key)
+        def delayed(key, plan):
+            result = consume(key, plan)
             self.clock.now = self.approval.expires_at
             return result
         self.fence.consume_draft = delayed
@@ -80,8 +80,8 @@ class ExpiryTests(SimulationCaseHelpers, unittest.TestCase):
                     approval = replace(approval, expires_at=self.clock() + timedelta(minutes=14))
                 expiry = approval.expires_at if expiry_kind == "approval" else receipt.expires_at
                 consume = self.fence.consume_certification
-                def delayed(key):
-                    result = consume(key)
+                def delayed(key, receipt):
+                    result = consume(key, receipt)
                     self.clock.now = expiry
                     return result
                 self.fence.consume_certification = delayed

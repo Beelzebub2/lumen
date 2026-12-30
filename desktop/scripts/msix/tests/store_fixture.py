@@ -24,8 +24,13 @@ def fixture_package():
     out = BytesIO()
     with ZipFile(out, "w") as archive:
         archive.writestr("AppxManifest.xml", """
-<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities">
   <Identity Name="Example.PhoneDeskSync" Publisher="CN=Example" Version="1.17.1.0" ProcessorArchitecture="x64"/>
+  <Resources><Resource Language="en-US" /></Resources>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22621.0" MaxVersionTested="10.0.26100.0" /></Dependencies>
+  <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+  <Applications><Application Id="PhoneDeskSync" EntryPoint="Windows.FullTrustApplication" /></Applications>
 </Package>""")
         archive.writestr("PhoneDeskSync.exe", b"synthetic-not-an-executable")
     raw = out.getvalue()
@@ -65,8 +70,8 @@ def fixture_published():
         "hasExternalInAppProducts": False, "meetAccessibilityGuidelines": True, "notesForCertification": "Keep this",
         "applicationPackages": [{"fileName": "Old.msix", "fileStatus": "Uploaded", "id": "1110003",
                                  "version": "1.17.0.0", "architecture": "X64", "languages": ["en-US"],
-                                 "capabilities": ["RunFullTrust"], "minimumDirectXVersion": "None",
-                                 "minimumSystemRam": "None", "targetDeviceFamilies": ["Windows.Desktop"]}],
+                                 "capabilities": ["runFullTrust"], "minimumDirectXVersion": "None",
+                                 "minimumSystemRam": "None", "targetDeviceFamilies": ["Windows.Desktop min version 10.0.22621.0"]}],
         "packageDeliveryOptions": {"packageRollout": {"isPackageRollout": False,
             "packageRolloutPercentage": Number("0.0"), "packageRolloutStatus": "PackageRolloutNotStarted",
             "fallbackSubmissionId": "0"}, "isMandatoryUpdate": False, "mandatoryUpdateEffectiveDate": "1601-01-01T00:00:00Z"},
@@ -90,7 +95,7 @@ class MockFence:
         self.receipts = set()
         self.certifications = set()
 
-    def consume_draft(self, approval):
+    def consume_draft(self, approval, plan):
         key = approval.fingerprint
         if key in self.drafts:
             return False
@@ -104,7 +109,7 @@ class MockFence:
         self.receipts.add(key)
         return True
 
-    def consume_certification(self, approval):
+    def consume_certification(self, approval, receipt):
         key = approval.fingerprint
         if key not in self.receipts or key in self.certifications:
             return False

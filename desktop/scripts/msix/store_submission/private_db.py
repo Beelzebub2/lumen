@@ -18,8 +18,8 @@ from .contract import require
 from .json_contract import ContractError
 
 DB_NAME = "store-fence.sqlite3"
-SCHEMA_VERSION = 1
-_SCHEMA = (
+SCHEMA_VERSION = 2
+_V1_SCHEMA = (
     """CREATE TABLE approvals (
         kind TEXT NOT NULL CHECK(kind IN ('draft','certify')),
         fingerprint TEXT NOT NULL,
@@ -45,7 +45,22 @@ _SCHEMA = (
         binding TEXT NOT NULL
     )""",
 )
-_TABLES = frozenset({"approvals", "products", "receipts"})
+_V1_TABLES = frozenset({"approvals", "products", "receipts"})
+_SCHEMA = _V1_SCHEMA + (
+    """CREATE TABLE reconciliations (
+        plan_fingerprint TEXT PRIMARY KEY,
+        receipt_fingerprint TEXT NOT NULL UNIQUE,
+        app_id TEXT NOT NULL,
+        published_id TEXT NOT NULL,
+        baseline TEXT NOT NULL,
+        version TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        decision TEXT NOT NULL UNIQUE,
+        expires INTEGER NOT NULL,
+        observed INTEGER NOT NULL
+    )""",
+)
+_TABLES = _V1_TABLES | {"reconciliations"}
 
 
 def private_directory(path: Path):
@@ -83,11 +98,12 @@ def private_file(path: Path):
 
 
 class PrivateDb:
-    def __init__(self, directory: Path, *, initialize=False):
+    def __init__(self, directory: Path, *, initialize=False, migrate_v1=False):
         self._directory = Path(directory)
         self._directory_id = private_directory(self._directory)
         self._path = self._directory / DB_NAME
-        require(type(initialize) is bool, "invalid database initialization request")
+        require(type(initialize) is bool and type(migrate_v1) is bool and not (initialize and migrate_v1),
+                "invalid database initialization or migration request")
         # Never silently create a replacement ledger during resume. Explicit
         # first-time initialization is a separate trusted operator action.
         if initialize:
@@ -98,12 +114,20 @@ class PrivateDb:
             else:
                 os.close(descriptor)
         self._file_id = private_file(self._path)
-        with self.transaction(initializing=initialize) as db:
+        with self.transaction(initializing=initialize or migrate_v1) as db:
             if initialize:
                 require(db.execute("PRAGMA user_version").fetchone()[0] == 0 and not self._tables(db),
                         "unknown database schema")
                 for statement in _SCHEMA:
                     db.execute(statement)
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            elif migrate_v1:
+                # Explicit offline migration of the exact old schema only.
+                # Existing tables and every old claim/receipt remain intact.
+                require(db.execute("PRAGMA user_version").fetchone()[0] == 1
+                        and self._tables(db) == _V1_TABLES and self._schema_matches(db, _V1_SCHEMA),
+                        "unknown or already migrated database schema")
+                db.execute(_SCHEMA[-1])
                 db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _tables(self, db):
@@ -112,10 +136,10 @@ class PrivateDb:
         return frozenset(row[1] for row in rows)
 
     @staticmethod
-    def _schema_matches(db):
+    def _schema_matches(db, schema=_SCHEMA):
         normalized = lambda sql: re.sub(r"\s+", " ", sql.strip())
         rows = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
-        return {normalized(row[0]) for row in rows} == {normalized(sql) for sql in _SCHEMA}
+        return {normalized(row[0]) for row in rows} == {normalized(sql) for sql in schema}
 
     def _check_paths(self):
         require(private_directory(self._directory) == self._directory_id and private_file(self._path) == self._file_id,
