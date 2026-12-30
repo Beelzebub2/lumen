@@ -684,9 +684,13 @@ public final class Bridge {
         ControlService.watchCopies(whom);
     }
 
-    static void ring(boolean on) {
-        PhoneLink.ring(on);
+    static void ring(boolean on, long ticket) {
+        PhoneLink.ring(on, ticket);
     }
+
+    static native int ringPermission(long ticket, boolean on);
+    static native void ringState(long ticket, boolean on);
+    static native void stopRing();
 
     // A PC's sound, played here.
 

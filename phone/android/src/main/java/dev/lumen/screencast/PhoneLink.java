@@ -1,6 +1,9 @@
 package dev.lumen.screencast;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -73,7 +76,8 @@ public final class PhoneLink {
         thread.setDaemon(true);
         return thread;
     });
-    private static final Runnable stopRingTask = PhoneLink::stopRinging;
+    private static final Runnable stopRingTask = PhoneLink::stopRingingCurrent;
+    private static final Runnable checkRingTask = PhoneLink::checkRinging;
     private static final Runnable reannounceTask = PhoneLink::registerAnnouncement;
     private static final Runnable retryAnnounceTask = PhoneLink::registerAnnouncement;
     /** When what was copied last was copied: Android stamps every copy, even of the same text. */
@@ -87,8 +91,14 @@ public final class PhoneLink {
             clips.post(() -> readClip(0));
         }
     };
+    private static final String RING_CHANNEL = "ring";
+    private static final int RING_NOTIFICATION = 9;
     private static Ringtone ringtone;
+    private static RingPlayback ringPlayback;
+    private static long ringTicket;
+    private static boolean stopPending;
     private static int volumeBefore = -1;
+    private static int volumeRaisedTo = -1;
     private static NsdManager.RegistrationListener registration;
     private static boolean unregistering;
     private static boolean announceActive;
@@ -571,33 +581,172 @@ public final class PhoneLink {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
     }
 
-    /** Rings at full alarm volume, to find the phone, for 30 seconds or until stopped. */
-    static void ring(boolean on) {
+    /** Applies a current native command on Android's main thread. The ticket is local, never sent to PCs. */
+    static void ring(boolean on, long ticket) {
         main.post(() -> {
-            stopRinging();
-            if (!on) return;
-            AudioManager audio = context.getSystemService(AudioManager.class);
-            volumeBefore = audio.getStreamVolume(AudioManager.STREAM_ALARM);
-            audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
-            ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE));
-            if (ringtone == null) ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
-            if (ringtone == null) return;
-            ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
-            if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
-            ringtone.play();
-            main.postDelayed(stopRingTask, RING_FOR_MS);
+            int permission = Bridge.ringPermission(ticket, on);
+            if (permission == 0) return; // a newer start/stop superseded it
+            if (permission != 1 || !on) {
+                stopRinging(ticket, true);
+                return;
+            }
+            startRinging(ticket);
         });
     }
 
-    static void stopRinging() {
-        main.removeCallbacks(stopRingTask);
-        if (ringtone != null) {
-            ringtone.stop();
-            ringtone = null;
+    private static void startRinging(long ticket) {
+        try {
+            // Repeated explicit on means keep ringing, not toggle. Refresh the existing bounded interval.
+            if (!stopPending && ringPlayback != null && ringPlayback.confirmed() && ringtone != null && ringtone.isPlaying()) {
+                ringTicket = ticket;
+                main.removeCallbacks(stopRingTask);
+                main.removeCallbacks(checkRingTask);
+                main.postDelayed(stopRingTask, RING_FOR_MS);
+                Bridge.ringState(ticket, true);
+                showRingingNotification();
+                main.postDelayed(checkRingTask, RingPlayback.MONITOR_MS);
+                return;
+            }
+            if (!stopRinging(ticket, false)) return;
+            ringTicket = ticket;
+            ringPlayback = new RingPlayback();
+            // The stop timer is installed before volume/playback/notification operations can fail.
+            main.postDelayed(stopRingTask, RING_FOR_MS);
+            AudioManager audio = context.getSystemService(AudioManager.class);
+            if (audio == null) {
+                stopRinging(ticket, true);
+                return;
+            }
+            volumeBefore = audio.getStreamVolume(AudioManager.STREAM_ALARM);
+            volumeRaisedTo = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+            audio.setStreamVolume(AudioManager.STREAM_ALARM, volumeRaisedTo, 0);
+            ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE));
+            if (ringtone == null) ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
+            if (ringtone == null) {
+                stopRinging(ticket, true);
+                return;
+            }
+            ringtone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+            if (Build.VERSION.SDK_INT >= 28) ringtone.setLooping(true);
+            ringtone.play();
+            checkRinging();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not ring the phone", e);
+            stopRinging(ticket, true);
         }
-        if (volumeBefore >= 0) {
-            context.getSystemService(AudioManager.class).setStreamVolume(AudioManager.STREAM_ALARM, volumeBefore, 0);
-            volumeBefore = -1;
+    }
+
+    /** Ringtone.play() returns void. Confirm actual playback, allowing a short asynchronous start, then monitor it. */
+    private static void checkRinging() {
+        if (ringPlayback == null || ringtone == null) return;
+        try {
+            switch (ringPlayback.observe(ringtone.isPlaying())) {
+                case WAIT:
+                    main.postDelayed(checkRingTask, RingPlayback.VERIFY_MS);
+                    return;
+                case STARTED:
+                    Bridge.ringState(ringTicket, true);
+                    showRingingNotification();
+                    break;
+                case PLAYING:
+                    break;
+                case STOP:
+                    stopRinging(ringTicket, true);
+                    return;
+            }
+            main.postDelayed(checkRingTask, RingPlayback.MONITOR_MS);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not check ringing playback", e);
+            stopRinging(ringTicket, true);
+        }
+    }
+
+    private static void stopRingingCurrent() {
+        stopRinging(ringTicket, true);
+    }
+
+    /** Do not acknowledge off while Android still reports playing. Mute/non-loop and retry an exceptional stop refusal. */
+    private static boolean stopPlayback(Ringtone playing) {
+        boolean stopped = false;
+        try {
+            playing.stop();
+            stopped = true;
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            if (!playing.isPlaying()) return true;
+        } catch (RuntimeException ignored) {
+            if (stopped) return true;
+        }
+        try { playing.setLooping(false); } catch (RuntimeException ignored) {}
+        try { playing.setVolume(0f); } catch (RuntimeException ignored) {}
+        try {
+            playing.stop();
+            stopped = true;
+        } catch (RuntimeException ignored) {
+            stopped = false;
+        }
+        try { return !playing.isPlaying(); } catch (RuntimeException ignored) { return stopped; }
+    }
+
+    private static boolean stopRinging(long ticket, boolean report) {
+        main.removeCallbacks(stopRingTask);
+        main.removeCallbacks(checkRingTask);
+        ringTicket = ticket;
+        if (ringtone != null && !stopPlayback(ringtone)) {
+            stopPending = true;
+            // Keep the existing notification and actual state while Android refuses to stop.
+            main.postDelayed(stopRingTask, RingPlayback.MONITOR_MS);
+            return false;
+        }
+        stopPending = false;
+        ringtone = null;
+        ringPlayback = null;
+        try {
+            NotificationManager notifications = context.getSystemService(NotificationManager.class);
+            if (notifications != null) notifications.cancel(RING_CHANNEL, RING_NOTIFICATION);
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            AudioManager audio = context.getSystemService(AudioManager.class);
+            if (audio != null && volumeBefore >= 0 && volumeRaisedTo >= 0
+                && audio.getStreamVolume(AudioManager.STREAM_ALARM) == volumeRaisedTo) {
+                // Do not undo a person's own change to the alarm volume while the ring was playing.
+                audio.setStreamVolume(AudioManager.STREAM_ALARM, volumeBefore, 0);
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            volumeBefore = volumeRaisedTo = -1;
+        }
+        if (report) Bridge.ringState(ticket, false);
+        return true;
+    }
+
+    private static void showRingingNotification() {
+        try {
+            NotificationManager notifications = context.getSystemService(NotificationManager.class);
+            if (notifications == null || !notifications.areNotificationsEnabled()) return;
+            NotificationChannel channel = new NotificationChannel(RING_CHANNEL, context.getString(R.string.ring_channel_name),
+                NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription(context.getString(R.string.ring_channel_description));
+            channel.setSound(null, null);
+            notifications.createNotificationChannel(channel);
+            PendingIntent stop = PendingIntent.getBroadcast(context, 1,
+                new Intent(context, Widgets.Stop.class).setAction(Widgets.STOP_RING),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            notifications.notify(RING_CHANNEL, RING_NOTIFICATION, new Notification.Builder(context, RING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_lumen)
+                .setContentTitle(context.getString(R.string.ring_title))
+                .setContentText(context.getString(R.string.ring_text))
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setContentIntent(stop)
+                .setDeleteIntent(stop)
+                .setTimeoutAfter(RING_FOR_MS)
+                .addAction(new Notification.Action.Builder(null, context.getString(R.string.ring_stop), stop).build())
+                .build());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not show ringing notification", e);
         }
     }
 

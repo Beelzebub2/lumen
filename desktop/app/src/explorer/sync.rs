@@ -2290,6 +2290,7 @@ fn wide_os(s: &OsStr) -> Vec<u16> {
 mod tests {
     use super::*;
     use crate::sync::data::pretend_phone;
+    use lumen::data::Phone as _;
 
     #[test]
     fn cloud_files_mount_hydrate_protect_and_upload() {
@@ -2306,7 +2307,11 @@ mod tests {
         fs::write(phone_root.join("empty.txt"), b"").unwrap();
         fs::create_dir_all(phone_root.join("DCIM/Camera")).unwrap();
         fs::create_dir_all(phone_root.join(".hidden")).unwrap();
-        fs::write(phone_root.join(".hidden/late.txt"), b"lazy hidden").unwrap();
+        fs::write(phone_root.join(".hidden/late.txt"), b"not advertised").unwrap();
+        // Pretend serves this ordinary fixture directory; it is not Android system storage.
+        // Its Android/data name is intentionally excluded only by the eager Explorer crawl.
+        fs::create_dir_all(phone_root.join("Android/data")).unwrap();
+        fs::write(phone_root.join("Android/data/late.txt"), b"lazy skipped").unwrap();
         let deep = (0..MAX_CRAWL_DEPTH + 1).fold(PathBuf::new(), |path, _| path.join("d"));
         fs::create_dir_all(phone_root.join(&deep)).unwrap();
         fs::write(phone_root.join(&deep).join("late.txt"), b"lazy deep").unwrap();
@@ -2327,7 +2332,18 @@ mod tests {
         fs::write(phone_root.join("DCIM/Camera/big.bin"), &big_bytes).unwrap();
         image::RgbImage::from_pixel(90, 200, image::Rgb([20, 210, 230])).save(phone_root.join("wallpaper-7.jpg")).unwrap();
 
-        let (_pretend, door) = rt.block_on(pretend_phone(&phone_root));
+        let (pretend, door) = rt.block_on(pretend_phone(&phone_root));
+        // Fail early if the fixture does not advertise an allowed lazy-discovery target.
+        let (places, _) = pretend.folder("").unwrap();
+        let (advertised, _) = pretend.folder(&places[0].path).unwrap();
+        assert!(!advertised.iter().any(|entry| entry.name == ".hidden"));
+        let android = advertised.iter().find(|entry| entry.name == "Android" && entry.folder).unwrap();
+        let (android_entries, _) = pretend.folder(&android.path).unwrap();
+        let skipped = android_entries.iter().find(|entry| entry.name == "data" && entry.folder).unwrap();
+        assert!(should_skip_crawl(&skipped.path, &skipped.name));
+        let skipped_identity = skipped.path.clone();
+        let (skipped_entries, _) = pretend.folder(&skipped_identity).unwrap();
+        assert!(skipped_entries.iter().any(|entry| entry.name == "late.txt" && !entry.folder));
         let doors: Doors = Arc::new(move |id| (id == "phone-1").then(|| door.clone()));
         let explorer = Explorer::new_for_test(rt.handle().clone(), doors, sync_base.clone());
         let spec = PhoneSpec {
@@ -2347,6 +2363,7 @@ mod tests {
             battery: Some(90),
             storage_used: Some(100),
             storage_total: Some(500),
+            ringing: false,
         };
         explorer.sync(true, vec![PhoneSpec { storage: false, ..spec.clone() }]);
         explorer.sync(true, vec![spec]);
@@ -2405,9 +2422,15 @@ mod tests {
             assert!(inside.iter().any(|n| n == name), "missing {name} in {inside:?}");
         }
         wait_for(&vol.join("DCIM/Camera"), "big.bin");
-        // These paths lie outside the eager crawl; an actual Explorer-style external enumeration still fetches them.
-        wait_for(&vol.join(".hidden"), "late.txt");
-        assert_eq!(ext_read(&vol.join(".hidden/late.txt")), b"lazy hidden");
+        // The real phone protocol omits dot-prefixed entries, independent of lazy population.
+        assert!(!inside.iter().any(|name| name == ".hidden"));
+        assert!(!vol.join(".hidden").exists(), "unadvertised hidden directory must not become a placeholder");
+        // An advertised directory skipped by the eager policy must remain browsable on demand.
+        wait_for(&vol.join("Android"), "data");
+        let lazy = vol.join("Android/data");
+        assert_eq!(read_placeholder_identity(&lazy).as_deref(), Some(skipped_identity.as_str()));
+        wait_for(&lazy, "late.txt");
+        assert_eq!(ext_read(&lazy.join("late.txt")), b"lazy skipped");
         // Enumerate one level at a time as a user would navigate a lazy nested folder.
         let mut current = vol.clone();
         for part in deep.components() {

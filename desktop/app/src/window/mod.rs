@@ -88,7 +88,8 @@ pub enum Request {
     InstallUpdate,
     /// Make this phone the PC's speaker, or stop that.
     Speaker(String, bool),
-    Ring(String),
+    /// Ring this phone at full volume, or stop ringing.
+    Ring(String, bool),
     /// A setting changed: phones and notifications follow it.
     Changed,
     /// Take a phone's notification, by its key, off the list.

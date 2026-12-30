@@ -22,6 +22,8 @@ pub mod page;
 mod pair_session;
 #[cfg(any(target_os = "android", test))]
 mod transfer_guard;
+#[cfg(any(target_os = "android", test))]
+mod ring;
 pub mod peer;
 #[cfg(not(target_os = "android"))]
 pub mod pretend;

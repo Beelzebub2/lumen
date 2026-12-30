@@ -46,6 +46,8 @@ const REMOTE_IDLE_PING: Duration = Duration::from_secs(50);
 const TICK: Duration = Duration::from_secs(2);
 /// Upper bound between supervisor passes when every wanted phone is already running.
 const IDLE_TICK: Duration = Duration::from_secs(30);
+/// Older phones do not report ringing. Bound the local indication to their auto-stop time.
+const RING_FOR: Duration = Duration::from_secs(30);
 /// Reconnect delays after a drop (`failures == 0`) or repeated failed attempts.
 const BACKOFF_MS: [u64; 7] = [250, 500, 1000, 2000, 5000, 10_000, 15_000];
 /// A phone that refused this PC is asked again this rarely, in case it saved the PC again with the same key.
@@ -154,6 +156,8 @@ pub struct PhoneLink {
     pub status: Option<Status>,
     /// The phone is this PC's speaker. Stays on while the phone is away, so it goes on once the phone is back.
     pub speaker: bool,
+    /// The phone is ringing to be found.
+    pub ringing: bool,
 }
 
 impl PhoneLink {
@@ -225,7 +229,7 @@ struct Attempt {
 impl Slot {
     fn waiting(key: &str, now: Instant) -> Self {
         Self {
-            link: PhoneLink { state: State::Waiting, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false },
+            link: PhoneLink { state: State::Waiting, remote: false, limited: false, trouble: None, hello: None, status: None, speaker: false, ringing: false },
             key: key.to_string(), relay: None, address: None, announced: None, was_seen: false,
             outbox: None, probe: None, door: None, screen: None,
             running: false, failures: 0, retry_at: now,
@@ -287,12 +291,13 @@ impl Offers {
 }
 
 /// What every PC with this Lumen can do, whatever the settings.
-const ALWAYS: [&str; 8] = [
+const ALWAYS: [&str; 9] = [
     features::NOTIFICATIONS,
     features::CLIPBOARD,
     features::PICTURES,
     features::STATUS,
     features::RING,
+    features::RING_STATE,
     features::SPEAKER,
     features::AWAY,
     features::CALM,
@@ -488,6 +493,7 @@ impl Links {
             slot.probe = Some(Arc::clone(&probe));
             slot.address = seen.map(|phone| phone.address);
             slot.running = true;
+            slot.link.ringing = false;
             if slot.link.state != State::Refused {
                 slot.link.state = State::Connecting;
                 changed = true;
@@ -547,6 +553,7 @@ impl Links {
             }
         }
         slot.link.hello = None;
+        slot.link.ringing = false;
         drop(slots);
         self.wake.notify_one();
         (self.events)(LinkEvent::Changed);
@@ -717,6 +724,7 @@ impl Links {
             // completed its proof. Never initialize a replacement's data door.
             slot.screen = None;
             slot.link.hello = None;
+            slot.link.ringing = false;
             slot.link.state = State::Linked;
             slot.link.trouble = None;
             slot.link.remote = remote;
@@ -731,7 +739,7 @@ impl Links {
         let mut pulse = Pulse::new(Instant::now());
         // What tells whether the last copy arrived.
         let mut copy: Option<u64> = None;
-        let result = self.keep(phone, &mut ws, &mut session, outbox, &attempt.probe, &mut pulse, &mut copy).await;
+        let result = self.keep(phone, &mut ws, &mut session, outbox, attempt, &mut pulse, &mut copy).await;
         // Here and not in `finished`, which leaves out a phone that was removed or has Phone Link off now.
         if let Some(discovery) = self.discovery.as_ref().filter(|_| !remote) {
             discovery.not_told(phone);
@@ -751,7 +759,7 @@ impl Links {
         ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
         session: &mut Transport,
         outbox: &mut UnboundedReceiver<Message>,
-        probe: &Notify,
+        attempt: &Attempt,
         pulse: &mut Pulse,
         copy: &mut Option<u64>,
     ) -> Result<(), String> {
@@ -759,6 +767,7 @@ impl Links {
         let limited = self.get(phone).is_some_and(|link| link.limited);
         // This PC's sound, while the phone is its speaker.
         let mut listening: Option<broadcast::Receiver<Heard>> = None;
+        let mut ring_until: Option<tokio::time::Instant> = None;
         let mut audio = AudioWindow::default();
         let started = Instant::now();
         loop {
@@ -798,7 +807,16 @@ impl Links {
                                 // The phone was this PC's speaker before the link dropped: it is again.
                                 let resume = hello.can(features::SPEAKER) && self.get(phone).is_some_and(|link| link.speaker);
                                 self.store.phone_looks(phone, &hello.model, hello.look.as_ref());
-                                self.update(phone, |link| link.hello = Some(hello));
+                                let can_ring = hello.can(features::RING);
+                                let reports_ring = hello.can(features::RING_STATE);
+                                if !can_ring || reports_ring { ring_until = None; }
+                                {
+                                    let mut slots = self.slots.lock().unwrap();
+                                    let slot = self.attempt_slot(&mut slots, phone, attempt).ok_or(SUPERSEDED)?;
+                                    slot.link.hello = Some(hello);
+                                    if !can_ring && !reports_ring { slot.link.ringing = false; }
+                                }
+                                (self.events)(LinkEvent::Changed);
                                 self.hand_over(phone);
                                 if resume {
                                     self.send(phone, Message::Speaker { on: true });
@@ -813,6 +831,10 @@ impl Links {
                                     listening = None;
                                     self.update(phone, |link| link.speaker = false);
                                 }
+                            }
+                            Ok(Message::Ring { on }) => {
+                                // Only phones advertising state reports are authoritative.
+                                self.report_ring(phone, attempt, on, true)?;
                             }
                             // The person turned on Remote Link on the phone. Never taken through a server.
                             Ok(Message::Away { server, code }) if !remote => self.join(phone, server, code),
@@ -853,6 +875,14 @@ impl Links {
                         let surround = self.get(phone).and_then(|link| link.hello).is_some_and(|hello| hello.can(features::SURROUND));
                         listening = on.then(|| self.sound.listen(surround));
                     }
+                    if let Message::Ring { on } = &message {
+                        let mut slots = self.slots.lock().unwrap();
+                        let slot = self.attempt_slot(&mut slots, phone, attempt).ok_or(SUPERSEDED)?;
+                        if *on && !slot.link.can(features::RING) { continue; }
+                        if !slot.link.can(features::RING_STATE) {
+                            ring_until = (*on).then(|| tokio::time::Instant::now() + RING_FOR);
+                        }
+                    }
                     if message == Message::Ping {
                         if !pulse.is_fresh(Instant::now()) {
                             ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { ANSWER_WITHIN }).await?;
@@ -883,7 +913,11 @@ impl Links {
                     // The network held this link up: the sound it missed is too old to play.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                 },
-                _ = probe.notified() => ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { WAKE_PROBE_TIMEOUT }).await?,
+                _ = async { tokio::time::sleep_until(ring_until.expect("guarded")).await }, if ring_until.is_some() => {
+                    ring_until = None;
+                    self.report_ring(phone, attempt, false, false)?;
+                }
+                _ = attempt.probe.notified() => ask(ws, session, pulse, &mut audio, if remote { REMOTE_PROBE_TIMEOUT } else { WAKE_PROBE_TIMEOUT }).await?,
                 _ = tokio::time::sleep_until(pulse.next().into()) => match pulse.beat(Instant::now()) {
                     // Through a server a late answer is fine, and the silence tells in the end.
                     Some(Beat::Ask) => ask(ws, session, pulse, &mut audio, if remote { REMOTE_SILENT_FOR } else { pulse.answer_within() }).await?,
@@ -950,6 +984,41 @@ impl Links {
     pub fn set_speaker(&self, phone: &str, on: bool) {
         self.update(phone, |link| link.speaker = on);
         self.send(phone, Message::Speaker { on });
+    }
+
+    /// Update the ring indication only for the current authenticated session.
+    fn report_ring(&self, phone: &str, attempt: &Attempt, on: bool, authoritative: bool) -> Result<bool, String> {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = self.attempt_slot(&mut slots, phone, attempt).ok_or(SUPERSEDED)?;
+        if slot.link.state != State::Linked || slot.link.can(features::RING_STATE) != authoritative {
+            return Ok(false);
+        }
+        let changed = slot.link.ringing != on;
+        slot.link.ringing = on;
+        drop(slots);
+        if changed { (self.events)(LinkEvent::Changed); }
+        Ok(true)
+    }
+
+    /// Starts or stops ringing a currently authenticated, still-saved phone.
+    pub fn set_ring(&self, phone: &str, on: bool) -> bool {
+        let mut slots = self.slots.lock().unwrap();
+        let Some(slot) = slots.get_mut(phone) else { return false };
+        if !slot.running || slot.link.state != State::Linked ||
+            self.store.active_pair(phone).is_none_or(|saved| lumen_link::link_key(&slot.key) != Some(saved.key)) ||
+            (on && !slot.link.can(features::RING)) {
+            return false;
+        }
+        let sent = slot.outbox.as_ref().is_some_and(|outbox| outbox.send(Message::Ring { on }).is_ok());
+        if !sent { return false; }
+        // Old phones cannot acknowledge: retain a bounded local estimate.
+        // On newer phones, wait for the real playback state, not queue success.
+        if !slot.link.can(features::RING_STATE) {
+            slot.link.ringing = on;
+            drop(slots);
+            (self.events)(LinkEvent::Changed);
+        }
+        true
     }
 
     /// Sends `message` to every linked phone. Returns how many it went to.
@@ -1464,4 +1533,108 @@ mod tests {
         assert_eq!(task.await.unwrap(), Ok(()));
         assert!(!discovery.is_told("phone-1"));
     }
+
+    #[tokio::test]
+    async fn ring_toggles_and_clears_from_phone_or_disconnect() {
+        let key = lumen_link::link_key(RAW_KEY).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let links = links(Arc::new(|_| {}));
+        let (tx, mut rx) = unbounded_channel();
+        let attempt = test_attempt(&links, Arc::new(Notify::new()));
+        links.slots.lock().unwrap().get_mut("phone-1").unwrap().outbox = Some(tx.clone());
+        let task_attempt = Attempt { key: attempt.key, probe: Arc::clone(&attempt.probe) };
+        let run = Arc::clone(&links);
+        let task = tokio::spawn(async move {
+            let connected = run.lan("phone-1", &addr, key).await?;
+            run.exchange("phone-1", connected, &mut rx, &task_attempt).await
+        });
+        let (mut ws, mut session) = accept(listener, key).await;
+
+        assert!(!links.set_ring("phone-1", true));
+        assert!(!links.get("phone-1").unwrap().ringing);
+
+        let hello = Message::Hello(Hello { features: vec![features::RING.into()], ..Hello::default() });
+        ws.send(Frame::binary(session.seal(&hello))).await.unwrap();
+        let wait_for = |pred: fn(&PhoneLink) -> bool| {
+            let links = Arc::clone(&links);
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if links.get("phone-1").is_some_and(|link| pred(&link)) {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                false
+            }
+        };
+        assert!(wait_for(|link| link.can(features::RING)).await);
+
+        let next_ring = async |ws: &mut WebSocketStream<TcpStream>, session: &mut lumen_link::Session| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while let Ok(Some(Ok(Frame::Binary(bytes)))) = tokio::time::timeout_at(deadline.into(), ws.next()).await {
+                if let Ok(Message::Ring { on }) = session.open(&bytes) {
+                    return Some(on);
+                }
+            }
+            None
+        };
+
+        assert!(links.set_ring("phone-1", true));
+        assert!(links.get("phone-1").unwrap().ringing);
+        assert_eq!(next_ring(&mut ws, &mut session).await, Some(true));
+
+        assert!(links.set_ring("phone-1", false));
+        assert!(!links.get("phone-1").unwrap().ringing);
+        assert_eq!(next_ring(&mut ws, &mut session).await, Some(false));
+
+        // A newer phone advertises actual state; queued commands alone do not change it.
+        let hello = Message::Hello(Hello { features: vec![features::RING.into(), features::RING_STATE.into()], ..Hello::default() });
+        ws.send(Frame::binary(session.seal(&hello))).await.unwrap();
+        assert!(wait_for(|link| link.can(features::RING_STATE)).await);
+        assert!(links.set_ring("phone-1", true));
+        assert!(!links.get("phone-1").unwrap().ringing);
+        assert_eq!(next_ring(&mut ws, &mut session).await, Some(true));
+        ws.send(Frame::binary(session.seal(&Message::Ring { on: true }))).await.unwrap();
+        assert!(wait_for(|link| link.ringing).await);
+        assert!(links.set_ring("phone-1", false));
+        assert!(links.get("phone-1").unwrap().ringing);
+        assert_eq!(next_ring(&mut ws, &mut session).await, Some(false));
+        ws.send(Frame::binary(session.seal(&Message::Ring { on: false }))).await.unwrap();
+        assert!(wait_for(|link| !link.ringing).await);
+
+        ws.send(Frame::binary(session.seal(&Message::Ring { on: true }))).await.unwrap();
+        assert!(wait_for(|link| link.ringing).await);
+        links.slots.lock().unwrap().get_mut("phone-1").unwrap().outbox = None;
+        drop(tx);
+        assert_eq!(task.await.unwrap(), Ok(()));
+        links.finished("phone-1", &attempt, Ok(()));
+        assert!(!links.get("phone-1").unwrap().ringing);
+    }
+
+    #[test]
+    fn late_ring_report_cannot_mutate_recreated_slot_or_repaired_phone() {
+        let links = links(Arc::new(|_| {}));
+        let old = test_attempt(&links, Arc::new(Notify::new()));
+        let current = test_attempt(&links, Arc::new(Notify::new()));
+        {
+            let mut slots = links.slots.lock().unwrap();
+            let slot = slots.get_mut("phone-1").unwrap();
+            slot.link.state = State::Linked;
+            slot.link.hello = Some(Hello { features: vec![features::RING.into(), features::RING_STATE.into()], ..Hello::default() });
+        }
+        assert!(links.report_ring("phone-1", &old, true, true).is_err());
+        assert!(!links.get("phone-1").unwrap().ringing);
+        assert!(!links.report_ring("phone-1", &current, true, false).unwrap());
+        assert!(!links.get("phone-1").unwrap().ringing);
+        assert!(links.report_ring("phone-1", &current, true, true).unwrap());
+        assert!(links.get("phone-1").unwrap().ringing);
+        assert!(links.report_ring("phone-1", &old, false, true).is_err());
+        assert!(links.get("phone-1").unwrap().ringing);
+        links.store.save_phone("phone-1", Some(&"bc".repeat(32)), "Repaired");
+        assert!(links.report_ring("phone-1", &current, false, true).is_err());
+        assert!(!links.set_ring("phone-1", true));
+    }
+
 }

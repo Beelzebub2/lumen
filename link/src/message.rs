@@ -21,6 +21,8 @@ pub mod features {
     pub const STATUS: &str = "status";
     /// The phone rings when asked, to be found.
     pub const RING: &str = "ring";
+    /// The phone reports authoritative find-phone playback state; the PC understands it.
+    pub const RING_STATE: &str = "ring-state";
     /// The phone can play the PC's sound; the PC can send it.
     pub const SPEAKER: &str = "speaker";
     /// The phone takes the PC's sound with more than two channels. Phones without it get everything in stereo.
@@ -93,7 +95,7 @@ pub enum Message {
     },
     /// From the PC: open what the notification is about, on the phone.
     Open { key: String },
-    /// From the PC: ring the phone at full volume to find it, or stop.
+    /// PC starts or stops ringing the phone to find it; peers advertising ring-state receive the actual phone playback state.
     Ring { on: bool },
     /// The phone as the PC's speaker. From the PC: its sound follows (`on`), or has stopped. From the phone: it
     /// asks for the PC's sound, or wants no more of it. The phone answers an `on` it can't follow with an off.
