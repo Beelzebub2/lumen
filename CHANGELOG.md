@@ -7,6 +7,10 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 ### Changed
 
 - Google Play validation builds use a separate Android package identity (`uk.rrmtools.phonedesksync`). Existing GitHub APKs retain their original package and update compatibility. Play is a separate install with its own permissions and pairing data; this does not announce a Store release.
+- Files, screenshots and recordings on the PC go to a **PhoneDeskSync** folder in your downloads, pictures and videos. If an earlier version made a **Lumen** folder there, PhoneDeskSync keeps using it.
+- PhoneDeskSync Setup names the Start menu and desktop shortcuts **PhoneDeskSync**. An update replaces the ones called **Lumen**.
+- The Google Play build saves files from PCs in **Download/PhoneDeskSync** on the phone. The GitHub app keeps **Download/Lumen**.
+- The website shows the apps as they are now, with the PhoneDeskSync name and icon, instead of pictures of the earlier interface.
 
 ## [1.17.0] - 2026-12-29
 

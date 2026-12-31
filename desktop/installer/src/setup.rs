@@ -22,7 +22,10 @@ const APP_IDENTIFIER: &str = "dev.lumen.desktop";
 const APP_EXE: &str = "Lumen.exe";
 /// A copy of this setup, kept with the app so Windows can remove it later.
 pub const UNINSTALLER_EXE: &str = "Uninstall Lumen.exe";
-const SHORTCUT: &str = "Lumen.lnk";
+/// Windows shows a shortcut under the name of its file.
+const SHORTCUT: &str = "PhoneDeskSync.lnk";
+/// What the setup of 1.17.0 and earlier named it. Installing puts one of today's name in its place.
+const EARLIER_SHORTCUT: &str = "Lumen.lnk";
 const SHORTCUT_DESCRIPTION: &str = "PhoneDeskSync — see and hear your phone on this PC";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
 
@@ -206,7 +209,7 @@ pub fn overview(plan: &Plan) -> Overview {
     };
     let app = dir.as_deref().map(|dir| dir.join(APP_EXE));
     let desktop_shortcut = match (&app, &installed) {
-        (Some(app), Some(_)) => points_to(Folder::Desktop, app),
+        (Some(app), Some(_)) => system::folder(Folder::Desktop).is_ok_and(|desktop| !shortcuts_to(app, &desktop).is_empty()),
         // A first install adds one unless it's switched off.
         _ => plan.mode == Mode::Install,
     };
@@ -251,13 +254,8 @@ pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -
     }
 
     report(Progress::new("shortcuts", 0.86));
-    system::create_shortcut(&system::folder(Folder::Programs)?.join(SHORTCUT), &app, SHORTCUT_DESCRIPTION)?;
-    let desktop = system::folder(Folder::Desktop)?.join(SHORTCUT);
-    if desktop_shortcut {
-        system::create_shortcut(&desktop, &app, SHORTCUT_DESCRIPTION)?;
-    } else if points_to(Folder::Desktop, &app) {
-        fs::remove_file(&desktop)?;
-    }
+    set_shortcut(&app, &system::folder(Folder::Programs)?, true)?;
+    set_shortcut(&app, &system::folder(Folder::Desktop)?, desktop_shortcut)?;
 
     report(Progress::new("register", 0.94));
     register(&dir, &app, &uninstaller)?;
@@ -290,10 +288,7 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
 
     report(Progress::new("shortcuts", 0.15));
     for place in [Folder::Programs, Folder::Desktop] {
-        let link = system::folder(place)?.join(SHORTCUT);
-        if system::shortcut_target(&link).is_some_and(|target| same_path(&target, &app)) {
-            fs::remove_file(&link)?;
-        }
+        set_shortcut(&app, &system::folder(place)?, false)?;
     }
 
     report(Progress::new("register", 0.35));
@@ -336,11 +331,24 @@ pub fn launch(plan: &Plan) -> Result<(), Failure> {
     Ok(())
 }
 
-fn points_to(place: Folder, app: &Path) -> bool {
-    system::folder(place)
-        .ok()
-        .and_then(|folder| system::shortcut_target(&folder.join(SHORTCUT)))
-        .is_some_and(|target| same_path(&target, app))
+/// Leaves one shortcut to the app in `folder`, or none. One that starts something else stays, whatever its name.
+fn set_shortcut(app: &Path, folder: &Path, wanted: bool) -> io::Result<()> {
+    let shortcut = folder.join(SHORTCUT);
+    if wanted {
+        system::create_shortcut(&shortcut, app, SHORTCUT_DESCRIPTION)?;
+    }
+    for found in shortcuts_to(app, folder) {
+        if !wanted || found != shortcut {
+            fs::remove_file(found)?;
+        }
+    }
+    Ok(())
+}
+
+/// The shortcuts in `folder` that a setup made for the app, under the name of today and the earlier one.
+fn shortcuts_to(app: &Path, folder: &Path) -> Vec<PathBuf> {
+    let starts_app = |link: &PathBuf| system::shortcut_target(link).is_some_and(|target| same_path(&target, app));
+    [SHORTCUT, EARLIER_SHORTCUT].map(|name| folder.join(name)).into_iter().filter(starts_app).collect()
 }
 
 fn wait_until_closed(file: &Path, limit: Duration) {
@@ -599,6 +607,29 @@ mod tests {
     fn compares_paths_like_windows() {
         assert!(same_path(Path::new(r"C:\Apps\Lumen\"), Path::new("c:/apps/lumen")));
         assert!(!same_path(Path::new(r"C:\Apps\Lumen"), Path::new(r"C:\Apps\Lumen2")));
+    }
+
+    #[test]
+    fn a_shortcut_of_the_earlier_name_makes_way_for_todays() {
+        let folder = env::temp_dir().join(format!("lumen-shortcuts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let (app, other) = (folder.join("Lumen.exe"), folder.join("Other.exe"));
+        fs::write(&app, b"").unwrap();
+        fs::write(&other, b"").unwrap();
+        let (today, earlier) = (folder.join(SHORTCUT), folder.join(EARLIER_SHORTCUT));
+
+        system::create_shortcut(&earlier, &app, "").unwrap();
+        assert_eq!(shortcuts_to(&app, &folder), [earlier.clone()]);
+        set_shortcut(&app, &folder, true).unwrap();
+        assert_eq!(shortcuts_to(&app, &folder), [today.clone()]);
+        assert!(!earlier.exists());
+
+        // Another program's shortcut of that name is not the setup's to remove.
+        system::create_shortcut(&earlier, &other, "").unwrap();
+        set_shortcut(&app, &folder, false).unwrap();
+        assert!(earlier.exists() && !today.exists());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

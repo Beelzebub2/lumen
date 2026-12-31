@@ -604,6 +604,13 @@ pub fn data_dir() -> Option<PathBuf> {
     shared.map(|dir| dir.join("dev.lumen.desktop"))
 }
 
+/// The app's own folder inside one of the user's. Versions that were called Lumen made one with that name, which stays
+/// in use while it is there, so that what came before and what comes next are in one place.
+pub fn own_folder(parent: PathBuf) -> PathBuf {
+    let earlier = parent.join("Lumen");
+    if earlier.is_dir() { earlier } else { parent.join("PhoneDeskSync") }
+}
+
 /// The shape of a PC id, as the viewer page has always made and checked them.
 pub fn is_pc_id(text: &str) -> bool {
     (16..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -632,6 +639,20 @@ fn clip(text: &str, chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_using_the_folder_of_an_earlier_version() {
+        let parent = std::env::temp_dir().join(format!("own-folder-{}", random_hex(8)));
+        std::fs::create_dir_all(&parent).unwrap();
+        assert_eq!(own_folder(parent.clone()), parent.join("PhoneDeskSync"));
+        // A file with the name is not a folder to put anything in.
+        std::fs::write(parent.join("Lumen"), "").unwrap();
+        assert_eq!(own_folder(parent.clone()), parent.join("PhoneDeskSync"));
+        std::fs::remove_file(parent.join("Lumen")).unwrap();
+        std::fs::create_dir(parent.join("Lumen")).unwrap();
+        assert_eq!(own_folder(parent.clone()), parent.join("Lumen"));
+        std::fs::remove_dir_all(parent).unwrap();
+    }
 
     #[test]
     fn ids_are_hex() {

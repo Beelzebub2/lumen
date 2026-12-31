@@ -54,27 +54,27 @@ pub fn xdg(variable: &str, usual: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|dir| dir.is_absolute()).or_else(|| Some(home()?.join(usual)))
 }
 
-/// Where screenshots go: the user's Pictures folder, in a Lumen folder of its own.
+/// Where screenshots go: the user's Pictures folder, in a folder of our own.
 pub fn screenshots_dir() -> PathBuf {
-    lumens_folder("XDG_PICTURES_DIR", "Pictures")
+    own_folder("XDG_PICTURES_DIR", "Pictures")
 }
 
-/// Where files from phones go: the user's Downloads folder, in a Lumen folder of its own.
+/// Where files from phones go: the user's Downloads folder, in a folder of our own.
 pub fn downloads_dir() -> PathBuf {
-    lumens_folder("XDG_DOWNLOAD_DIR", "Downloads")
+    own_folder("XDG_DOWNLOAD_DIR", "Downloads")
 }
 
-/// Where recordings go: the user's Videos folder, in a Lumen folder of its own.
+/// Where recordings go: the user's Videos folder, in a folder of our own.
 pub fn recordings_dir() -> PathBuf {
-    lumens_folder("XDG_VIDEOS_DIR", "Videos")
+    own_folder("XDG_VIDEOS_DIR", "Videos")
 }
 
-fn lumens_folder(key: &str, usual: &str) -> PathBuf {
+fn own_folder(key: &str, usual: &str) -> PathBuf {
     let named = || {
         let text = std::fs::read_to_string(xdg("XDG_CONFIG_HOME", ".config")?.join("user-dirs.dirs")).ok()?;
         user_folder(&text, key, &home()?)
     };
-    named().or_else(|| Some(home()?.join(usual))).unwrap_or_else(std::env::temp_dir).join("Lumen")
+    crate::store::own_folder(named().or_else(|| Some(home()?.join(usual))).unwrap_or_else(std::env::temp_dir))
 }
 
 fn user_folder(dirs: &str, key: &str, home: &Path) -> Option<PathBuf> {

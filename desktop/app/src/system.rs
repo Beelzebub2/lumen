@@ -51,33 +51,33 @@ pub fn computer_name() -> Option<String> {
     String::from_utf16(&buffer).ok().filter(|name| !name.trim().is_empty())
 }
 
-/// Where screenshots go: the user's Pictures folder, in a Lumen folder of its own.
+/// Where screenshots go: the user's Pictures folder, in a folder of our own.
 pub fn screenshots_dir() -> PathBuf {
-    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, "Pictures")
+    own_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, "Pictures")
 }
 
-/// Where files from phones go: the user's Downloads folder, in a Lumen folder of its own.
+/// Where files from phones go: the user's Downloads folder, in a folder of our own.
 pub fn downloads_dir() -> PathBuf {
-    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads, "Downloads")
+    own_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads, "Downloads")
 }
 
-/// Where recordings go: the user's Videos folder, in a Lumen folder of its own.
+/// Where recordings go: the user's Videos folder, in a folder of our own.
 pub fn recordings_dir() -> PathBuf {
-    lumens_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos")
+    own_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos")
 }
 
-fn lumens_folder(id: &windows::core::GUID, usual: &str) -> PathBuf {
+fn own_folder(id: &windows::core::GUID, usual: &str) -> PathBuf {
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     let folder = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok().and_then(|path| {
         let text = unsafe { path.to_string() }.ok();
         unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _)) };
         text
     });
-    folder
+    let parent = folder
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(usual)))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Lumen")
+        .unwrap_or_else(std::env::temp_dir);
+    crate::store::own_folder(parent)
 }
 
 /// Opens a page in the person's browser.
