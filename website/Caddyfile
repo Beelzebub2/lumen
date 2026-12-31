@@ -1,4 +1,4 @@
-# Serves lumen.rrmtools.uk. Runs in a read-only caddy container behind the Cloudflare tunnel, which ends TLS.
+# Serves phonedesksync.rrmtools.uk. Runs in a read-only caddy container behind the Cloudflare tunnel, which ends TLS.
 {
 	admin off
 	auto_https off
