@@ -12,6 +12,10 @@ use lumen_link::{Channel, Saved, Session, Who};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+/// The folder in Download for what PCs send. Installs from GitHub keep the one they always had; the app from Google
+/// Play never had another name. RECEIVED_FOLDER in phone/android/build.gradle.kts, which Android uses, says the same.
+pub const RECEIVED_FOLDER: &str = if cfg!(feature = "play-distribution") { "PhoneDeskSync" } else { "Lumen" };
+
 /// A PC that takes no more of a file for this long is gone.
 const STUCK: Duration = Duration::from_secs(30);
 /// How often the phone says how far a file is.
