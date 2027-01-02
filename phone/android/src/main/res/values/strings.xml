@@ -82,7 +82,7 @@
     <string name="files_done_channel_description">Shown when files from a PC have arrived</string>
     <string name="files_from">From %1$s</string>
     <string name="files_to">To %1$s</string>
-    <string name="files_saved">From %1$s, saved in Download/Lumen</string>
+    <string name="files_saved">From %1$s, saved in Download/%2$s</string>
     <plurals name="files_moving">
         <item quantity="one">%d file</item>
         <item quantity="other">%d files</item>

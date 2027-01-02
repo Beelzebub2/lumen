@@ -24,7 +24,7 @@ The native phone and PC apps encrypt their connection, at home too. When you use
 | Remote Link | The same, inside TLS to the server. The server has no key for what passes. |
 | GitHub-distributed updates | HTTPS. Each app compares the file's SHA-256 with GitHub's, and Android checks that the same key signed it. |
 
-**With an older Lumen release.** Version 1.11 and older sent the PIN, and once the new key, for anyone on the same network to read. Now a phone or PC refuses that and says which of the two needs an update. A pair you saved before still links while only one of them is updated, encrypted with the saved key but without new keys each time. Once both are, neither accepts less again. If you saved a pair on a network you don't trust, such as a hotel's, forget it and save it anew.
+**With an older release.** Version 1.11 and older sent the PIN, and once the new key, for anyone on the same network to read. Now a phone or PC refuses that and says which of the two needs an update. A pair you saved before still links while only one of them is updated, encrypted with the saved key but without new keys each time. Once both are, neither accepts less again. If you saved a pair on a network you don't trust, such as a hotel's, forget it and save it anew.
 
 **The page in the browser** is the exception. The phone serves it without HTTPS, because no authority gives a phone on your Wi-Fi a certificate. What it exchanges is encrypted the same way, but someone who can change traffic on your network could change the page itself. On a network you don't trust, use the desktop app.
 

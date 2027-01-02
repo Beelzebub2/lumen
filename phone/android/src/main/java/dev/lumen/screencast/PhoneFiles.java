@@ -40,14 +40,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Files a PC sends, which go to Download/Lumen, and the photos and folders it may look through. Rust asks, on its own
+ * Files a PC sends, which go to a folder of their own in Download, and the photos and folders it may look through. Rust asks, on its own
  * threads, and has checked Lumen's settings; Android checks its permissions here. Answers are JSON: what was asked for,
  * or {"why": …} with a reason lumen-link knows.
  */
 final class PhoneFiles {
 
     private static final String TAG = "LumenFiles";
-    private static final String FOLDER = "Lumen";
+    private static final String FOLDER = BuildConfig.RECEIVED_FOLDER;
     private static final String MOVING_CHANNEL = "files";
     private static final String DONE_CHANNEL = "files_done";
     private static final int MOVING_NOTIFICATION = 7;
@@ -82,7 +82,7 @@ final class PhoneFiles {
 
     // Files from a PC.
 
-    /** Starts a file in Download/Lumen: {"fd", "uri"}. Other apps don't see it until it is kept. */
+    /** Starts a file in Download/FOLDER: {"fd", "uri"}. Other apps don't see it until it is kept. */
     static String create(Context context, String json) {
         ContentResolver resolver = context.getContentResolver();
         Uri uri = null;
@@ -397,7 +397,7 @@ final class PhoneFiles {
             Notification.Builder notice = new Notification.Builder(context, DONE_CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_lumen)
                 .setContentTitle(title)
-                .setContentText(context.getString(R.string.files_saved, pc))
+                .setContentText(context.getString(R.string.files_saved, pc, FOLDER))
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(arrived > 1)
                 .setContentIntent(PendingIntent.getActivity(context, DONE_NOTIFICATION, viewer(context, arrived == 1 ? file : null),

@@ -4,6 +4,8 @@ PhoneDeskSync has two Android distributions with different installed package ide
 
 Android treats the two release packages as separate apps, even when their certificates match. The Play install cannot replace a GitHub install; it has its own private settings, pairing keys and permission grants. Pair again and grant optional permissions on the Play install. Turn Link/sharing off in the old app before using the other distribution to avoid competing local sessions. Do not uninstall the existing GitHub app just to test Play. Existing GitHub updates and the relay protocol remain unchanged.
 
+[Google Play submission](play-store-submission.md) has the state of the release, the screenshots and drafts for the declarations.
+
 ## Build and inspect
 
 1. Check out the exact reviewed release SHA. Use the Gradle wrapper, pinned NDK version, Cargo.lock, and Android toolchain used by `.github/workflows/release.yml`. Install cargo-ndk 4.1.2 and Rust targets aarch64-linux-android, armv7-linux-androideabi and x86_64-linux-android.

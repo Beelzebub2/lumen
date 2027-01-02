@@ -1365,7 +1365,7 @@ fn file_words(arrived: &Arrived, phone: &str) -> (String, String) {
     let why = arrived.why.clone().unwrap_or_default();
     match (arrived.incoming, arrived.files.as_slice(), arrived.failed) {
         (true, [file], 0) => (file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), format!("From {phone}, in your downloads.")),
-        (true, came, 0) => (format!("{} from {phone}", files(came.len())), "They are in your downloads, in the folder Lumen.".into()),
+        (true, came, 0) => (format!("{} from {phone}", files(came.len())), format!("They are in your downloads, in the folder {}.", system::downloads_dir().file_name().unwrap_or_default().display())),
         (true, [], failed) => (format!("{} did not come from {phone}", files(failed)), why),
         (true, came, failed) => (format!("{} from {phone}", files(came.len())), format!("{} did not come. {why}", files(failed))),
         (false, _, failed) => (format!("{} did not get to {phone}", files(failed)), why),

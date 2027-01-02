@@ -1,7 +1,10 @@
 //! Draws the phone's screens into pictures on the PC, with made-up PCs and settings, to see a change without a
 //! phone. Each screen is one PNG, named after it.
 //!
-//! cargo run -p lumen-phone --example screens -- <folder> [width x height in points, 411x891] [only these screens]
+//! cargo run -p lumen-phone --example screens -- <folder> [width x height in points, 411x891, and pixels a point, @2] [only these screens]
+//!
+//! The pictures for Google Play are the ones that start with `store`, drawn as its build shows them:
+//! cargo run -p lumen-phone --features play-distribution --example screens -- <folder> 432x768@2.5 store
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -11,16 +14,16 @@ use egui::{pos2, vec2, Color32, ColorImage, Id, Pos2, Rect, TextureId};
 use lumen::gate::SavedPc;
 use lumen::meter::Sent;
 use lumen::ui::{self, Access, App, Check, Control, Insets, Linked, Nav, Remote, Screen, Speaker, Speaking, Update, View};
+use lumen_kit::ui::icons::{self, Icon};
 use lumen_link::message::{Look, Player};
 use lumen_link::remote::{Device, Trouble, OUR_SERVER};
-
-/// Pixels a point takes, as on a sharp phone.
-const SCALE: f32 = 2.0;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = args.first().expect("a folder for the pictures");
     let size = args.get(1).map_or("411x891", String::as_str);
+    // Pixels a point takes: 2, as on a sharp phone, unless it says otherwise.
+    let (size, scale) = size.split_once('@').map_or((size, 2.0), |(size, scale)| (size, scale.parse().expect("a scale such as 3")));
     let (width, height) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).expect("a size such as 411x891");
     std::fs::create_dir_all(folder).expect("the folder");
     lumen_kit::ui::theme::set_animations_on(true);
@@ -31,7 +34,7 @@ fn main() {
         for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
             threads.spawn(|| {
                 while let Some((name, path, view)) = screens.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    save(&format!("{folder}/{name}.png"), &draw(vec2(width, height), path, view, name.starts_with("pcs-remote")));
+                    save(&format!("{folder}/{name}.png"), &draw(vec2(width, height), path, view, scale, name.starts_with("pcs-remote")));
                     println!("{name}");
                 }
             });
@@ -60,7 +63,7 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         live.meter.record(1, Sent { fps, bps: 18_400_000 });
     }
     let waiting = View { sharing: true, viewers: Vec::new(), ..fresh.clone() };
-    let song = Player { title: "Weightless".into(), artist: "Marconi Union".into(), app: "Spotify".into(), playing: true, next: true, previous: true, ..Player::default() };
+    let song = Player { title: "Low Tide".into(), artist: "Harbour Lights".into(), app: "Music".into(), playing: true, next: true, previous: true, ..Player::default() };
     let mut music = home.clone();
     music.linked[0].player = Some(song);
     let mut shared = home.clone();
@@ -119,6 +122,19 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
     (remote.linked[0].away, remote.linked[0].remote) = (true, false);
     let remotely = |state| View { remote: [("a".to_string(), state)].into(), ..home.clone() };
     let trouble = View { remote: [("a".to_string(), Remote::Trouble(Trouble::Full.text()))].into(), ..remote.clone() };
+
+    // For the store: two PCs, a song, and every part a new install can turn on.
+    let mut store = music.clone();
+    store.settings.pcs.truncate(2);
+    store.settings.muted_apps.clear();
+    let store_home = View { speaker: playing.speaker.clone(), ..store.clone() };
+    let mut store_live = live.clone();
+    store_live.settings = store.settings.clone();
+    let mut store_apps = View { apps: Some(store_apps_list().into()), ..store.clone() };
+    let named = |apps: &[&str]| apps.iter().map(|app| (app.to_string(), app.to_string())).collect();
+    store_apps.settings.only_picked_apps = true;
+    store_apps.settings.picked_apps = named(&["Messages", "Phone", "Tasks"]);
+    store_apps.settings.notification_apps = named(&["Messages", "My Bank", "Phone", "Tasks"]);
 
     let away_files = away.clone();
     let lost = View { access: Access::Lost, ..clipboard_setup.clone() };
@@ -193,6 +209,12 @@ fn screens() -> Vec<(&'static str, Vec<Screen>, View)> {
         ("about-broken", vec![Settings, About], newer(Update::Failed { version: version(), message: broken.clone() })),
         ("home-found", vec![], newer(Update::Available { version: version() })),
         ("home-broken", vec![], newer(Update::Failed { version: version(), message: broken })),
+        ("store-1-home", vec![], store_home),
+        ("store-2-live", vec![], store_live),
+        ("store-3-pcs", vec![Pcs], store.clone()),
+        ("store-4-apps", vec![Settings, Notifications, Apps], store_apps),
+        ("store-5-clipboard", vec![Settings, Clipboard], store.clone()),
+        ("store-6-settings", vec![Settings], store),
         ("amoled-home", vec![], amoled(home.clone())),
         ("amoled-home-updating", vec![], amoled(updating.clone())),
         ("amoled-pcs", vec![Pcs], amoled(home.clone())),
@@ -238,14 +260,56 @@ fn apps() -> Vec<App> {
     named.iter().enumerate().map(app).collect()
 }
 
+/// The made-up apps in the pictures for Google Play, with icons like those of real ones.
+fn store_apps_list() -> Vec<App> {
+    [
+        ("Browser", 0xc4_6a_45, &icons::GLOBE),
+        ("Files", 0x3a_7d_8f, &icons::FOLDER),
+        ("Messages", 0x47_6f_b8, &icons::CHAT),
+        ("Music", 0x8f_4f_80, &icons::MUSIC),
+        ("My Bank", 0x4f_56_8a, &icons::SHIELD),
+        ("Phone", 0x3d_8a_6a, &icons::CALL),
+        ("Photos", 0x6a_5f_b0, &icons::PHOTO),
+        ("Tasks", 0xc9_8a_45, &icons::CHECK),
+    ]
+    .map(|(name, color, icon)| App { app: name.into(), label: name.into(), icon: Some(tile(color, icon).into()) })
+    .into()
+}
+
+/// An app's icon: `icon` in white on a rounded square of `color`.
+fn tile(color: u32, icon: &'static Icon) -> ColorImage {
+    const SIDE: f32 = 48.0;
+    const SCALE: f32 = 3.0;
+    let whole = Rect::from_min_size(Pos2::ZERO, vec2(SIDE, SIDE));
+    let [_, red, green, blue] = color.to_be_bytes();
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput { screen_rect: Some(whole), ..Default::default() };
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
+    let mut output = ctx.run_ui(input, |ui| icons::paint(ui.painter(), whole.shrink(12.0), icon, Color32::WHITE, 2.2));
+    let mut textures = HashMap::new();
+    load(&mut textures, &mut output);
+    let side = (SIDE * SCALE) as usize;
+    let mut picture = ColorImage::filled([side, side], Color32::from_rgb(red, green, blue));
+    fill(&mut picture, &ctx, output, &textures, SCALE);
+    let (half, radius) = (side as f32 / 2.0, side as f32 * 0.28);
+    for y in 0..side {
+        for x in 0..side {
+            let from_middle = vec2(x as f32 + 0.5 - half, y as f32 + 0.5 - half).abs() - egui::Vec2::splat(half - radius);
+            let cover = (radius - from_middle.max(egui::Vec2::ZERO).length()).clamp(0.0, 1.0);
+            picture[(x, y)] = picture[(x, y)].gamma_multiply(cover);
+        }
+    }
+    picture
+}
+
 /// Runs the screen until its animations are over, and draws the last picture. With `options`, those of the first PC are opened on the way.
-fn draw(size: egui::Vec2, path: &[Screen], view: &View, options: bool) -> ColorImage {
+fn draw(size: egui::Vec2, path: &[Screen], view: &View, scale: f32, options: bool) -> ColorImage {
     let ctx = egui::Context::default();
     lumen_kit::ui::theme::install(&ctx);
     lumen_kit::ui::brand::install(&ctx);
     let mut nav = Nav::default();
     let mut textures = HashMap::new();
-    let mut picture = ColorImage::filled([(size.x * SCALE) as usize, (size.y * SCALE) as usize], Color32::BLACK);
+    let mut picture = ColorImage::filled([(size.x * scale) as usize, (size.y * scale) as usize], Color32::BLACK);
     for frame in 0..24 {
         if let Some(screen) = path.get(frame) {
             nav.open(*screen, frame as f64 * 0.1);
@@ -257,45 +321,55 @@ fn draw(size: egui::Vec2, path: &[Screen], view: &View, options: bool) -> ColorI
             let touch = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: frame == 6, modifiers: Default::default() };
             input.events = vec![egui::Event::PointerMoved(pos), touch];
         }
-        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(SCALE);
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
         let insets = Insets { top: 32.0, bottom: 24.0, left: 0.0, right: 0.0 };
         let mut output = ctx.run_ui(input, |ui| {
             ui::draw(ui, insets, &mut nav, view);
         });
-        for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
-            for delta in deltas {
-                let ImageData::Color(image) = &delta.image;
-                let Some([left, top]) = delta.pos else {
-                    textures.insert(id, (**image).clone());
-                    continue;
-                };
-                let whole: &mut ColorImage = textures.get_mut(&id).expect("a texture to change");
-                for y in 0..image.resolution()[1] {
-                    for x in 0..image.resolution()[0] {
-                        whole[(left + x, top + y)] = image[(x, y)];
-                    }
-                }
-            }
-        }
+        load(&mut textures, &mut output);
         if frame == 23 {
-            for clipped in ctx.tessellate(output.shapes, output.pixels_per_point) {
-                if let Primitive::Mesh(mesh) = clipped.primitive {
-                    paint(&mut picture, &mesh, clipped.clip_rect, &textures);
-                }
-            }
+            fill(&mut picture, &ctx, output, &textures, scale);
         }
     }
     picture
 }
 
+/// Keeps the textures that `output` sends, or changes.
+fn load(textures: &mut HashMap<TextureId, ColorImage>, output: &mut egui::FullOutput) {
+    for (id, deltas) in std::mem::take(&mut output.textures_delta.set) {
+        for delta in deltas {
+            let ImageData::Color(image) = &delta.image;
+            let Some([left, top]) = delta.pos else {
+                textures.insert(id, (**image).clone());
+                continue;
+            };
+            let whole: &mut ColorImage = textures.get_mut(&id).expect("a texture to change");
+            for y in 0..image.resolution()[1] {
+                for x in 0..image.resolution()[0] {
+                    whole[(left + x, top + y)] = image[(x, y)];
+                }
+            }
+        }
+    }
+}
+
+/// Draws what `output` shows on `picture`.
+fn fill(picture: &mut ColorImage, ctx: &egui::Context, output: egui::FullOutput, textures: &HashMap<TextureId, ColorImage>, scale: f32) {
+    for clipped in ctx.tessellate(output.shapes, output.pixels_per_point) {
+        if let Primitive::Mesh(mesh) = clipped.primitive {
+            paint(picture, &mesh, clipped.clip_rect, textures, scale);
+        }
+    }
+}
+
 /// Fills the mesh's triangles, blending like the phone's graphics chip.
-fn paint(picture: &mut ColorImage, mesh: &egui::Mesh, clip: Rect, textures: &HashMap<TextureId, ColorImage>) {
+fn paint(picture: &mut ColorImage, mesh: &egui::Mesh, clip: Rect, textures: &HashMap<TextureId, ColorImage>, scale: f32) {
     let texture = &textures[&mesh.texture_id];
     let [width, height] = picture.resolution();
-    let clip = Rect::from_min_max((clip.min.to_vec2() * SCALE).to_pos2(), (clip.max.to_vec2() * SCALE).to_pos2());
+    let clip = Rect::from_min_max((clip.min.to_vec2() * scale).to_pos2(), (clip.max.to_vec2() * scale).to_pos2());
     for triangle in mesh.indices.chunks_exact(3) {
         let [a, mut b, mut c] = [0, 1, 2].map(|corner| mesh.vertices[triangle[corner] as usize]);
-        let at = |vertex: egui::epaint::Vertex| vertex.pos.to_vec2() * SCALE;
+        let at = |vertex: egui::epaint::Vertex| vertex.pos.to_vec2() * scale;
         let mut area = (at(b) - at(a)).x * (at(c) - at(a)).y - (at(b) - at(a)).y * (at(c) - at(a)).x;
         if area == 0.0 {
             continue;

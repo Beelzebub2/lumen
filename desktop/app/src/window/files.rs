@@ -90,9 +90,9 @@ impl Pages {
         let mut card = Card::begin(ui, page);
         if phone.can(features::FILES) {
             let detail = if system::drops_files() {
-                "They go to Download on the phone, in the folder Lumen. You can also drop files and folders on this window or on the phone's screen."
+                "They go to a folder of their own in Download on the phone. You can also drop files and folders on this window or on the phone's screen."
             } else {
-                "They go to Download on the phone, in the folder Lumen."
+                "They go to a folder of their own in Download on the phone."
             };
             card.icon(&icons::SHARE, false);
             if card.button(ui, "send-files", &format!("Send files to {}", phone.name), detail, "Choose…", true) {

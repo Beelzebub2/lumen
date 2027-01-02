@@ -2,13 +2,13 @@
 
 ![PhoneDeskSync: a phone connected to a laptop](website/assets/phonedesksync-banner.jpg)
 
-PhoneDeskSync (formerly Lumen) mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the PhoneDeskSync desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, texts and calls, files and photos, the clipboard, music, and the PC's sound on the phone.
+PhoneDeskSync mirrors an Android phone's screen, and its sound, to a PC on the same Wi-Fi network. The phone encodes with its hardware H.264 encoder and streams over WebRTC. On the PC you can watch in a current browser (tested with Chrome on Windows) or in the PhoneDeskSync desktop app for Windows and Linux, which finds the phone by itself, can show the PC's screen on the phone, and keeps the two in touch: notifications, texts and calls, files and photos, the clipboard, music, and the PC's sound on the phone.
 
 ## Use it
 
-Releases through 1.14.0 appear as **Lumen** in the apps. Download files and existing folders keep the old names for compatibility. If your installed copy cannot find updates, download the latest release from this repository and install it over the existing app; do not uninstall or forget the pairing.
+**Do you have an app called Lumen?** That was this app's name through version 1.14.0. Those versions can't update themselves any more: download the latest release and install it over the app you have. Don't uninstall it or forget the pairing, and your saved pairs and settings stay. The names of the download files still start with `lumen`.
 
-1. Download `lumen-<version>.apk` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it on the phone (Android 10 or later). Android asks you to allow installs from the browser or file manager you open it with.
+1. Download `lumen-<version>.apk` from the [latest release](https://github.com/Beelzebub2/phonedesksync/releases/latest) and install it on the phone (Android 10 or later). Android asks you to allow installs from the browser or file manager you open it with.
 2. Connect the phone and the PC to the same network.
 3. Open PhoneDeskSync and tap **Go live**. Allow screen capture; on Android 14 and later you choose there between the whole screen and [one app](#share-one-app).
 4. On the PC, open the address PhoneDeskSync shows (for example `http://192.168.1.173:8080`) and enter the 6-digit PIN. Leave **Remember this PC** on to save the PC on the phone.
@@ -21,7 +21,7 @@ Downloads are also on [phonedesksync.rrmtools.uk](https://phonedesksync.rrmtools
 
 ### Updates
 
-Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/lumen/releases).
+Both apps keep themselves up to date from this repository's [releases](https://github.com/Beelzebub2/phonedesksync/releases).
 
 - The separate Google Play build, prepared for store validation, uses the Android package `uk.rrmtools.phonedesksync`, Play Store updates and no APK installer. The GitHub APK keeps `dev.lumen.screencast` and updates existing GitHub installations normally. The two packages install separately, so switching to Play requires pairing and granting permissions again; it is not an in-place update or automatic data migration. The GitHub release does not announce a Google Play listing. The GitHub Android build checks when it opens, at most every six hours, and when you tap **Check for updates** under **Settings > About**. When a newer release is out, a card offers **Update**: PhoneDeskSync downloads the APK, checks it against the SHA-256 GitHub records for the file and checks it is signed with the same key, then Android asks you to install it. The first time, Android asks you to allow PhoneDeskSync to install apps. Installing closes PhoneDeskSync, so it also ends sharing.
 - The desktop app, when installed with PhoneDeskSync Setup, checks a few seconds after it starts, then every six hours, and when you press **Check for updates** in its settings. It downloads the new setup in the background, checks its SHA-256, and shows how much of it is here in the settings, and offers it there and at the side of its window. Restarting closes PhoneDeskSync, installs the update and opens PhoneDeskSync again, keeping your saved phones and shortcuts.
@@ -32,7 +32,7 @@ When a GitHub-distributed app checks for updates, it asks only for the latest re
 
 ### Desktop app (Windows)
 
-Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest). It installs PhoneDeskSync for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates PhoneDeskSync in place and keeps your saved phones. To remove PhoneDeskSync, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
+Run `Lumen-Setup-<version>.exe` from the [latest release](https://github.com/Beelzebub2/phonedesksync/releases/latest). It installs PhoneDeskSync for your Windows account only, so it needs no administrator rights, and adds it to the Start menu and, if you like, the desktop. The setup isn't code-signed, so Windows SmartScreen may warn the first time; choose **More info** and then **Run anyway**. Running a newer setup updates PhoneDeskSync in place and keeps your saved phones. To remove PhoneDeskSync, use **Settings > Apps > Installed apps**; the uninstaller can also delete the saved phones.
 
 The desktop app is one window. Your saved phones are at its side, each with a page of its own: its battery and state, its screen, this PC's sound on it, a way to ring it, what plays on it, who calls, and its latest notifications. Below them are the phones' messages, photos and files, the notifications of all your phones, the clipboard, screen and sound, and PhoneDeskSync's settings. To add a phone, press **Add phone**, pick it among the phones on your network or type its address, and enter its PIN; the phone only needs PhoneDeskSync open for that. Click **Open screen** on a phone's page to watch it in a window shaped like it. The first time, the window asks for the PIN, like the browser page; with **Remember this PC** on, the phone saves the PC. Saved phones stay in the list while they aren't sharing and open by themselves when they go live, unless you turn off **Open saved phones when they go live** under **Settings**. Other phones never open by themselves, since any phone on the same Wi-Fi can show up under **Add phone**.
 
@@ -44,7 +44,7 @@ Windows may ask whether PhoneDeskSync can use the network the first time it star
 
 ### Desktop app (Linux)
 
-PhoneDeskSync runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/lumen/releases/latest) and install it:
+PhoneDeskSync runs on 64-bit PCs with Ubuntu 24.04 or later, Debian 13 or later, Fedora 40 or later, or Arch Linux, on Wayland and on X11. Download the package from the [latest release](https://github.com/Beelzebub2/phonedesksync/releases/latest) and install it:
 
 ```sh
 sudo apt install ./lumen-desktop_<version>_amd64.deb            # Ubuntu, Debian
@@ -103,14 +103,14 @@ New screenshots can go to the PC by themselves, ready to paste. Press **Set up**
 
 ### Files, photos and web pages
 
-- **To the phone:** press **Choose…** on the **Files** page of the desktop app, or drop files and folders on PhoneDeskSync's window or on the phone's screen. They land in **Download/Lumen** on the phone.
-- **To the PC:** share files from any app on the phone and pick **Send to PC**. They land in a **Lumen** folder in the PC's downloads.
+- **To the phone:** press **Choose…** on the **Files** page of the desktop app, or drop files and folders on PhoneDeskSync's window or on the phone's screen. They land in **Download/Lumen** on the phone, or in **Download/PhoneDeskSync** with the app from Google Play.
+- **To the PC:** share files from any app on the phone and pick **Send to PC**. They land in a **PhoneDeskSync** folder in the PC's downloads. If an earlier version made a **Lumen** folder there, they keep going to that one.
 - **Web pages:** share a page with **Send to PC** and it opens on the PC. To open one on the phone, type or paste its address on the **Files** page. A locked phone shows a notification instead.
 - **Photos:** the **Photos** page shows the phone's photos and videos, the newest first. Click one to see it large, copy it or save it, or pick several and save them together.
 - **Folders:** the lower half of the **Files** page opens the phone's folders. You can save files from them and send files to them; PhoneDeskSync never changes or deletes what is there.
 - **File Explorer (Windows):** turn on **Show your phones in File Explorer** under **Settings** to pin linked phones in File Explorer's sidebar using Windows' built-in Cloud Files API (no admin rights or extra driver). Files stay on the phone until opened, and files copied into a phone folder are sent there. Deleting or renaming phone placeholders is blocked to match PhoneDeskSync's non-destructive storage policy. If the phone returns an invalid name or a renamed upload would collide with another local entry, PhoneDeskSync keeps the local copy instead of replacing that entry. Common folders are prepared ahead of time for searches; uncrawled folders remain available on demand while the phone permits storage access. Windows Search may index local filenames and content already opened on the PC; PhoneDeskSync declines hydration requests identified as Search Indexer processes.
 
-Files go in both directions as soon as the phone and the PC are linked; each side has a switch to refuse them. Sending selected files with Android’s Share menu and receiving ordinary transfers into **Download/Lumen** do not need broad photo or all-files access. The remote gallery and folder browser are off until you turn them on under **Settings > Files and photos** on the phone, and Android asks for its own permission. The gallery shows only the media you have allowed Android to expose, including selected media on supported Android versions. The folder browser can reach accessible shared storage and supported mounted volumes, not other apps’ private storage.
+Files go in both directions as soon as the phone and the PC are linked; each side has a switch to refuse them. Sending selected files with Android’s Share menu and receiving ordinary transfers into the phone's Download folder do not need broad photo or all-files access. The remote gallery and folder browser are off until you turn them on under **Settings > Files and photos** on the phone, and Android asks for its own permission. The gallery shows only the media you have allowed Android to expose, including selected media on supported Android versions. The folder browser can reach accessible shared storage and supported mounted volumes, not other apps’ private storage.
 
 ### Texts and calls
 
@@ -225,7 +225,7 @@ PhoneDeskSync shows the same steps under **Settings > Control from your PC > Sta
 
 ### Record the phone's screen
 
-Press the record button in the phone's window, or **R**, and again to stop. The recording goes to a **Lumen** folder in your videos as an MP4 with the phone's sound. It is the picture the phone sent, not encoded again, so it costs the PC next to nothing and looks the same. When the phone turns, a new file starts, because a film has one shape. The phone's sound is only in it while **Phone sound** is on. It is kept as Opus, which VLC and browsers play; some older players and video editors show the picture without sound.
+Press the record button in the phone's window, or **R**, and again to stop. The recording goes to a **PhoneDeskSync** folder in your videos (or the **Lumen** folder an earlier version made) as an MP4 with the phone's sound. It is the picture the phone sent, not encoded again, so it costs the PC next to nothing and looks the same. When the phone turns, a new file starts, because a film has one shape. The phone's sound is only in it while **Phone sound** is on. It is kept as Opus, which VLC and browsers play; some older players and video editors show the picture without sound.
 
 ### Quality
 

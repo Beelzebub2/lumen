@@ -492,8 +492,8 @@ fn guarded(
 fn files(ui: &mut Ui, page: &Page, view: &View, action: &mut Option<Action>) {
     let settings = &view.settings;
     let mut card = Card::begin(ui, page);
-    let detail = "What a linked PC sends is saved in Download, in the folder Lumen.";
-    if let Some(on) = card.icon(&icons::DOWNLOAD, settings.files && settings.link).switch(ui, "files", "Take files from your PCs", detail, settings.files, settings.link) {
+    let detail = format!("What a linked PC sends is saved in Download, in the folder {}.", crate::data::RECEIVED_FOLDER);
+    if let Some(on) = card.icon(&icons::DOWNLOAD, settings.files && settings.link).switch(ui, "files", "Take files from your PCs", &detail, settings.files, settings.link) {
         change(action, move |settings| settings.files = on);
     }
     let detail = "A linked PC can open a web page here. Android may show it as a notification to tap.";

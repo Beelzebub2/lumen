@@ -137,7 +137,7 @@ impl Phone for Pretend {
     fn create(&self, name: &str, _size: u64, to: &Place, modified: Option<u64>) -> Result<Box<dyn Incoming>> {
         self.allowed()?;
         let file = match to {
-            Place::Downloads { folder } => NewFile::create(&self.root.join("Download/Lumen"), folder, name, modified)?,
+            Place::Downloads { folder } => NewFile::create(&self.root.join("Download").join(crate::data::RECEIVED_FOLDER), folder, name, modified)?,
             Place::Path { path } => self.folders().create(path, name, modified)?,
             Place::Unknown => return Err(Failure::new(Why::Failed)),
         };

@@ -28,6 +28,9 @@ android {
         versionCode = 20
         versionName = "1.17.0"
         buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
+        // Where files from PCs go, in Download. Installs from GitHub keep the folder they always had.
+        // The same name is in phone/src/data.rs.
+        buildConfigField("String", "RECEIVED_FOLDER", "\"Lumen\"")
     }
 
     signingConfigs {
@@ -60,6 +63,7 @@ android {
             signingConfig = null
             isDebuggable = false
             buildConfigField("boolean", "PLAY_DISTRIBUTION", "true")
+            buildConfigField("String", "RECEIVED_FOLDER", "\"PhoneDeskSync\"")
             matchingFallbacks += listOf("release")
         }
     }
