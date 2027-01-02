@@ -4,9 +4,21 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+## [1.18.0] - 2027-01-02
+
+**Update both apps over your existing installation.** Saved pairs and settings stay. To update on Windows from 1.17.0 or earlier, Setup now closes PhoneDeskSync for you and opens it again.
+
 ### Added
 
 - The phone panel now also works with [Smooth](https://github.com/fursonek/smooth), which replaces the Windows taskbar and Start. With **Show your phone in the Start menu** on, the panel opens next to Smooth's Start and closes with it. Nothing is loaded into Smooth. Tested with Smooth 0.7.2.
+- While a PC rings your phone, the PC shows that it is ringing, and pressing the same button stops it: on the phone's page, in the menu at PhoneDeskSync's icon, in the Start menu panel and in File Explorer. The phone shows a notification with **Stop**. Update both apps for it.
+
+### Changed
+
+- PhoneDeskSync for Windows does less while nothing happens: it looks for changes less often, and no longer leaks an icon each time the text at its icon changes.
+- Controlling the PC from the phone is smoother. The pointer moves more evenly and stays in the right place when you switch screens, a slow program on the PC no longer holds up your touches, and short connection drops recover by themselves.
+- The Remote Link options have a **Check** button for other ways to sign in than GitHub. Google sign-in is prepared but not available on PhoneDeskSync's server yet, so GitHub remains the way to sign in for now.
+- The separate Google Play build, used for validation only, has its own Android package name (`uk.rrmtools.phonedesksync`). The APK on GitHub keeps its package and updates your installation as before. This does not announce a Play Store release.
 
 ### Fixed
 
@@ -14,10 +26,9 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 - Setup puts the app and its uninstaller in place together or not at all. If a virus scanner or another program is in the way, it waits and tries again; if it still can't finish, the version you had is back, and open again if it was.
 - Shortcuts that Windows refuses, for example because of Controlled folder access, no longer make the whole installation fail.
 - Uninstalling also removes the entry that starts PhoneDeskSync when you sign in.
-
-### Changed
-
-- Google Play validation builds use a separate Android package identity (`uk.rrmtools.phonedesksync`). Existing GitHub APKs retain their original package and update compatibility. Play is a separate install with its own permissions and pairing data; this does not announce a Store release.
+- Searching a phone in File Explorer finds files in its folders, also in ones you have not opened yet. Windows Search no longer downloads files from the phone to index them.
+- Phone folders in File Explorer no longer end up with damaged entries when many files appear at once.
+- A click in PhoneDeskSync's windows was lost when the mouse came back to the exact spot where it had left the window.
 
 ## [1.17.0] - 2026-12-29
 
@@ -347,7 +358,8 @@ First public release.
 - Frame rate and bitrate readout in the phone app, measured by WebRTC, with a one-minute frame rate graph.
 - Stop action in the sharing notification.
 
-[Unreleased]: https://github.com/Beelzebub2/phonedesksync/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/Beelzebub2/phonedesksync/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/Beelzebub2/phonedesksync/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/Beelzebub2/phonedesksync/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/Beelzebub2/lumen/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/Beelzebub2/lumen/compare/v1.14.0...v1.15.0

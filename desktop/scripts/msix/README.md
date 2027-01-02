@@ -28,7 +28,7 @@ The existing script name is retained for compatibility with the local self-test,
 
 ```powershell
 powershell -NoProfile -File desktop/scripts/msix/publish-store-msix.ps1 -SelfTest
-powershell -NoProfile -File desktop/scripts/msix/publish-store-msix.ps1 -ChangelogPath CHANGELOG.md -Version 1.17.0
+powershell -NoProfile -File desktop/scripts/msix/publish-store-msix.ps1 -ChangelogPath CHANGELOG.md -Version 1.18.0
 ```
 
 The preview removes simple Markdown formatting and limits notes to 1,500 characters. Review the intended language and content before manually adding notes in Partner Center.
