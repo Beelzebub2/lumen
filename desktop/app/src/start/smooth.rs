@@ -125,7 +125,8 @@ unsafe fn watch(tell: &impl Fn(Option<Area>)) -> windows::core::Result<()> {
         let mut process = 0;
         GetWindowThreadProcessId(window, Some(&mut process));
         if size.as_ref().is_none_or(|(of, _)| *of != process) {
-            size = Some((process, Hook::new(EVENT_OBJECT_LOCATIONCHANGE, process)?));
+            // Windows refuses for a program that is just closing. This goes on without, and tries again at the next look.
+            size = Hook::new(EVENT_OBJECT_LOCATIONCHANGE, process).ok().map(|hook| (process, hook));
         }
         let found = eyes.start(window);
         if message.message == LOOK || found != told {
