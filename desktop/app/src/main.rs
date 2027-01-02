@@ -54,6 +54,7 @@ use lumen_link::message::features;
 use notes::cards::{Cards, Job};
 use notes::menu::{Contents, Menu, Pick};
 use shared::Shared;
+use start::beside::Beside;
 use start::message::Act;
 use start::{StartEvent, StartPanel};
 use store::{Settings, Store};
@@ -124,6 +125,8 @@ struct App {
     floats: bool,
     /// The phone panel in the Start menu, where Windows has a place for it.
     start: Option<StartPanel>,
+    /// The same panel in a window of its own, next to the Start of Smooth.
+    beside: Beside,
     /// Cached base64 wallpaper JPEG per saved phone ID for the Start menu panel: `(wallpaper_id, jpeg_base64)`.
     start_wallpapers: HashMap<String, (Option<u32>, Option<String>)>,
     /// Started at sign-in: Lumen's window waits in the notification area until asked for.
@@ -184,22 +187,30 @@ impl App {
         }
         let settings = self.shared.store.get();
         if !settings.start_panel {
-            if let Some(start) = &self.start {
+            if let Some(start) = &mut self.start {
                 start.show(None);
             }
             return;
         }
-        let links = self.saved_links(&settings);
-        self.start_wallpapers(&settings, &links);
-        let facts = start::Facts { settings: &settings, links: &links, found: &self.shared.discovery.phones(), open: &self.open_ids() };
-        let state = start::state(
-            &facts,
-            |phone| self.hub.as_ref().map(|hub| hub.recent(&settings, phone)).unwrap_or_default(),
-            |phone| self.start_wallpapers.get(phone).and_then(|(_, b64)| b64.clone()),
-        );
-        if let Some(start) = &self.start {
+        let state = self.start_state(&settings);
+        if self.beside.is_wanted() {
+            self.beside.set(state.clone());
+        }
+        if let Some(start) = &mut self.start {
             start.show(Some(state));
         }
+    }
+
+    /// What the panel in the Start menu shows.
+    fn start_state(&mut self, settings: &Settings) -> start::message::State {
+        let links = self.saved_links(settings);
+        self.start_wallpapers(settings, &links);
+        let facts = start::Facts { settings, links: &links, found: &self.shared.discovery.phones(), open: &self.open_ids() };
+        start::state(
+            &facts,
+            |phone| self.hub.as_ref().map(|hub| hub.recent(settings, phone)).unwrap_or_default(),
+            |phone| self.start_wallpapers.get(phone).and_then(|(_, b64)| b64.clone()),
+        )
     }
 
     fn start_wallpapers(&mut self, settings: &Settings, links: &BTreeMap<String, PhoneLink>) {
@@ -408,6 +419,21 @@ impl App {
                 }
                 self.refresh();
             }
+            StartEvent::Smooth(at) => {
+                let settings = self.shared.store.get();
+                // It may have been turned off since.
+                let at = at.filter(|_| settings.start_panel && self.floats);
+                if at.is_some() && !self.beside.is_wanted() {
+                    let state = self.start_state(&settings);
+                    self.beside.set(state);
+                }
+                self.beside.follow(event_loop, at);
+                if let (true, Some(start)) = (self.beside.is_shown(), &mut self.start) {
+                    if start.stands_beside() {
+                        self.redraw_main();
+                    }
+                }
+            }
         }
     }
 
@@ -506,7 +532,7 @@ impl App {
             return;
         }
         let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
-        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()) {
+        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()).chain(self.beside.shells()) {
             shell.redraw();
         }
     }
@@ -779,6 +805,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.menu.is_open() {
                     self.menu.redraw();
                 }
+                // A wallpaper may have come.
+                self.beside.redraw();
                 for viewer in self.viewers.values() {
                     if !viewer.is_live() {
                         viewer.shell.redraw();
@@ -871,6 +899,7 @@ impl ApplicationHandler<UserEvent> for App {
                     Some(viewer) => Some(&mut viewer.shell),
                     None if self.cards.owns(id) => self.cards.shell(id),
                     None if self.menu.owns(id) => self.menu.shell(),
+                    None if self.beside.owns(id) => self.beside.shell(),
                     None => self.main.as_mut().map(|main| &mut main.shell).filter(|shell| shell.window.id() == id),
                 };
                 if let Some(shell) = shell {
@@ -920,6 +949,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if self.beside.owns(id) {
+            if let Some(act) = self.beside.on_event(event_loop, &event) {
+                self.on_start(event_loop, StartEvent::Act(act));
+            }
+            return;
+        }
         let Some(viewer) = self.viewers.get_mut(&id) else { return };
         match event {
             WindowEvent::CloseRequested => {
@@ -947,7 +982,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         let mut next = self.cards.due();
         let shells = self.main.iter().map(|main| &main.shell).chain(self.viewers.values().map(|viewer| &viewer.shell));
-        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()) {
+        for shell in shells.chain(self.cards.shells()).chain(self.menu.shells()).chain(self.beside.shells()) {
             if let Some(at) = shell.due() {
                 if at <= now {
                     shell.window.request_redraw();
@@ -1116,7 +1151,7 @@ fn main() {
         proxy,
         pc_name,
     });
-    let (cards, menu) = (Cards::new(Arc::clone(&shared)), Menu::new(Arc::clone(&shared)));
+    let (cards, menu, beside) = (Cards::new(Arc::clone(&shared)), Menu::new(Arc::clone(&shared)), Beside::new(Arc::clone(&shared)));
     let mut app = App {
         shared,
         main: None,
@@ -1127,6 +1162,7 @@ fn main() {
         menu,
         floats: false,
         start,
+        beside,
         start_wallpapers: HashMap::new(),
         background,
         dropped: None,

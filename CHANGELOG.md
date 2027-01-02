@@ -4,6 +4,10 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+### Added
+
+- The phone panel now also works with [Smooth](https://github.com/fursonek/smooth), which replaces the Windows taskbar and Start. With **Show your phone in the Start menu** on, the panel opens next to Smooth's Start and closes with it. Nothing is loaded into Smooth. Tested with Smooth 0.7.2.
+
 ### Fixed
 
 - PhoneDeskSync Setup no longer stops at "PhoneDeskSync is still open". The app stays in the notification area when its window is closed, so closing it there was never enough. Setup now closes it, whichever version it is, and opens it again afterwards. Uninstalling closes it too.
