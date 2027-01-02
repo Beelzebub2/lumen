@@ -287,7 +287,7 @@ node scripts/build-installer.mjs
 
 The Rust code is one Cargo workspace at the top of the repository: `desktop/app` is PhoneDeskSync (`lumen-desktop.exe`), `desktop/installer` is PhoneDeskSync Setup, which carries the app packed with Brotli, `desktop/start` is the panel in the Start menu, which the app carries, `phone` is the phone app, `desktop/kit` is what all of them draw with, and `link` is the protocol the phone and the PC keep in touch with. The script builds the panel, the app and then the setup, and writes `target/release/Lumen-Setup-<version>.exe`, or under `CARGO_TARGET_DIR` if you set it. `cargo run -p lumen-desktop` starts the app without installing it; run `node scripts/build-start.mjs` first to have the Start menu panel in it.
 
-The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove PhoneDeskSync. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
+The setup installs to `%LOCALAPPDATA%\Programs\Lumen`. Start it with `--install-dir <folder>` to install somewhere else, or with `--uninstall` to remove PhoneDeskSync. The setup and the uninstaller close a PhoneDeskSync that runs from that folder, in a window or out of sight: they ask it to quit, and end a version that can't be asked (1.17.0 and earlier). After an update it is opened again. The uninstaller deletes only the files the setup put there, and removes the folder only if nothing else is left in it.
 
 On Linux it takes Rust (stable) and these packages, named as on Ubuntu:
 

@@ -8,8 +8,8 @@ pub enum TrayEvent {
     Open,
     /// Open Lumen's own menu, for the icon at this place on the screen.
     Menu { x: i32, y: i32 },
-    /// Something in the desktop's menu, which has the same things in it as Lumen's own.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// Something in the desktop's menu, which has the same things in it as Lumen's own. On Windows, only the setup's
+    /// wish that Lumen quits.
     Pick(Pick),
     /// The clipboard's content changed.
     Clipboard,

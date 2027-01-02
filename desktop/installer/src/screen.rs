@@ -15,11 +15,12 @@ use lumen_kit::ui::theme::{self, *};
 use lumen_kit::ui::widgets::{self, mix, Kind, Look};
 use winit::window::Window;
 
-use crate::setup::{self, Failure, Mode, Overview, Plan, Progress};
+use crate::setup::{self, Failure, Installed, Mode, Overview, Plan, Progress};
 
 const TITLE: f32 = 42.0;
 const FOOTER: f32 = 66.0;
 const KEEP: &str = "Your saved phones are kept.";
+const CLOSING: &str = "Closing PhoneDeskSync";
 const NOTICE_TEXT: Color32 = Color32::from_rgb(0xf6, 0xb9, 0xb1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,7 +34,8 @@ enum Stage {
 #[derive(Default)]
 struct Work {
     progress: Vec<Progress>,
-    result: Option<Result<(), Failure>>,
+    /// What an install came to; `None` for an uninstall.
+    result: Option<Result<Option<Installed>, Failure>>,
 }
 
 /// The words for installing, given what is on the PC already.
@@ -67,6 +69,7 @@ pub struct Screen {
     /// What the switch was when the work started.
     choice: bool,
     opening: bool,
+    installed: Option<Installed>,
     title: (String, Instant),
     summary_since: Instant,
     /// When the window closes by itself, once an update is over.
@@ -98,14 +101,12 @@ impl Screen {
             full: None,
             choice: option,
             opening: false,
+            installed: None,
             title: (String::new(), now),
             summary_since: now,
             leaves: None,
             close: false,
         };
-        if screen.info.running {
-            screen.notice = Some("PhoneDeskSync is open. Close it before you go on.".into());
-        }
         // Started by Lumen to update itself: no questions, the shortcuts stay as they are.
         if screen.info.update {
             screen.run();
@@ -132,11 +133,13 @@ impl Screen {
 
     fn words(&self) -> Words {
         let version = self.info.version;
+        // It may be open out of sight, in the notification area. After a failure, what went wrong matters more.
+        let open = if self.info.running && !self.retry { " It’s open now, and closes first." } else { "" };
         if !self.installing() {
             return Words {
                 title: "Uninstall PhoneDeskSync".into(),
                 lede: format!(
-                    "This removes PhoneDeskSync{} and its shortcuts from this PC.",
+                    "This removes PhoneDeskSync{} and its shortcuts from this PC.{open}",
                     self.info.installed.as_deref().filter(|had| !had.is_empty()).map(|had| format!(" {had}")).unwrap_or_default()
                 ),
                 action: "Uninstall".into(),
@@ -154,21 +157,21 @@ impl Screen {
             },
             Some(had) if had.is_empty() || compare(had, version) == 0 => Words {
                 title: "Reinstall PhoneDeskSync".into(),
-                lede: format!("{} is already on this PC. {KEEP}", if had.is_empty() { "PhoneDeskSync".to_string() } else { format!("PhoneDeskSync {had}") }),
+                lede: format!("{} is already on this PC. {KEEP}{open}", if had.is_empty() { "PhoneDeskSync".to_string() } else { format!("PhoneDeskSync {had}") }),
                 action: "Reinstall".into(),
                 working: "Reinstalling PhoneDeskSync".into(),
                 busy: "Reinstalling…",
             },
             Some(had) if compare(had, version) < 0 => Words {
                 title: "Update PhoneDeskSync".into(),
-                lede: format!("PhoneDeskSync {had} is on this PC. Updating to {version} keeps your saved phones."),
+                lede: format!("PhoneDeskSync {had} is on this PC. Updating to {version} keeps your saved phones.{open}"),
                 action: "Update".into(),
                 working: "Updating PhoneDeskSync".into(),
                 busy: "Updating…",
             },
             Some(had) => Words {
                 title: format!("Go back to PhoneDeskSync {version}"),
-                lede: format!("This PC has PhoneDeskSync {had}, which is newer. {KEEP}"),
+                lede: format!("This PC has PhoneDeskSync {had}, which is newer. {KEEP}{open}"),
                 action: format!("Install {version}"),
                 working: format!("Installing PhoneDeskSync {version}"),
                 busy: "Installing…",
@@ -179,6 +182,7 @@ impl Screen {
     fn step_name(&self, step: &str) -> Option<&'static str> {
         let name = match (self.installing(), step) {
             (true, "unpack") => "Unpacking PhoneDeskSync",
+            (_, "close") => CLOSING,
             (true, "shortcuts") => "Adding shortcuts",
             (true, "register") => "Adding PhoneDeskSync to Apps",
             (false, "shortcuts") => "Removing shortcuts",
@@ -200,7 +204,14 @@ impl Screen {
         self.notice = None;
         self.shown = 0.0;
         self.target = 0.0;
-        self.marks = vec![(0.0, if self.installing() { "Unpacking PhoneDeskSync" } else { "Removing shortcuts" })];
+        let first = if self.installing() {
+            "Unpacking PhoneDeskSync"
+        } else if self.info.running {
+            CLOSING
+        } else {
+            "Removing shortcuts"
+        };
+        self.marks = vec![(0.0, first)];
         self.finished = None;
         self.full = None;
         self.started = now;
@@ -216,7 +227,8 @@ impl Screen {
                 work.lock().unwrap().progress.push(progress);
                 wake();
             };
-            let result = if installing { setup::install(&plan, choice, report) } else { setup::uninstall(&plan, choice, report) };
+            let result =
+                if installing { setup::install(&plan, choice, report).map(Some) } else { setup::uninstall(&plan, choice, report).map(|()| None) };
             work.lock().unwrap().result = Some(result);
             wake();
         });
@@ -240,7 +252,8 @@ impl Screen {
             self.target = self.target.max(item.done.min(1.0));
         }
         match result {
-            Some(Ok(())) => {
+            Some(Ok(installed)) => {
+                self.installed = installed;
                 self.target = 1.0;
                 self.finished = Some(Instant::now());
             }
@@ -279,6 +292,9 @@ impl Screen {
     fn done(&mut self) {
         self.stage = Stage::Done;
         self.summary_since = Instant::now();
+        if self.installed.as_ref().is_some_and(|installed| !installed.shortcuts) {
+            self.notice = Some("Windows didn’t let Setup change the shortcuts. PhoneDeskSync works without them.".into());
+        }
         if self.installing() && self.info.update {
             // Lumen started this setup to update itself: open it again straight away. While it starts, this window
             // says that all went well.
@@ -293,7 +309,7 @@ impl Screen {
         self.stage = Stage::Ready;
         self.retry = true;
         self.notice = Some(match failure.kind {
-            "running" => "PhoneDeskSync is still open. Close it, then try again.".to_string(),
+            "running" => "Windows didn’t let Setup close PhoneDeskSync. Right-click its icon near the clock, choose Quit, then try again.".to_string(),
             "missing" => "PhoneDeskSync isn’t installed any more.".to_string(),
             _ => format!("Setup couldn’t finish. {}", failure.message),
         });
@@ -307,6 +323,13 @@ impl Screen {
                 self.opening = false;
                 self.notice = Some(format!("PhoneDeskSync couldn’t start. {}", failure.message));
             }
+        }
+    }
+
+    /// The window is gone. Lumen was open before, so it is open afterwards, even if nobody asked for its window.
+    pub fn leave(&self) {
+        if let Some(installed) = self.installed.as_ref().filter(|_| !self.opening) {
+            setup::resume(&self.plan, installed);
         }
     }
 
@@ -551,9 +574,12 @@ impl Screen {
             if self.info.update {
                 return Vec::new();
             }
-            let mut lines = vec![("Added to the ", "Start menu", "")];
-            if self.choice {
-                lines.push(("Shortcut on the ", "desktop", ""));
+            let mut lines = Vec::new();
+            if self.installed.as_ref().is_some_and(|installed| installed.shortcuts) {
+                lines.push(("Added to the ", "Start menu", ""));
+                if self.choice {
+                    lines.push(("Shortcut on the ", "desktop", ""));
+                }
             }
             lines.push(("Listed in ", "Settings > Apps", ", where you can uninstall it"));
             lines
