@@ -137,7 +137,7 @@ impl Failure {
     fn replacing(error: io::Error) -> Failure {
         match error.raw_os_error() {
             Some(code) if files::in_the_way(&error) => Failure::failed(format!(
-                "Something keeps PhoneDeskSync’s files from being replaced, so nothing was changed. Try again in a moment. (Windows error {code})"
+                "Something is blocking PhoneDeskSync’s files, so nothing was changed. Try again soon. (Windows error {code})"
             )),
             _ => error.into(),
         }
