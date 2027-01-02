@@ -163,7 +163,7 @@ fn origin(input: &str) -> Result<String, &'static str> {
     let mut url = url::Url::parse(input.trim()).map_err(|_| "Enter the HTTPS relay URL")?;
     let local = cfg!(feature = "loopback")
         && matches!(url.scheme(), "http" | "ws")
-        && url.host_str() == Some("127.0.0.1");
+        && matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback());
     if !(local || matches!(url.scheme(), "https" | "wss"))
         || url.host().is_none()
         || url.path() != "/"
