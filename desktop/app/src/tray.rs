@@ -18,6 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPED,
 };
 
+use crate::notes::menu::Pick;
 use crate::sync::clipboard;
 
 pub use crate::events::TrayEvent;
@@ -26,6 +27,10 @@ pub use crate::events::TrayEvent;
 const CALLBACK: u32 = WM_APP + 1;
 /// Sent by a Lumen that was started while this one runs.
 pub const SHOW: u32 = WM_APP + 2;
+/// Sent by PhoneDeskSync Setup, which has to replace or remove this program: quit, as the menu does. The setup knows the
+/// number and the answer too (`desktop/installer/src/running.rs`), and ends a program that does not give it.
+const QUIT: u32 = WM_APP + 3;
+const QUITTING: LRESULT = LRESULT(1);
 /// With NOTIFYICON_VERSION_4, a click or Enter on the icon.
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
@@ -164,6 +169,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         SHOW => {
             send(TrayEvent::Open);
             LRESULT(0)
+        }
+        QUIT => {
+            send(TrayEvent::Pick(Pick::Quit));
+            QUITTING
         }
         WM_CLIPBOARDUPDATE => {
             send(TrayEvent::Clipboard);

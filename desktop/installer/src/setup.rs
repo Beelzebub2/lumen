@@ -5,12 +5,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows_registry::CURRENT_USER;
 
+use crate::files::{self, Fresh};
 use crate::payload;
+use crate::running;
 use crate::system::{self, Folder};
 
 /// The version of the Lumen app inside this setup.
@@ -25,6 +26,9 @@ pub const UNINSTALLER_EXE: &str = "Uninstall Lumen.exe";
 const SHORTCUT: &str = "Lumen.lnk";
 const SHORTCUT_DESCRIPTION: &str = "PhoneDeskSync — see and hear your phone on this PC";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
+/// Where the app has Windows start it at sign-in, when that is on, and the value it does so with.
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "Lumen";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -95,7 +99,7 @@ pub struct Overview {
     pub dir: Option<String>,
     /// Whether a desktop shortcut to this Lumen exists now.
     pub desktop_shortcut: bool,
-    /// Whether Lumen is open, which stops it from being replaced or removed.
+    /// Whether Lumen is open, in a window or out of sight: it is closed before it is replaced or removed.
     pub running: bool,
     /// Lumen started this setup to update itself.
     pub update: bool,
@@ -115,18 +119,28 @@ impl Progress {
 
 #[derive(Debug)]
 pub struct Failure {
-    /// `running` when Lumen is open, `missing` when there is nothing to remove, otherwise `failed`.
+    /// `running` when Lumen is open and can't be closed, `missing` when there is nothing to remove, otherwise `failed`.
     pub kind: &'static str,
     pub message: String,
 }
 
 impl Failure {
-    fn running() -> Failure {
-        Failure { kind: "running", message: "PhoneDeskSync is open.".into() }
+    fn running(error: io::Error) -> Failure {
+        Failure { kind: "running", message: format!("PhoneDeskSync can't be closed: {error}") }
     }
 
     fn missing() -> Failure {
         Failure { kind: "missing", message: "PhoneDeskSync isn't installed.".into() }
+    }
+
+    /// The old files are in place still, or again.
+    fn replacing(error: io::Error) -> Failure {
+        match error.raw_os_error() {
+            Some(code) if files::in_the_way(&error) => Failure::failed(format!(
+                "Something is blocking PhoneDeskSync’s files, so nothing was changed. Try again soon. (Windows error {code})"
+            )),
+            _ => error.into(),
+        }
     }
 
     pub fn failed(message: impl Into<String>) -> Failure {
@@ -144,6 +158,15 @@ impl From<windows::core::Error> for Failure {
     fn from(error: windows::core::Error) -> Failure {
         Failure::failed(error.message())
     }
+}
+
+/// What came of an install that worked.
+#[derive(Debug)]
+pub struct Installed {
+    /// Lumen was open, and was closed for this.
+    pub was_open: bool,
+    /// Windows, or a program that guards its folders, may refuse the shortcuts. Lumen works without them.
+    pub shortcuts: bool,
 }
 
 struct Registration {
@@ -216,41 +239,30 @@ pub fn overview(plan: &Plan) -> Overview {
         installed,
         dir: dir.map(|dir| dir.display().to_string()),
         desktop_shortcut,
-        running: app.as_deref().is_some_and(in_use),
+        running: app.as_deref().is_some_and(running::is_running),
         update: plan.update,
     }
 }
 
-pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -> Result<(), Failure> {
+pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -> Result<Installed, Failure> {
     let dir = install_dir(plan)?;
     fs::create_dir_all(&dir)?;
-    let app = dir.join(APP_EXE);
-    if plan.update {
-        // Lumen closes itself right after starting this setup; give it a moment to go.
-        wait_until_closed(&app, Duration::from_secs(20));
-    }
-    if in_use(&app) {
-        return Err(Failure::running());
-    }
-
-    // Unpack next to the old copy first, so a failed install leaves the old one working.
-    report(Progress::new("unpack", 0.0));
-    let partial = dir.join(format!("{APP_EXE}.partial"));
-    if let Err(error) = payload::unpack(&partial, |share| report(Progress::new("unpack", share * 0.8))) {
-        let _ = fs::remove_file(&partial);
-        return Err(error.into());
-    }
-    fs::rename(&partial, &app)?;
-
-    let uninstaller = dir.join(UNINSTALLER_EXE);
-    let me = env::current_exe()?;
-    if !same_path(&me, &uninstaller) {
-        let partial = dir.join(format!("{UNINSTALLER_EXE}.partial"));
-        fs::copy(&me, &partial)?;
-        fs::rename(&partial, &uninstaller)?;
-    }
+    let (app, uninstaller) = (dir.join(APP_EXE), dir.join(UNINSTALLER_EXE));
+    let write_app = |to: &Path| payload::unpack(to, |share| report(Progress::new("unpack", share * 0.75)));
+    let was_open = replace(&app, &uninstaller, write_app, plan.update, &report)?;
 
     report(Progress::new("shortcuts", 0.86));
+    let shortcuts = add_shortcuts(&app, desktop_shortcut).is_ok();
+    report(Progress::new("register", 0.94));
+    if let Err(failure) = register(&dir, &app, &uninstaller) {
+        reopen(&app, was_open);
+        return Err(failure);
+    }
+    report(Progress::new("done", 1.0));
+    Ok(Installed { was_open, shortcuts })
+}
+
+fn add_shortcuts(app: &Path, desktop_shortcut: bool) -> io::Result<()> {
     system::create_shortcut(&system::folder(Folder::Programs)?.join(SHORTCUT), &app, SHORTCUT_DESCRIPTION)?;
     let desktop = system::folder(Folder::Desktop)?.join(SHORTCUT);
     if desktop_shortcut {
@@ -258,11 +270,76 @@ pub fn install(plan: &Plan, desktop_shortcut: bool, report: impl Fn(Progress)) -
     } else if points_to(Folder::Desktop, &app) {
         fs::remove_file(&desktop)?;
     }
-
-    report(Progress::new("register", 0.94));
-    register(&dir, &app, &uninstaller)?;
-    report(Progress::new("done", 1.0));
     Ok(())
+}
+
+/// Puts the new app and its uninstaller, this setup, in the place of the old ones, and closes the app for it. Returns
+/// whether it was open, which one that started this setup to `update` itself was. After a failure the old ones are
+/// back, and open again if they were.
+fn replace(
+    app: &Path,
+    uninstaller: &Path,
+    write_app: impl FnOnce(&Path) -> io::Result<()>,
+    update: bool,
+    report: &impl Fn(Progress),
+) -> Result<bool, Failure> {
+    if update {
+        // Lumen closes itself right after starting this setup; give it a moment to go.
+        running::wait(app, Duration::from_secs(20));
+    }
+    let mut was_open = update;
+    let replaced = replace_files(app, uninstaller, write_app, &mut was_open, report);
+    if replaced.is_err() {
+        reopen(app, was_open);
+    }
+    replaced.map(|()| was_open)
+}
+
+fn replace_files(
+    app: &Path,
+    uninstaller: &Path,
+    write_app: impl FnOnce(&Path) -> io::Result<()>,
+    was_open: &mut bool,
+    report: &impl Fn(Progress),
+) -> Result<(), Failure> {
+    files::tidy(app);
+    files::tidy(uninstaller);
+
+    // Everything is written next to the old files first: whatever goes wrong with that, an open Lumen does not notice.
+    report(Progress::new("unpack", 0.0));
+    let new_app = Fresh::new(app, write_app)?;
+    let me = env::current_exe()?;
+    let new_uninstaller = if same_path(&me, uninstaller) {
+        None
+    } else {
+        Some(Fresh::new(uninstaller, |to| fs::copy(&me, to).map(drop))?)
+    };
+
+    if running::is_running(app) {
+        report(Progress::new("close", 0.8));
+    }
+    *was_open |= running::close(app).map_err(Failure::running)?;
+    let new_app = new_app.place().map_err(Failure::replacing)?;
+    match new_uninstaller.map(Fresh::place).transpose() {
+        Ok(new_uninstaller) => {
+            new_app.keep();
+            if let Some(new_uninstaller) = new_uninstaller {
+                new_uninstaller.keep();
+            }
+            Ok(())
+        }
+        Err(error) => {
+            new_app.undo();
+            Err(Failure::replacing(error))
+        }
+    }
+}
+
+/// Opens Lumen again out of sight, where it links to the phones as before, if it `was_open` and no longer is.
+fn reopen(app: &Path, was_open: bool) {
+    if was_open && !running::is_running(app) {
+        let _ = start(app, &["--background"]);
+    }
 }
 
 /// Lists Lumen in Settings > Apps, with its version and the uninstaller.
@@ -284,9 +361,10 @@ fn register(dir: &Path, app: &Path, uninstaller: &Path) -> Result<(), Failure> {
 pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> Result<(), Failure> {
     let dir = installed_dir(plan).ok_or_else(Failure::missing)?;
     let app = dir.join(APP_EXE);
-    if in_use(&app) {
-        return Err(Failure::running());
+    if running::is_running(&app) {
+        report(Progress::new("close", 0.05));
     }
+    running::close(&app).map_err(Failure::running)?;
 
     report(Progress::new("shortcuts", 0.15));
     for place in [Folder::Programs, Folder::Desktop] {
@@ -296,16 +374,18 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
         }
     }
 
-    report(Progress::new("register", 0.35));
+    // Only the files Lumen put there are removed, never the rest of the folder.
+    report(Progress::new("files", 0.35));
+    files::remove(&app)?;
+    files::tidy(&app);
+    files::tidy(&dir.join(UNINSTALLER_EXE));
+
+    // Only now: until the app is gone, it can be removed from Settings > Apps once more.
+    report(Progress::new("register", 0.55));
     if registration().is_some_and(|found| same_path(&found.dir, &dir)) {
         CURRENT_USER.remove_tree(UNINSTALL_KEY)?;
     }
-
-    // Only the files Lumen put there are removed, never the rest of the folder.
-    report(Progress::new("files", 0.55));
-    for name in [APP_EXE.to_owned(), format!("{APP_EXE}.partial"), format!("{UNINSTALLER_EXE}.partial")] {
-        remove_file_if_present(&dir.join(name))?;
-    }
+    stop_starting_at_sign_in(&app);
 
     let data = system::folder(Folder::LocalAppData)?.join(APP_IDENTIFIER);
     remove_start_panel(&data);
@@ -322,7 +402,7 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
         // A running program can't delete itself; this removes it as soon as the window closes.
         self_replace::self_delete_outside_path(&dir)?;
     } else {
-        remove_file_if_present(&uninstaller)?;
+        files::remove(&uninstaller)?;
     }
     // Goes only if nothing else was left in it.
     let _ = fs::remove_dir(&dir);
@@ -330,10 +410,33 @@ pub fn uninstall(plan: &Plan, remove_data: bool, report: impl Fn(Progress)) -> R
     Ok(())
 }
 
+/// Opens Lumen's window.
 pub fn launch(plan: &Plan) -> Result<(), Failure> {
-    let dir = install_dir(plan)?;
-    Command::new(dir.join(APP_EXE)).current_dir(&dir).spawn()?;
-    Ok(())
+    Ok(start(&install_dir(plan)?.join(APP_EXE), &[])?)
+}
+
+/// Opens Lumen out of sight, if the setup closed it and the person did not open it since.
+pub fn resume(plan: &Plan, installed: &Installed) {
+    if let Ok(dir) = install_dir(plan) {
+        reopen(&dir.join(APP_EXE), installed.was_open);
+    }
+}
+
+fn start(app: &Path, args: &[&str]) -> io::Result<()> {
+    let mut command = Command::new(app);
+    if let Some(dir) = app.parent() {
+        command.current_dir(dir);
+    }
+    command.args(args).spawn().map(drop)
+}
+
+/// The app has Windows start it at sign-in when the person wants that; without the app there is nothing to start.
+fn stop_starting_at_sign_in(app: &Path) {
+    let Ok(key) = CURRENT_USER.options().read().write().open(RUN_KEY) else { return };
+    let starts_it = |command: String| command.to_lowercase().contains(&app.display().to_string().to_lowercase());
+    if key.get_string(RUN_VALUE).is_ok_and(starts_it) {
+        let _ = key.remove_value(RUN_VALUE);
+    }
 }
 
 fn points_to(place: Folder, app: &Path) -> bool {
@@ -341,22 +444,6 @@ fn points_to(place: Folder, app: &Path) -> bool {
         .ok()
         .and_then(|folder| system::shortcut_target(&folder.join(SHORTCUT)))
         .is_some_and(|target| same_path(&target, app))
-}
-
-fn wait_until_closed(file: &Path, limit: Duration) {
-    let started = Instant::now();
-    while in_use(file) && started.elapsed() < limit {
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
-/// Whether a program file is running: Windows refuses to open a running program for writing.
-fn in_use(file: &Path) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    match fs::OpenOptions::new().write(true).open(file) {
-        Ok(_) => false,
-        Err(error) => error.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
-    }
 }
 
 /// Removes the panel Lumen showed in the Start menu; it left there when Lumen quit. Start keeps the file until it runs
@@ -518,14 +605,7 @@ fn remove_empty_dirs(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
-fn remove_file_if_present(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => plain(a) == plain(b),
@@ -593,6 +673,71 @@ mod tests {
         unsafe { FreeLibrary(library) }.unwrap();
         fs::remove_file(env::temp_dir().join(&name)).unwrap();
         fs::remove_dir(&data).unwrap();
+    }
+
+    /// A folder with an old app and an old uninstaller in it. The app is one that runs, and doesn't know how to quit.
+    fn old_install(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = env::temp_dir().join(format!("lumen-setup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (app, uninstaller) = (dir.join(APP_EXE), dir.join(UNINSTALLER_EXE));
+        fs::copy(env::current_exe().unwrap(), &app).unwrap();
+        fs::write(&uninstaller, b"old uninstaller").unwrap();
+        (dir, app, uninstaller)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_open_app_is_closed_and_replaced() {
+        let (dir, app, uninstaller) = old_install("open");
+        fs::write(dir.join("Lumen.exe.partial"), b"left by a setup that was cut short").unwrap();
+        let mut old = running::pretend::start(&app, false);
+        let was_open = replace(&app, &uninstaller, |to| fs::write(to, b"new app"), false, &|_| {}).unwrap();
+        assert!(was_open && !old.runs());
+        assert_eq!(fs::read(&app).unwrap(), b"new app");
+        assert_eq!(fs::metadata(&uninstaller).unwrap().len(), fs::metadata(env::current_exe().unwrap()).unwrap().len());
+        assert_eq!(names(&dir), [APP_EXE, UNINSTALLER_EXE, "ready"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_app_that_cannot_be_written_leaves_the_old_one_open() {
+        let (dir, app, uninstaller) = old_install("full");
+        let mut old = running::pretend::start(&app, false);
+        let full = |to: &Path| fs::write(to, b"half").and(Err(io::Error::from_raw_os_error(112)));
+        let failure = replace(&app, &uninstaller, full, false, &|_| {}).unwrap_err();
+        assert_eq!(failure.kind, "failed");
+        assert!(old.runs());
+        assert_eq!(names(&dir), [APP_EXE, UNINSTALLER_EXE, "ready"]);
+        drop(old);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn both_files_are_replaced_or_neither() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (dir, app, uninstaller) = old_install("both");
+        fs::write(&app, b"old app").unwrap();
+        // Opened by a program that lets nobody move it.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&uninstaller).unwrap();
+        let new_app = |to: &Path| fs::write(to, b"new app");
+        let failure = replace(&app, &uninstaller, new_app, false, &|_| {}).unwrap_err();
+        assert!(failure.message.contains("nothing was changed"), "{}", failure.message);
+        drop(held);
+        assert_eq!(fs::read(&app).unwrap(), b"old app");
+        assert_eq!(fs::read(&uninstaller).unwrap(), b"old uninstaller");
+        assert_eq!(names(&dir), [APP_EXE, UNINSTALLER_EXE]);
+
+        // The next try works.
+        assert!(!replace(&app, &uninstaller, new_app, false, &|_| {}).unwrap());
+        assert_eq!(fs::read(&app).unwrap(), b"new app");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

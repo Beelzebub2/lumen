@@ -1,7 +1,9 @@
 // Lumen Setup: installs the Lumen desktop app for the current user, and removes it again.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod files;
 mod payload;
+mod running;
 mod screen;
 mod setup;
 mod system;
@@ -169,4 +171,5 @@ fn main() {
     if let Err(error) = event_loop.run_app(&mut app) {
         system::show_error(&format!("PhoneDeskSync Setup stopped.\n\n{error}"));
     }
+    app.screen.leave();
 }

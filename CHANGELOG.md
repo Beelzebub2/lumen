@@ -4,6 +4,13 @@ Notable changes to PhoneDeskSync (formerly Lumen) are listed here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+- PhoneDeskSync Setup no longer stops at "PhoneDeskSync is still open". The app stays in the notification area when its window is closed, so closing it there was never enough. Setup now closes it, whichever version it is, and opens it again afterwards. Uninstalling closes it too.
+- Setup puts the app and its uninstaller in place together or not at all. If a virus scanner or another program is in the way, it waits and tries again; if it still can't finish, the version you had is back, and open again if it was.
+- Shortcuts that Windows refuses, for example because of Controlled folder access, no longer make the whole installation fail.
+- Uninstalling also removes the entry that starts PhoneDeskSync when you sign in.
+
 ### Changed
 
 - Google Play validation builds use a separate Android package identity (`uk.rrmtools.phonedesksync`). Existing GitHub APKs retain their original package and update compatibility. Play is a separate install with its own permissions and pairing data; this does not announce a Store release.
