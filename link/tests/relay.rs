@@ -37,11 +37,17 @@ fn command(dir: &std::path::Path) -> Command {
     cmd.env("LUMEN_DB", dir.join("state.db"));
     cmd
 }
+/// An address on this computer that no other test uses. The relay is told its port before it listens there, and on
+/// 127.0.0.1 another test could take that port in between.
+fn own_ip() -> std::net::Ipv4Addr {
+    let [a, b, c, ..] = random();
+    std::net::Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254))
+}
 impl Fixture {
     async fn start() -> (Self, String) {
         let dir = std::env::temp_dir().join(format!("lumen-test-{}", to_hex(&random())));
         std::fs::create_dir(&dir).unwrap();
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        let addr = std::net::TcpListener::bind((own_ip(), 0))
             .unwrap()
             .local_addr()
             .unwrap();

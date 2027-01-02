@@ -56,6 +56,13 @@ async fn github(script: Shared) -> String {
     address
 }
 
+/// An address on this computer that no other test uses. The relay is told its port before it listens there, and on
+/// 127.0.0.1 another test could take that port in between.
+fn own_ip() -> std::net::Ipv4Addr {
+    let [a, b, c, ..] = random();
+    std::net::Ipv4Addr::new(127, a.max(1), b, c.clamp(1, 254))
+}
+
 struct Server {
     child: Child,
     dir: PathBuf,
@@ -75,7 +82,8 @@ impl Server {
         let github = github(script.clone()).await;
         let dir = std::env::temp_dir().join(format!("lumen-public-{}", to_hex(&random())));
         std::fs::create_dir(&dir).unwrap();
-        let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let ip = own_ip();
+        let address = std::net::TcpListener::bind((ip, 0)).unwrap().local_addr().unwrap();
         let log = std::fs::File::create(dir.join("log.txt")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_lumen-relay"))
             .env("LUMEN_DB", dir.join("state.db"))
@@ -86,7 +94,7 @@ impl Server {
             .env("LUMEN_GITHUB_API", &github)
             .env_remove("LUMEN_DELETE_GITHUB_CLIENT_ID")
             .env_remove("LUMEN_DELETE_GITHUB_CLIENT_SECRET")
-            .envs(settings.iter().copied())
+            .envs(settings.iter().map(|(name, value)| (name, value.replace("{ip}", &ip.to_string()))))
             .stderr(log.try_clone().unwrap())
             .stdout(log)
             .stdin(Stdio::null())
@@ -293,7 +301,7 @@ async fn enter(side: &Remote) -> (Way, tokio::net::UdpSocket, std::net::SocketAd
 // The sender must not keep the receiver from reading.
 #[tokio::test(flavor = "multi_thread")]
 async fn video_goes_between_the_two_halves_at_a_limited_rate() {
-    let server = Server::start(&[("LUMEN_VIDEO_LISTEN", "127.0.0.1:0")]).await;
+    let server = Server::start(&[("LUMEN_VIDEO_LISTEN", "{ip}:0")]).await;
     let (mut pc, phone) = server.pair().await.connect().await;
     let (_, pc_socket, pc_address) = enter(&pc).await;
     let (way, phone_socket, _) = enter(&phone).await;
