@@ -162,6 +162,8 @@ On Windows 11, Start can show a panel for your phone, which Windows fills with P
 
 Windows offers no official way to do this. PhoneDeskSync loads a small module of its own into the Start menu's process while it runs, which changes no Windows file or setting, and takes the panel out again when you turn it off or quit PhoneDeskSync. A Windows update may change Start so that the panel stops working. If Start keeps closing with the panel in it, PhoneDeskSync turns the panel off by itself. Some antivirus programs may object to one program loading code into another; leave the panel off if yours does. If nothing shows, check that **Show mobile device in Start** is on in Windows under **Settings > Personalization > Start**.
 
+If you use [Smooth](https://github.com/fursonek/smooth) in place of the Windows taskbar, the same switch puts the panel next to Smooth's own Start. There it is a window of PhoneDeskSync's that opens and closes with Start: nothing is loaded into Smooth, and nothing of Smooth's changes. It stands on whichever side of Start has room, and stays away if neither has. A Smooth update may change its Start so that PhoneDeskSync no longer finds it; the panel then doesn't show up.
+
 ### Use the phone as the PC's speaker
 
 A linked phone can play what the PC plays. Start it from either side:

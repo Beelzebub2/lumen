@@ -468,7 +468,7 @@ impl Pages {
             self.change(requests, |settings| settings.background = on);
         }
         if view.start.is_some() {
-            let detail = "PhoneDeskSync's panel stands in for Phone Link's beside Start while PhoneDeskSync runs. Windows has no official way to do this, so a Windows update may stop it.";
+            let detail = "PhoneDeskSync's panel stands in for Phone Link's beside Start while PhoneDeskSync runs. Windows has no official way to do this, so a Windows update may stop it. With Smooth, the panel opens next to its Start.";
             if let Some(on) = card.icon(&icons::APPS, false).switch(ui, "start-panel", "Show your phone in the Start menu", detail, settings.start_panel, true) {
                 self.change(requests, |settings| settings.start_panel = on);
             }

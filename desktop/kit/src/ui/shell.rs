@@ -47,6 +47,8 @@ pub struct Shell {
     pulse_at: Option<Instant>,
     /// The interface as it was last drawn.
     drawn: Option<Drawn>,
+    /// The pointer's last move in the window.
+    moved: Option<WindowEvent>,
     /// Something happened that the drawn interface does not show yet.
     stale: Cell<bool>,
     /// Kept out of sight: drawing does not show it.
@@ -131,6 +133,7 @@ impl Shell {
             repaint_at: Some(Instant::now()),
             pulse_at: None,
             drawn: None,
+            moved: None,
             stale: Cell::new(true),
             hidden: false,
             forward: false,
@@ -271,6 +274,14 @@ impl Shell {
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(float) = &mut self.float {
                     float.place = None;
+                }
+            }
+            WindowEvent::CursorMoved { .. } => self.moved = Some(event.clone()),
+            // On Windows, winit tells of no move when the pointer is back exactly where it last was, as when a window
+            // opens again under a mouse at rest. egui would not know where the pointer is then, and miss the click.
+            WindowEvent::CursorEntered { .. } if cfg!(windows) => {
+                if let Some(moved) = &self.moved {
+                    let _ = self.state.on_window_event(&self.window, moved);
                 }
             }
             _ => {}

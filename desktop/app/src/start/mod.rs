@@ -1,16 +1,24 @@
 //! Lumen's phone panel in the Windows 11 Start menu, in the place Windows keeps for Phone Link. Windows lets no other
 //! app in there, so Lumen puts a small module of its own (`desktop/start`) into Start, which draws the panel. This side
 //! brings the module there, sends it what to show, and does what the person presses. See [`host`] for how.
+//!
+//! Where Smooth stands in for the taskbar, its own Start opens instead. Lumen then shows the panel next to that one, in a
+//! window of its own: [`smooth`] tells when, and [`beside`] draws it.
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub mod beside;
 #[cfg_attr(target_os = "linux", path = "../linux/start.rs")]
 mod host;
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../../start/src/message.rs"]
 pub mod message;
+#[cfg(windows)]
+mod smooth;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use lumen_kit::system::Area;
 use lumen_link::message::features;
 use tokio::sync::watch;
 
@@ -43,24 +51,49 @@ pub enum StartEvent {
     Act(Act),
     /// The status changed.
     Changed,
+    /// The Start of Smooth is open there now, or closed.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Smooth(Option<Area>),
 }
 
 /// The panel, as the rest of Lumen sees it.
 pub struct StartPanel {
     states: watch::Sender<Option<State>>,
     status: Arc<Mutex<Status>>,
+    /// Watches for the Start of Smooth while there is something to show.
+    #[cfg(windows)]
+    smooth: Option<smooth::Watch>,
+    #[cfg(windows)]
+    events: Arc<dyn Fn(StartEvent) + Send + Sync>,
+    /// The panel was next to the Start of Smooth, so it works, whatever the Start of Windows says.
+    beside: bool,
 }
 
 impl StartPanel {
     pub fn new(runtime: &tokio::runtime::Handle, events: Arc<dyn Fn(StartEvent) + Send + Sync>) -> StartPanel {
         let (states, wanted) = watch::channel(None);
         let status = Arc::default();
-        runtime.spawn(host::run(wanted, host::Report { status: Arc::clone(&status), events }));
-        StartPanel { states, status }
+        runtime.spawn(host::run(wanted, host::Report { status: Arc::clone(&status), events: Arc::clone(&events) }));
+        StartPanel {
+            states,
+            status,
+            #[cfg(windows)]
+            smooth: None,
+            #[cfg(windows)]
+            events,
+            beside: false,
+        }
     }
 
     /// What the panel shows from now on. `None` takes it out of Start.
-    pub fn show(&self, state: Option<State>) {
+    pub fn show(&mut self, state: Option<State>) {
+        #[cfg(windows)]
+        if state.is_none() {
+            (self.smooth, self.beside) = (None, false);
+        } else if self.smooth.is_none() {
+            let events = Arc::clone(&self.events);
+            self.smooth = smooth::Watch::new(move |start| events(StartEvent::Smooth(start)));
+        }
         self.states.send_if_modified(|current| {
             let changed = *current != state;
             *current = state;
@@ -68,8 +101,16 @@ impl StartPanel {
         });
     }
 
+    /// The panel stands next to the Start of Smooth. True when that is new.
+    pub fn stands_beside(&mut self) -> bool {
+        !std::mem::replace(&mut self.beside, true)
+    }
+
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        match self.status.lock().unwrap().clone() {
+            Status::Waiting | Status::NoRoom if self.beside => Status::Shown,
+            status => status,
+        }
     }
 }
 
