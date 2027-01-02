@@ -95,7 +95,7 @@ Notifications, texts, photos and files need the desktop app, from `https://phone
 ## What is left, in order
 
 1. Deploy the website from this source, and check that `/privacy/` and `/delete-account/` open.
-2. Turn on account deletion on the relay, and run it once from start to end with a throwaway account.
+2. Turn on account deletion on the relay, and run it once from start to end with a throwaway account. Then take out "Online requests are not open yet" on both pages, and deploy the website again.
 3. Decide about access to all files.
 4. Pick the release. The bundle that was checked is 1.17.0, before the changes that came after it. The next one needs a version code above 20.
 5. Create the app in Play Console, enroll the original signing key, and sign the bundle with an upload key.
