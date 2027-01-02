@@ -3,7 +3,7 @@ param(
     [string]$OutDir,
     [string]$PackageName = "RRMTools.PhoneDeskSyncDev",
     [string]$Publisher = "CN=RRMTools Dev",
-    [string]$Version = "1.17.0.0",
+    [string]$Version = "1.18.0.0",
     [string]$ExeName = "PhoneDeskSync.exe",
     [string]$DataDir = ""
 )
